@@ -184,8 +184,10 @@ terminal still move the selection.
 | `Enter` | open Detail for the selected row |
 | `Enter (Detail)` | full-screen diff of selected event |
 | `Ctrl-d/Ctrl-u (Detail)` | scroll the event text half a pane |
-| `e` | open file in `$EDITOR`, or the parent Neovim when `$NVIM` is set (file rows, Detail, Diff) |
-| `D` | diff of selected event in delta (Detail, Diff); needs delta on PATH |
+| `e` | open file in `$EDITOR`, or the parent Neovim when `$NVIM` is set (file rows, Detail, Diff); read-only in history and linked activity, where `:edit-live` opens the live file |
+| `D` | diff of selected event in delta (Detail, Diff); needs delta on PATH; offered only when the event has a known old side in its recorded context |
+
+For checkout paths, both `e` and `:edit-live` refuse symlinks, including symlinked parent directories.
 
 ### Pickers & filters
 
@@ -230,6 +232,7 @@ worktrees.
 | `:compare <A> <B>` | pinned drift in the target checkout; each side ref:<revision> or work (bounded capture) |
 | `Enter (Compare)` | inspect both typed variants and the immutable patch; h/l side, Tab text/patch, D delta |
 | `a (Compare)` | recorded activity on the selected paths: A, B or other (unmatched context) |
+| `a → Detail` | linked activity is read-only: `e` refuses; `:edit-live` opens the live file |
 | `:followmoves` | move links of the selected file: tool moves, paired renames, Git candidates |
 | `Enter/Backspace (moves)` | follow the chosen link / undo the last edge; Tab history |
 
@@ -255,6 +258,7 @@ and links outside the active scope are labelled rather than followed.
 | `:history` | the target checkout's recorded state at the cursor time; h/l move the instant |
 | `:history at <RFC3339>` | the recorded state at an exact instant, e.g. 2026-01-01T10:14:00Z |
 | `:history off` | back to the live view, previous tree source and idle breaks |
+| `0/$`, `t` (history) | move the instant like the cursor; `$` and `t` go to now |
 | `e (history)` | read-only recorded content at the instant (tree, Detail, Diff) |
 | `Enter (context lane)` | recorded intervals, transitions and gaps of the checkout |
 
@@ -262,14 +266,16 @@ and links outside the active scope are labelled rather than followed.
 that was observed then (never the latest commit dated before it, never today's disk), plus the
 uncommitted changes recorded in that same interval up to the instant. The strip says
 `Committed tree exact` or `unavailable` and `Uncommitted overlay partial` or `unknown`: watching
-never proves the dirty state complete. Without the committed tree (inside a checkout switch, an
+never proves the dirty state complete. The strip shows the instant's full local date, time, and
+UTC offset. Without the committed tree (inside a checkout switch, an
 unrecorded stretch, or a missing object) FILES says `evidenced paths only`. A watched change
 counts from its notification, but its bytes only from the time they were read. Activity after
 the instant is hidden, and other checkouts' files are not listed; `h`/`l` (and other cursor
 motions) move the instant on a linear axis (`c` is off until `:history off`), while Detail
-navigation never moves it. A `checkout context` lane shows recorded intervals (`━`) and switches
-or gaps (`░`); Enter on it opens on the one containing the instant. Content is read-only, even
-for `e` in Detail and Diff; `:edit-live` opens the historical checkout's live file explicitly.
+navigation never moves it. The checkout-context lane shows recorded intervals (`━`, one colour
+each), switches or gaps (`░`), and blanks where nothing was recorded. It shows bounds, not exact
+switch times. Enter on it opens on the interval containing the instant. Content is read-only,
+even for `e` in Detail and Diff; `:edit-live` opens the historical checkout's live file explicitly.
 A selection that disappears follows one unique recorded move in the scrub direction, else its
 nearest surviving directory. `:checkout` switches the checkout without leaving history; `:tree`
 leaves it.
@@ -286,7 +292,7 @@ leaves it.
 
 | Key | Action |
 | --- | --- |
-| `?` | this help, from any view; closing returns there. In help: j/k, Ctrl-d/Ctrl-u, g/G scroll |
+| `?` | help opens at the section for the current view; closing returns there. In help: j/k, Ctrl-d/Ctrl-u, g/G scroll |
 | `:q⏎, ZZ/ZQ` | quit |
 | `Ctrl-C` | hint: quit with :q⏎ |
 | `Ctrl-z` | suspend to the shell; fg resumes |

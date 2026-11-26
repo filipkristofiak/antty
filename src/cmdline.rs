@@ -117,7 +117,7 @@ pub enum Command {
 
 pub const SCOPE_USAGE: &str = "usage: :scope [all | unknown | outside | ref <ref>]";
 pub const TREE_USAGE: &str = "usage: :tree work | ref <revision>";
-pub const HISTORY_USAGE: &str = "usage: :history [off | at <RFC3339>]";
+pub const HISTORY_USAGE: &str = "usage: :history [off | at <RFC3339>], e.g. :history at 2026-01-01T10:14:00Z";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryArg {

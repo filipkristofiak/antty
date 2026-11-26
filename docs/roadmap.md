@@ -134,6 +134,13 @@ Use Git tree queries without mutating the checkout; cache listings by tree
 object ID and load blobs/rename comparisons on demand. No Git subprocesses in
 rendering. Branch management is out of scope.
 
+### 3.5 Follow-ups pending feedback
+
+- [ ] `$`/`t` in history go to now (documented in help); change `$` to the last recorded instant only if users repeatedly lose the interval they were investigating.
+- [ ] Narrow terminals: Compare pair headings, linked-activity paths, strip counts while a tree resolves, and the missing `:tree work` hint on an empty scope. Fix specific cases that block identifying a choice or resetting, without adding permanent rows.
+- [ ] A second `D` run can show the previous delta output above the new patch. Establish which terminal/pager combinations are affected before changing the terminal handoff.
+- [ ] Monochrome selection glyph, pinned evidence in full-screen Diff, Normal-mode hints under overlays: revisit when users report losing selection or provenance.
+
 ## 4. More mouse support (consideration)
 
 - [ ] Consider horizontal timeline scrolling with a carefully chosen modifier,

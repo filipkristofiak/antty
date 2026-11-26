@@ -57,6 +57,10 @@ pub fn hms(t: Ts) -> String {
     t.with_timezone(&chrono::Local).format("%H:%M:%S").to_string()
 }
 
+pub fn stamp(t: Ts) -> String {
+    t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S %:z").to_string()
+}
+
 fn head_text(model: &Model, context: EventContext) -> String {
     match context {
         EventContext::Observed(id) => match model.context_history.contexts.get(&id).map(|c| &c.head) {
@@ -79,7 +83,7 @@ pub fn strip_lines(app: &AppRef) -> Option<[String; 2]> {
     let label = app.model.checkout_root(&spec.checkout).map_or("checkout", |i| app.model.roots[i].label.as_str());
     let context = app.model.checkout_root(&spec.checkout)
         .map_or(EventContext::Unknown, |root| app.model.resolve_context(root, spec.at, spec.at, antty::context::TimeEvidence::Recorded));
-    let first = format!("{label} @ {} · {} · read-only", hms(spec.at), head_text(app.model, context));
+    let first = format!("{label} @ {} · read-only · {}", stamp(spec.at), head_text(app.model, context));
     let second = match (&state.base, &state.shown) {
         (Base::Pending, Some(shown)) if shown.at != spec.at => {
             format!(":history off · Loading tree at {}; showing {}", hms(spec.at), hms(shown.at))

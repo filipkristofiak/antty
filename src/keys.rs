@@ -999,6 +999,26 @@ mod tests {
     }
 
     #[test]
+    fn help_opens_at_the_section_for_the_current_view() {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-help-section-{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = test_app(&root, &base.join("state"));
+        for (mode, title) in [(Mode::Stats, "Stats"), (Mode::Detail, "Detail & diffs"), (Mode::Normal, "Rows")] {
+            app.ui.mode = mode;
+            let expected = antty::tui::help_section_scroll(ui::help::SECTIONS, app.layout.help_area, title);
+            assert_eq!(expected == 0, mode == Mode::Normal, "{mode:?}");
+            app.handle_key(key(KeyCode::Char('?')));
+            assert_eq!(app.ui.mode, Mode::Help);
+            assert_eq!(app.ui.help_scroll, expected, "{mode:?}");
+            app.handle_key(key(KeyCode::Char('q')));
+            assert_eq!(app.ui.mode, mode);
+        }
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn help_scrolls_within_bounds_and_resets_on_open() {
         let base = std::env::temp_dir().join(format!("antty-keys-test-help-scroll-{}", std::process::id()));
         let root = base.join("root");
@@ -1092,6 +1112,11 @@ mod tests {
         antty::disk::list_now(&mut app.model);
         app.rebuild();
         assert_eq!(app.selected_file_target().unwrap(), (a.join("shared.rs"), Some(42)));
+
+        std::fs::remove_file(a.join("shared.rs")).unwrap();
+        std::fs::remove_file(b.join("shared.rs")).unwrap();
+        std::os::unix::fs::symlink(base.join("missing"), b.join("shared.rs")).unwrap();
+        assert_eq!(app.selected_file_target().unwrap_err(), "live path is a symlink, not opened: shared.rs");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -1225,10 +1250,14 @@ mod tests {
     }
 
     fn screen(app: &App) -> String {
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        screen_at(app, 80)
+    }
+
+    fn screen_at(app: &App, width: u16) -> String {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
         terminal.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
         let buffer = terminal.backend().buffer();
-        buffer.content().chunks(80).map(|row| row.iter().map(|c| c.symbol()).collect::<String>() + "\n").collect()
+        buffer.content().chunks(usize::from(width)).map(|row| row.iter().map(|c| c.symbol()).collect::<String>() + "\n").collect()
     }
 
     fn select_file(app: &mut App, rel: &str) {
@@ -1244,6 +1273,36 @@ mod tests {
     fn node_events(app: &App, rel: &str) -> Vec<usize> {
         let node = app.tree.nodes.iter().find(|n| matches!(&n.key, NodeKey::File { rel: r, .. } if r == std::path::Path::new(rel)));
         node.map(|n| n.events.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn evidence_notice_survives_later_notices() {
+        let (mut app, base) = context_app("evidence-notice");
+        app.ui.add_evidence_notice("checkout evidence for repo: x".into());
+        app.handle_message(crate::Msg::Notice("index not saved: y".into()));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 24)).unwrap();
+        app.update_layout(terminal.size().unwrap().into());
+        terminal.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
+        let status: String = terminal.backend().buffer().content().rchunks(200).next().unwrap()
+            .iter().map(|c| c.symbol()).collect();
+        assert!(status.contains("checkout evidence for repo: x · index not saved: y"), "{status}");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn detail_states_unknown_context_and_completion_time() {
+        let (mut app, base) = context_app("detail-unknown");
+        app.update_layout(Rect::new(0, 0, 140, 24));
+        select_file(&mut app, "shared.rs");
+        app.handle_key(key(KeyCode::Enter));
+        let shown = screen_at(&app, 140);
+        let start = ts(50).with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S");
+        let end = ts(51).with_timezone(&chrono::Local).format("%H:%M:%S");
+        assert!(shown.contains(&format!("{start} → {end}  you  write  shared.rs")), "{shown}");
+        assert!(shown.contains("Context unknown: no recorded context for this operation"), "{shown}");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -1298,7 +1357,9 @@ mod tests {
         assert_eq!(node_events(&app, "main.rs").len(), 1);
         assert!(node_events(&app, "feat.rs").is_empty(), "activity after the instant is not shown yet");
         let shown = screen(&app);
-        assert!(shown.contains("read-only") && shown.contains(":history off"), "{shown}");
+        let at = ts(5).with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S %:z");
+        assert!(shown.contains(&format!("repo @ {at} · read-only · observed refs/heads/main")), "{shown}");
+        assert!(shown.contains(":history off"), "{shown}");
         assert!(shown.contains("Committed tree exact"), "an unborn recorded HEAD is an exact empty tree: {shown}");
         app.handle_key(key(KeyCode::Char('c')));
         assert!(app.ui.flash.as_deref().unwrap().starts_with("linear in history"));
@@ -1314,7 +1375,9 @@ mod tests {
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('q')));
         command(&mut app, "history at yesterday");
-        assert_eq!(app.ui.flash.as_deref(), Some(antty::cmdline::HISTORY_USAGE));
+        assert_eq!(app.ui.flash.as_deref(), Some(
+            "usage: :history [off | at <RFC3339>], e.g. :history at 2026-01-01T10:14:00Z",
+        ));
         assert_eq!(app.spec.history.as_ref().unwrap().at, ts(5));
         command(&mut app, "history off");
         assert!(app.spec.is_default());
@@ -1454,6 +1517,9 @@ mod tests {
         let item = ui::detail::selected_item(&app_ref).unwrap();
         let text: String = ui::detail::detail_lines(&app_ref, &item, 60).iter().map(|l| l.to_string() + "\n").collect();
         assert!(text.contains("Content captured after") && !text.contains("late-bytes"), "{text}");
+        let captured = ts(6).with_timezone(&chrono::Local).format("%H:%M:%S%.3f");
+        let callback = ts(3).with_timezone(&chrono::Local).format("%H:%M:%S%.3f");
+        assert!(text.lines().any(|line| line == format!("Captured: {captured} · callback {callback}")), "{text}");
         app.handle_key(key(KeyCode::Char('D')));
         assert!(app.launch.is_none(), "no patch of bytes read after the instant");
         app.handle_key(key(KeyCode::Char('q')));
@@ -1806,6 +1872,9 @@ mod tests {
         select_file(&mut app, "link.rs");
         command(&mut app, "edit-live");
         assert_eq!(app.ui.flash.as_deref(), Some("live path is a symlink, not opened: link.rs"));
+        app.handle_key(key(KeyCode::Char('e')));
+        assert_eq!(app.ui.flash.as_deref(), Some("live path is a symlink, not opened: link.rs"));
+        assert!(app.launch.is_none());
         std::fs::remove_file(root.join("shared.rs")).unwrap();
         select_file(&mut app, "shared.rs");
         command(&mut app, "edit-live");
@@ -1828,6 +1897,31 @@ mod tests {
             "a symlinked parent directory could lead outside the checkout"
         );
         assert!(app.launch.is_none());
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn plain_e_refuses_a_path_through_a_symlinked_directory() {
+        let (mut app, base) = context_app("plain-e-symlink");
+        let outside = base.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("a.txt"), "x\n").unwrap();
+        std::os::unix::fs::symlink(&outside, app.model.roots[0].path.join("link")).unwrap();
+        app.model.push_event(FileEvent { rel: "link/a.txt".into(), ..app.model.events[0].clone() });
+        app.rebuild();
+        app.handle_key(key(KeyCode::Char('z')));
+        app.handle_key(key(KeyCode::Char('R')));
+        select_file(&mut app, "link/a.txt");
+        for mode in [Mode::Normal, Mode::Detail, Mode::Diff] {
+            assert_eq!(app.ui.mode, mode);
+            app.handle_key(key(KeyCode::Char('e')));
+            assert!(app.launch.is_none(), "{mode:?}");
+            assert_eq!(app.ui.flash.as_deref(), Some("live path goes through symlink link, not opened: link/a.txt"));
+            if mode != Mode::Diff {
+                app.handle_key(key(KeyCode::Enter));
+            }
+        }
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

@@ -153,6 +153,9 @@ impl App {
         }
         state.trees.push(((checkout, commit), tree));
         self.rebuild();
+        if self.history_stale().is_none() && self.ui.flash.as_deref().is_some_and(|s| s.starts_with("loading tree at ")) {
+            self.ui.flash = None;
+        }
         true
     }
 

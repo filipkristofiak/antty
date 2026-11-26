@@ -319,6 +319,50 @@ fn phase1_truncated_journal_tail_keeps_complete_evidence() {
     assert_eq!(contexts_in_order(&replay.batches, &repo)[0].0, live[0].0, "complete records survive");
 }
 
+#[test]
+fn phase1_replay_cache_reuses_unchanged_runs() {
+    let tmp = TempDir::new("replay-cache");
+    let repo = repo_with_branches(&tmp.0);
+    let state = tmp.0.join("state");
+    let roots = std::slice::from_ref(&repo);
+    let mut probe = Probe::spawn(roots, &state);
+    probe.until("initial main context", |b| !context_for(b, &repo, on_branch("main")).is_empty());
+    std::fs::write(repo.join("note.txt"), "hello\n").unwrap();
+    probe.until("note.txt observation", |batches| {
+        batches.iter().flat_map(|batch| &batch.observed).any(|o| o.raw.path.ends_with("note.txt"))
+    });
+    probe.finish().unwrap();
+
+    let journal = walk_files(&state.join("contexts")).into_iter()
+        .find(|p| p.extension().is_some_and(|e| e == "jsonl")).unwrap();
+    let stem = journal.parent().unwrap().file_name().unwrap().to_str().unwrap();
+    let cache = state.join("index").join(format!("journal-{stem}.bin"));
+    let original = std::fs::read(&journal).unwrap();
+    let modified = std::fs::metadata(&journal).unwrap().modified().unwrap();
+    let replay = context_log::load(&state, roots);
+    assert!(cache.is_file());
+    assert!(replay.notices.is_empty(), "{:?}", replay.notices);
+    assert!(replay.records.iter().any(|r| r.rel == Path::new("note.txt")));
+    let expected = format!("{:?}", (&replay.batches, &replay.records));
+    std::fs::write(&journal, vec![b'!'; original.len()]).unwrap();
+    std::fs::File::options().write(true).open(&journal).unwrap().set_modified(modified).unwrap();
+    let replay = context_log::load(&state, roots);
+    assert_eq!(format!("{:?}", (&replay.batches, &replay.records)), expected);
+    assert!(replay.notices.is_empty(), "{:?}", replay.notices);
+
+    let mut truncated = original;
+    truncated.extend_from_slice(br#"{"kind":"gap","seq":99"#);
+    std::fs::write(&journal, truncated).unwrap();
+    let replay = context_log::load(&state, roots);
+    assert!(replay.notices.iter().any(|notice| {
+        notice.starts_with("checkout evidence for repo: truncated final checkout journal line; reliable until ")
+    }), "{:?}", replay.notices);
+    // Both a warm hit and a rebuild from authoritative JSONL preserve the damage notice.
+    assert_eq!(context_log::load(&state, roots).notices, replay.notices);
+    std::fs::write(cache, b"not a replay cache").unwrap();
+    assert_eq!(context_log::load(&state, roots).notices, replay.notices);
+}
+
 fn walk_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
@@ -581,8 +625,8 @@ fn write_handoff_fixture(dir: &Path) -> serde_json::Value {
         "phase1_checks": [
             "/src/auth.rs Enter: the 10:14 write shows -main-baseline +main-edited, observed ref refs/heads/main",
             "/packages/auth/index.rs Enter: the 10:27 write shows -feature-baseline +feature-edited",
-            "src/auth.rs 10:20:30 fs event: Context uncertain, Baseline unavailable in this context; D refuses",
-            "src/auth.rs 09:30 fs event: Context Unknown, legacy diff shown",
+            "src/auth.rs 10:20:30 fs modified: Context uncertain: checkout state changed or was unobserved during this operation; Baseline unavailable in this context; D refuses",
+            "src/auth.rs 09:30 fs event: Context unknown: no recorded context for this operation; legacy diff shown",
         ],
         "phase2_checks": [
             ":scope ref feat/auth then :tree ref main: strip shows scope repo feat/auth and tree repo main @ <A> [pinned]",
@@ -600,7 +644,7 @@ fn write_handoff_fixture(dir: &Path) -> serde_json::Value {
             ":compare ref:main work, inspect capture-note.txt, write captured-v2 on disk: still captured-v1 until reissued",
         ],
         "phase4_checks": [
-            ":history at 2026-01-01T10:14:00Z: repo @ 10:14:00 · observed main · HEAD <A> · read-only; Committed tree exact | Uncommitted overlay partial",
+            ":history at 2026-01-01T10:14:00Z: repo @ 2026-01-01 10:14:00 +00:00 · read-only · observed main · HEAD <A>; Committed tree exact | Uncommitted overlay partial",
             "e on src/auth.rs: READ ONLY main-edited; feat files absent",
             "l scrubs the instant; :history at 2026-01-01T10:20:30Z: context uncertain, committed tree unavailable, only src/auth.rs",
             ":history at 2026-01-01T10:30:00Z: packages/auth/index.rs feature-edited, notes/scratch.md present",

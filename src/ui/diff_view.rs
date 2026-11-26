@@ -24,13 +24,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         DetailItem::Coverage { .. } => " checkout coverage ".to_string(),
         _ => " detail ".to_string(),
     };
-    // History: `e` shows the path as recorded at the instant, and the instant stays named here,
-    // where the strip is hidden behind the full-screen view.
-    let edit = match (&item, app.spec.history.as_ref()) {
-        (DetailItem::Coverage { .. }, _) => String::new(),
-        (_, Some(h)) => format!(" · e read-only @ {}", super::history::hms(h.at)),
-        (_, None) => " · e edit".into(),
-    };
+    let edit = detail::edit_hint(app, Some(&item));
     let mut block = Block::default().borders(Borders::ALL).title(title).title_bottom(format!(
         " q back · j/k scroll · Ctrl-d/u page{edit}{} ",
         detail::delta_hint(app, Some(&item))

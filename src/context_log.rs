@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 #[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -26,10 +27,11 @@ use crate::snapshot::MAX_SNAPSHOT_BYTES;
 use crate::watch::{FsKind, RawFs};
 
 const FORMAT: u32 = 1;
+const REPLAY_CACHE_FORMAT: u32 = 1;
 const INPUT_MAX: usize = 4096;
 const DAMAGED: &str = "incomplete or damaged checkout journal";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchAuthor {
     pub file: PathBuf,
     pub call_id: String,
@@ -37,7 +39,7 @@ pub struct WatchAuthor {
     pub input: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchRecord {
     pub checkout: CheckoutId,
     pub rel: PathBuf,
@@ -482,6 +484,54 @@ fn valid_pair(pair: Option<&RenamePair>, checkout: &CheckoutId, rel: &Path) -> b
     })
 }
 
+#[derive(Serialize, Deserialize)]
+struct RunOutcome {
+    batch: ObservationBatch,
+    records: Vec<(WatchRecord, bool)>,
+    discards: Vec<(CheckoutId, ObservationEvidence)>,
+    issue: Option<String>,
+    first_damage: Option<Ts>,
+}
+
+#[derive(Serialize)]
+struct ReplayCacheRef<'a> {
+    format: u32,
+    version: &'a str,
+    runs: Vec<CachedRunRef<'a>>,
+}
+
+#[derive(Serialize)]
+struct CachedRunRef<'a> {
+    name: &'a str,
+    len: u64,
+    modified: SystemTime,
+    outcome: &'a RunOutcome,
+}
+
+#[derive(Deserialize)]
+struct ReplayCache {
+    format: u32,
+    version: String,
+    runs: Vec<CachedRun>,
+}
+
+#[derive(Deserialize)]
+struct CachedRun {
+    name: String,
+    len: u64,
+    modified: SystemTime,
+    outcome: RunOutcome,
+}
+
+fn read_replay_cache(path: &Path) -> HashMap<String, CachedRun> {
+    let Some(cache) = fs::read(path).ok().and_then(|bytes| rmp_serde::from_slice::<ReplayCache>(&bytes).ok())
+    else { return HashMap::new() };
+    if cache.format != REPLAY_CACHE_FORMAT || cache.version != env!("CARGO_PKG_VERSION") {
+        return HashMap::new();
+    }
+    cache.runs.into_iter().map(|mut run| (std::mem::take(&mut run.name), run)).collect()
+}
+
 /// Load the selected checkout journals. The legacy per-root files are migrated by `attrib::replay`.
 /// Batches contain historical facts only; watcher activity is returned once through `records`.
 pub fn load(state_dir: &Path, roots: &[PathBuf]) -> Replay {
@@ -510,17 +560,57 @@ pub fn load(state_dir: &Path, roots: &[PathBuf]) -> Replay {
             }
         }
         files.sort_unstable();
-        for path in files {
-            let run = match read_run(&path, &stem, &roots, &mut synthetic) {
-                Ok(run) => run,
-                Err(error) => {
-                    notice(&mut replay, &path, error);
-                    continue;
-                }
+        let cache_path = state_dir.join("index").join(format!("journal-{stem}.bin"));
+        let mut cache = read_replay_cache(&cache_path);
+        let mut changed = false;
+        let mut outcomes = Vec::with_capacity(files.len());
+        for path in &files {
+            let stamp = path.file_name().and_then(|name| name.to_str()).and_then(|name| {
+                let meta = fs::metadata(path).ok()?;
+                Some((name, meta.len(), meta.modified().ok()?))
+            });
+            let hit = stamp.and_then(|(name, len, modified)| {
+                cache.get(name).is_some_and(|run| {
+                    run.len == len && run.modified == modified && roots.contains(run.outcome.batch.checkout.0.as_path())
+                }).then_some(name)
+            });
+            let (run, stamp) = if let Some(name) = hit {
+                (cache.remove(name).unwrap().outcome, stamp)
+            } else {
+                let before = synthetic;
+                let run = match read_run(path, &stem, &roots, &mut synthetic) {
+                    Ok(run) => run,
+                    Err(error) => {
+                        notice(&mut replay, path, error);
+                        continue;
+                    }
+                };
+                // Salvaged IDs depend on the order of all runs, so only replay them from JSONL.
+                let stamp = stamp.filter(|_| synthetic == before);
+                changed |= stamp.is_some();
+                (run, stamp)
             };
-            if let Some(issue) = run.issue {
-                notice(&mut replay, &path, issue);
+            if let Some(issue) = &run.issue {
+                let checkout = file_label(&run.batch.checkout.0);
+                let until = run.first_damage.map_or_else(String::new, |at| {
+                    format!("; reliable until {}", at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S"))
+                });
+                replay.notices.push(format!("checkout evidence for {checkout}: {issue}{until} ({})", file_label(path)));
             }
+            outcomes.push((run, stamp));
+        }
+        if changed || !cache.is_empty() {
+            let runs = outcomes.iter().filter_map(|(outcome, stamp)| {
+                let (name, len, modified) = (*stamp)?;
+                Some(CachedRunRef { name, len, modified, outcome })
+            }).collect();
+            let snapshot = ReplayCacheRef { format: REPLAY_CACHE_FORMAT, version: env!("CARGO_PKG_VERSION"), runs };
+            // The cache is disposable: encode or write errors leave JSONL to be read next start.
+            if let Ok(bytes) = rmp_serde::to_vec(&snapshot) {
+                let _ = crate::index::write(&cache_path, &bytes);
+            }
+        }
+        for (run, _) in outcomes {
             records.extend(run.records);
             discards.extend(run.discards);
             replay.batches.push(run.batch);
@@ -552,6 +642,7 @@ struct RunReader {
     seq: u64,
     covered_at: Ts,
     damaged_since: Option<Ts>,
+    first_damage: Option<Ts>,
     stage_bad: bool,
     issue: Option<String>,
     batch: ObservationBatch,
@@ -570,6 +661,7 @@ impl RunReader {
             seq: 0,
             covered_at: at,
             damaged_since: None,
+            first_damage: None,
             stage_bad: false,
             issue: (!authoritative).then(|| "checkout or observer header does not match its journal location".into()),
             staged: ObservationBatch::new(checkout.clone(), 0),
@@ -590,6 +682,7 @@ impl RunReader {
         self.report(reason);
         self.stage_bad = true;
         self.damaged_since.get_or_insert(self.covered_at);
+        self.first_damage.get_or_insert(self.covered_at);
     }
 
     fn sequence(&mut self, seq: Option<u64>) -> bool {
@@ -800,7 +893,7 @@ impl RunReader {
         }
     }
 
-    fn finish(mut self) -> Self {
+    fn finish(mut self) -> RunOutcome {
         let stage = &self.staged;
         if !(stage.contexts.is_empty() && stage.gaps.is_empty() && stage.transitions.is_empty()
             && stage.samples.is_empty() && stage.observed.is_empty())
@@ -809,11 +902,17 @@ impl RunReader {
             self.finish_stage(None);
         }
         self.add_damage_gap(None);
-        self
+        RunOutcome {
+            batch: self.batch,
+            records: self.records,
+            discards: self.discards,
+            issue: self.issue,
+            first_damage: self.first_damage,
+        }
     }
 }
 
-fn read_run(path: &Path, stem: &str, roots: &HashSet<&Path>, synthetic: &mut u64) -> Result<RunReader, String> {
+fn read_run(path: &Path, stem: &str, roots: &HashSet<&Path>, synthetic: &mut u64) -> Result<RunOutcome, String> {
     let mut input = BufReader::new(File::open(path).map_err(|error| error.to_string())?);
     let mut bytes = Vec::new();
     input.read_until(b'\n', &mut bytes).map_err(|error| error.to_string())?;

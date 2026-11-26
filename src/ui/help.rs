@@ -51,8 +51,8 @@ pub const SECTIONS: antty::tui::HelpSections = &[
             ("Enter", "open Detail for the selected row"),
             ("Enter (Detail)", "full-screen diff of selected event"),
             ("Ctrl-d/Ctrl-u (Detail)", "scroll the event text half a pane"),
-            ("e", "open file in $EDITOR, or the parent Neovim when $NVIM is set (file rows, Detail, Diff)"),
-            ("D", "diff of selected event in delta (Detail, Diff); needs delta on PATH"),
+            ("e", "open file in $EDITOR, or the parent Neovim when $NVIM is set (file rows, Detail, Diff); read-only in history and linked activity, where :edit-live opens the live file"),
+            ("D", "diff of selected event in delta (Detail, Diff); needs delta on PATH; offered only when the event has a known old side in its recorded context"),
         ],
     ),
     (
@@ -79,6 +79,7 @@ pub const SECTIONS: antty::tui::HelpSections = &[
             (":compare <A> <B>", "pinned drift in the target checkout; each side ref:<revision> or work (bounded capture)"),
             ("Enter (Compare)", "inspect both typed variants and the immutable patch; h/l side, Tab text/patch, D delta"),
             ("a (Compare)", "recorded activity on the selected paths: A, B or other (unmatched context)"),
+            ("a → Detail", "linked activity is read-only: e refuses; :edit-live opens the live file"),
             (":followmoves", "move links of the selected file: tool moves, paired renames, Git candidates"),
             ("Enter/Backspace (moves)", "follow the chosen link / undo the last edge; Tab history"),
         ],
@@ -89,8 +90,10 @@ pub const SECTIONS: antty::tui::HelpSections = &[
             (":history", "the target checkout's recorded state at the cursor time; h/l move the instant"),
             (":history at <RFC3339>", "the recorded state at an exact instant, e.g. 2026-01-01T10:14:00Z"),
             (":history off", "back to the live view, previous tree source and idle breaks"),
+            ("0/$, t (history)", "move the instant like the cursor; $ and t go to now"),
             ("e (history)", "read-only recorded content at the instant (tree, Detail, Diff)"),
             ("Enter (context lane)", "recorded intervals, transitions and gaps of the checkout"),
+            ("context lane", "━ recorded interval (one colour each) · ░ checkout changing or coverage gap · blank: nothing recorded; bounds, not exact switch times"),
         ],
     ),
     (
@@ -104,7 +107,7 @@ pub const SECTIONS: antty::tui::HelpSections = &[
     (
         "General",
         &[
-            ("?", "this help, from any view; closing returns there. In help: j/k, Ctrl-d/Ctrl-u, g/G scroll"),
+            ("?", "help opens at the section for the current view; closing returns there. In help: j/k, Ctrl-d/Ctrl-u, g/G scroll"),
             (":q⏎, ZZ/ZQ", "quit"),
             ("Ctrl-C", "hint: quit with :q⏎"),
             ("Ctrl-z", "suspend to the shell; fg resumes"),

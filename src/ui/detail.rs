@@ -1,33 +1,52 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span as TSpan};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use antty::context::{AttributionEvidence, ContentState, ContentUnavailable, EventContext, HeadState, TimeEvidence};
 
-use antty::model::{EventDetail, FileEvent, Model, ParticipantKind, Scope, TouchSource, Ts};
+use antty::model::{EventDetail, FileEvent, FsChange, Model, ParticipantKind, Scope, TouchSource, Ts};
 use antty::tree::Row;
 
 use super::{AppRef, DetailItem};
 use antty::tui::{HIGHLIGHT_FG, SELECTED_BG};
 
-pub fn event_kind_label(e: &FileEvent) -> &str {
-    match &e.source {
+pub fn event_kind_label(e: &FileEvent) -> Cow<'_, str> {
+    let label = match &e.source {
         TouchSource::Tool(t) if t == "web_search" => "search",
-        TouchSource::Tool(t) if t == "read" => "read",
-        TouchSource::Tool(t) if t == "mcp" => "mcp",
-        TouchSource::Tool(t) if t == "eval" => "eval",
+        TouchSource::Tool(t) if matches!(t.as_str(), "read" | "mcp" | "eval") => t.as_str(),
         TouchSource::Tool(t) if t == "shell" => "shell write",
         TouchSource::Tool(t) if t == "inline" => "inline script",
-        TouchSource::Tool(_) => "write",
-        TouchSource::Window(t) => t.as_str(),
+        TouchSource::Tool(_) => match e.detail {
+            EventDetail::Moved { .. } => "move",
+            EventDetail::Removed => "remove",
+            _ => "write",
+        },
+        TouchSource::Window(t) => {
+            if let EventDetail::Fs { change, .. } = e.detail {
+                return Cow::Owned(format!("{t} {}", match change {
+                    FsChange::Created => "created",
+                    FsChange::Modified => "modified",
+                    FsChange::Removed => "removed",
+                }));
+            }
+            t.as_str()
+        }
         TouchSource::Inferred => "inferred",
-        TouchSource::Watcher => "fs",
-    }
+        TouchSource::Watcher => match e.detail {
+            EventDetail::Fs { change: FsChange::Created, .. } => "fs created",
+            EventDetail::Fs { change: FsChange::Modified, .. } => "fs modified",
+            EventDetail::Fs { change: FsChange::Removed, .. } => "fs removed",
+            EventDetail::Moved { .. } => "fs move",
+            _ => "fs",
+        },
+    };
+    Cow::Borrowed(label)
 }
 
 /// Who an event is listed under. The You row groups watcher activity; where the watcher
@@ -276,6 +295,12 @@ fn safe_label(text: &str) -> String {
     text.chars().flat_map(|c| if c.is_control() { c.escape_default().to_string().chars().collect::<Vec<_>>() } else { vec![c] }).collect()
 }
 
+fn strong_line(lines: &mut Vec<Line<'static>>, text: &str, width: u16) {
+    let mut wrapped = Vec::new();
+    evidence_line(&mut wrapped, text, width);
+    lines.extend(wrapped.into_iter().map(Stylize::bold));
+}
+
 fn context_lines(app: &AppRef, e: &FileEvent, lines: &mut Vec<Line<'static>>, foot: &mut Vec<Line<'static>>, width: u16) {
     let context = match e.context {
         EventContext::Observed(id) => app.model.context_history.contexts.get(&id),
@@ -312,9 +337,9 @@ fn context_lines(app: &AppRef, e: &FileEvent, lines: &mut Vec<Line<'static>>, fo
         }
         evidence_line(foot, &format!("Context: {} / #{}", c.id.observer, c.id.sequence), width);
     } else if e.context == EventContext::Uncertain {
-        lines.push(Line::from("Context uncertain"));
+        strong_line(lines, "Context uncertain: checkout state changed or was unobserved during this operation", width);
     } else if root.is_some() || e.observation.is_some() {
-        lines.push(Line::from("Context: Unknown"));
+        strong_line(lines, "Context unknown: no recorded context for this operation", width);
         if e.time_evidence == TimeEvidence::Fallback {
             lines.push(Line::from("Operation time not fully recorded"));
         }
@@ -328,12 +353,18 @@ fn context_lines(app: &AppRef, e: &FileEvent, lines: &mut Vec<Line<'static>>, fo
             AttributionEvidence::AuthorUnavailable => "Original author unavailable",
         };
         evidence_line(lines, label, width);
-        if let Some(at) = o.captured_at {
-            evidence_line(lines, &format!("Captured: {}", local(at).format("%H:%M:%S%.3f")), width);
+        let callback = local(o.received_at).format("%H:%M:%S%.3f").to_string();
+        let capture = if let Some(at) = o.captured_at {
+            let captured = local(at).format("%H:%M:%S%.3f").to_string();
+            if captured == callback {
+                format!("Captured: {captured}")
+            } else {
+                format!("Captured: {captured} · callback {callback}")
+            }
         } else {
-            lines.push(Line::from("Content not captured"));
-        }
-        evidence_line(foot, &format!("Callback: {}", local(o.received_at).format("%H:%M:%S%.3f")), width);
+            format!("Content not captured · callback {callback}")
+        };
+        evidence_line(lines, &capture, width);
         evidence_line(foot, &format!("Observation: {} / #{}", o.observer, o.seq), width);
     }
     if let Some(file) = &e.unavailable_author {
@@ -345,11 +376,15 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
     match item {
         DetailItem::Event(idx) => {
             let e = &app.model.events[*idx];
+            let start = local(e.start);
+            let start_hms = start.format("%H:%M:%S").to_string();
+            let end_hms = local(e.end).format("%H:%M:%S").to_string();
+            let completion = if start_hms == end_hms { String::new() } else { format!(" → {end_hms}") };
             let mut lines = vec![Line::from(format!(
-                "{}  {}  {:?}  {}",
-                local(e.start).format("%Y-%m-%d %H:%M:%S"),
+                "{}{completion}  {}  {}  {}",
+                start.format("%Y-%m-%d %H:%M:%S"),
                 author_label(app.model, e),
-                e.kind,
+                event_kind_label(e),
                 display_target(app.model, e)
             ))];
             let mut evidence_tail = Vec::new();
@@ -460,11 +495,24 @@ pub(crate) fn delta_hint(app: &AppRef, item: Option<&DetailItem>) -> &'static st
     match item {
         Some(DetailItem::Event(idx))
             if withheld(app, &app.model.events[*idx]).is_none()
-                && crate::delta::event_patch(app.model, &app.model.events[*idx]).is_ok() =>
+                && crate::delta::patch_available(app.model, &app.model.events[*idx]) =>
         {
             " · D delta"
         }
         _ => "",
+    }
+}
+
+pub(crate) fn edit_hint(app: &AppRef, item: Option<&DetailItem>) -> String {
+    if !matches!(item, Some(DetailItem::Event(_))) {
+        return String::new();
+    }
+    if let Some(h) = &app.spec.history {
+        format!(" · e read-only @ {}", super::history::hms(h.at))
+    } else if app.ui.linked_activity.is_some() {
+        " · e read-only".into()
+    } else {
+        " · e edit".into()
     }
 }
 
@@ -473,11 +521,13 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     let items = resolve_items(app);
     let linked = app.ui.linked_activity.is_some();
     let heading = super::compare::linked_heading(app);
-    let footer = if linked && items.is_empty() {
+    let footer = if items.is_empty() {
         " q back ".to_string()
     } else {
         let full = if matches!(item, Some(DetailItem::Coverage { .. })) { "full text" } else { "full diff" };
-        format!(" q back · Enter {full} · Ctrl-d/u scroll{} ", delta_hint(app, item.as_ref()))
+        let edit = edit_hint(app, item.as_ref());
+        let delta = delta_hint(app, item.as_ref());
+        format!(" q back · Enter {full} · Ctrl-d/u scroll{edit}{delta} ")
     };
     let title = match &heading {
         Some((title, _)) => title.clone(),

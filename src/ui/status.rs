@@ -83,7 +83,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     };
     let room = width.saturating_sub(stats.chars().count());
     // Notices (damaged journals, failed saves) outrank the static hints, so they keep their width.
-    let notice = match app.ui.status_extra.as_deref() {
+    let joined;
+    let notice = match (&app.ui.evidence_notice, &app.ui.status_extra) {
+        (Some(evidence), Some(status)) => {
+            joined = format!("{evidence} · {status}");
+            Some(joined.as_str())
+        }
+        (evidence, status) => evidence.as_deref().or(status.as_deref()),
+    };
+    let notice = match notice {
         Some(err) if err.chars().count() + 3 < room => format!(" · {err}"),
         Some(err) => truncate(err, room),
         None => String::new(),

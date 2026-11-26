@@ -374,7 +374,7 @@ impl App {
 
 /// The live regular file at `rel` in the checkout at `root`, reached without following a
 /// symlink at any component: a symlinked parent directory could lead outside the checkout.
-fn live_file(root: &Path, rel: &Path) -> Result<PathBuf, String> {
+pub(crate) fn live_file(root: &Path, rel: &Path) -> Result<PathBuf, String> {
     let mut path = root.to_path_buf();
     let mut parts = rel.components().peekable();
     if parts.peek().is_none() {
@@ -383,7 +383,8 @@ fn live_file(root: &Path, rel: &Path) -> Result<PathBuf, String> {
     while let Some(part) = parts.next() {
         let Component::Normal(name) = part else { return Err(format!("not a checkout path: {}", rel.display())) };
         path.push(name);
-        let meta = std::fs::symlink_metadata(&path).map_err(|_| format!("no live file at {}", root.join(rel).display()))?;
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|_| format!("no live file at {} (checkout {})", rel.display(), root.display()))?;
         let last = parts.peek().is_none();
         if meta.file_type().is_symlink() {
             return Err(if last {

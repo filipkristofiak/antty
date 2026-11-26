@@ -8,6 +8,7 @@ mod keys;
 mod ui;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -389,9 +390,9 @@ impl App {
         self.rows.get(self.ui.selected).copied()
     }
 
-    fn open_in_editor(&mut self, target: Result<(std::path::PathBuf, Option<usize>), &'static str>) {
+    fn open_in_editor(&mut self, target: Result<(PathBuf, Option<usize>), String>) {
         match target {
-            Err(msg) => self.ui.flash = Some(msg.into()),
+            Err(msg) => self.ui.flash = Some(msg),
             Ok((path, _)) if !path.is_file() => {
                 self.ui.flash = Some(format!("no longer on disk: {}", path.display()));
             }
@@ -419,24 +420,37 @@ impl App {
         }
     }
 
-    fn selected_file_target(&self) -> Result<(std::path::PathBuf, Option<usize>), &'static str> {
-        let Some(Row::Node(idx)) = self.selected_row() else { return Err("not a file") };
+    fn selected_file_target(&self) -> Result<(PathBuf, Option<usize>), String> {
+        let Some(Row::Node(idx)) = self.selected_row() else { return Err("not a file".into()) };
         let node = &self.tree.nodes[idx];
         if node.is_dir {
-            return Err("not a file");
+            return Err("not a file".into());
         }
         let (path, project_root) = match &node.key {
             NodeKey::File { owner: tree::FileOwner::Merged, rel, .. } => {
-                let root =
-                    (0..self.model.roots.len()).find(|&i| self.model.roots[i].path.join(rel).exists()).unwrap_or(0);
-                (self.model.roots[root].path.join(rel), Some(root))
+                let mut best_error: Option<String> = None;
+                let target = self.model.roots.iter().enumerate().find_map(|(i, root)| {
+                    match commands::live_file(&root.path, rel) {
+                        Ok(path) => Some((i, path)),
+                        Err(why) => {
+                            if best_error.as_ref().is_none_or(|first| {
+                                first.starts_with("no live file") && !why.starts_with("no live file")
+                            }) {
+                                best_error = Some(why);
+                            }
+                            None
+                        }
+                    }
+                });
+                let (root, path) = target.ok_or_else(|| best_error.unwrap_or_else(|| "not a local file".into()))?;
+                (path, Some(root))
             }
             NodeKey::File { owner: tree::FileOwner::Checkout(checkout), rel, .. } => {
-                (checkout.0.join(rel), self.model.checkout_root(checkout))
+                (commands::live_file(&checkout.0, rel)?, self.model.checkout_root(checkout))
             }
             NodeKey::Other(_) => match node.events.first() {
                 Some(&idx) => (editor::event_path(&self.model, &self.model.events[idx]).ok_or("not a local file")?, None),
-                None => return Err("not a file"),
+                None => return Err("not a file".into()),
             },
         };
         let mut events: Vec<_> = node
@@ -451,12 +465,15 @@ impl App {
         Ok((path, line))
     }
 
-    fn detail_target(&self) -> Result<(std::path::PathBuf, Option<usize>), &'static str> {
+    fn detail_target(&self) -> Result<(PathBuf, Option<usize>), String> {
         let Some(ui::DetailItem::Event(idx)) = ui::detail::selected_item(&self.as_ref()) else {
-            return Err("not a file");
+            return Err("not a file".into());
         };
         let e = &self.model.events[idx];
-        let path = editor::event_path(&self.model, e).ok_or("not a local file")?;
+        let path = match e.scope {
+            model::Scope::Project(i) => commands::live_file(&self.model.roots[i].path, &e.rel)?,
+            _ => editor::event_path(&self.model, e).ok_or("not a local file")?,
+        };
         Ok((path, editor::event_line(&self.model, e)))
     }
 
@@ -620,8 +637,22 @@ impl App {
 
     fn open_help(&mut self) {
         self.ui.help_return = self.ui.mode;
+        let historical = self.history.is_some();
+        let section = match self.ui.mode {
+            Mode::Detail | Mode::Diff if self.ui.linked_activity.is_some() => Some("Compare & moves"),
+            Mode::Detail | Mode::Diff | Mode::Content if historical => Some("History"),
+            Mode::Detail | Mode::Diff => Some("Detail & diffs"),
+            Mode::Content | Mode::Context => Some("Branches & tree source"),
+            Mode::Compare | Mode::CompareDetail | Mode::Moves => Some("Compare & moves"),
+            Mode::Picker | Mode::Actions => Some("Pickers & filters"),
+            Mode::Stats => Some("Stats"),
+            Mode::Normal if historical => Some("History"),
+            _ => None,
+        };
+        self.ui.help_scroll = section.map_or(0, |title| {
+            antty::tui::help_section_scroll(ui::help::SECTIONS, self.layout.help_area, title)
+        });
         self.ui.mode = Mode::Help;
-        self.ui.help_scroll = 0;
     }
 
     fn apply_picker(&mut self) {
@@ -900,14 +931,14 @@ impl App {
                 }
                 self.startup_watch_records = replay.records;
                 if !replay.notices.is_empty() {
-                    self.ui.status_extra = Some(replay.notices.join("; "));
+                    self.ui.add_evidence_notice(replay.notices.join("; "));
                 }
                 if !self.observer_roots.is_empty() {
                     self.observer = Some(git::spawn_observer(
                         std::mem::take(&mut self.observer_roots), self.state_dir.clone(), self.tx.clone(),
                     ));
                 }
-                self.ui.status_extra.is_some()
+                self.ui.evidence_notice.is_some()
             }
             Msg::Progress { done, total } => {
                 let previous = self.ui.loading.map_or(0, |(done, _)| done);
@@ -958,7 +989,7 @@ impl App {
                 }
                 sessions::flush_dirty_spans(&mut self.model, self.idle_gap);
                 if let Some(e) = attrib::replay(&mut self.model, &self.state_dir) {
-                    self.ui.status_extra = Some(e);
+                    self.ui.add_evidence_notice(e);
                 }
                 for record in std::mem::take(&mut self.startup_watch_records) {
                     attrib::apply_record(&mut self.model, record);

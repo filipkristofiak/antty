@@ -183,7 +183,7 @@ pub struct SampleId {
     pub seq: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathSample {
     pub id: SampleId,
     pub checkout: CheckoutId,
@@ -194,7 +194,7 @@ pub struct PathSample {
     pub content: ContentState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenameEndpoint {
     pub checkout: CheckoutId,
     pub rel: PathBuf,
@@ -202,13 +202,13 @@ pub struct RenameEndpoint {
     pub after: Option<SampleId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenamePair {
     pub from: RenameEndpoint,
     pub to: RenameEndpoint,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObservedFs {
     pub raw: RawFs,
     pub context: EventContext,
@@ -218,7 +218,7 @@ pub struct ObservedFs {
     pub rename: Option<RenamePair>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObservationBatch {
     pub checkout: CheckoutId,
     pub generation: u64,

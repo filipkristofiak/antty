@@ -111,6 +111,7 @@ pub struct UiState {
     pub files_view: FilesView,
     pub watch_on: bool,
     pub status_extra: Option<String>,
+    pub evidence_notice: Option<String>,
     pub loading: Option<(usize, usize)>,
     pub no_color: bool,
     pub stats_panel: bool,
@@ -167,6 +168,7 @@ impl UiState {
             files_view: FilesView::Merged,
             watch_on,
             status_extra: None,
+            evidence_notice: None,
             loading: None,
             no_color: false,
             stats_panel: false,
@@ -196,6 +198,13 @@ impl UiState {
             git_moves: Vec::new(),
             moves: None,
         }
+    }
+
+    pub fn add_evidence_notice(&mut self, notice: String) {
+        self.evidence_notice = Some(match self.evidence_notice.take() {
+            Some(old) => format!("{old}; {notice}"),
+            None => notice,
+        });
     }
 
     /// The view drawn under any Help overlay; decides layout and which overlay renders below help.

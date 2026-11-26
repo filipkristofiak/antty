@@ -83,8 +83,16 @@ fn provenance(link: &MoveLink) -> String {
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     let Some(view) = &app.ui.moves else { return };
+    let focus = if view.history_focus {
+        "j/k scroll history · Tab links"
+    } else if view.links.is_empty() {
+        "Tab history"
+    } else {
+        "Enter follow · Tab history"
+    };
+    let undo = if view.chain.edges.is_empty() { "" } else { " · Backspace undo edge" };
     let block = Block::default().borders(Borders::ALL).title(" Move links ")
-        .title_bottom(" Enter follow · Backspace undo edge · Tab history · q back · ? help ");
+        .title_bottom(format!(" {focus}{undo} · q back · ? help "));
     let inner = block.inner(area);
     f.render_widget(block, area);
     let mut breadcrumb = target(app.model, &view.chain.start);
@@ -141,7 +149,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     } else {
         let entries = events.iter().skip(view.history_scroll).take(usize::from(history.height)).map(|&i| {
             let event = &app.model.events[i];
-            ListItem::new(format!("{}  {}  {}  {}", event.end.with_timezone(&chrono::Local).format("%H:%M:%S"),
+            ListItem::new(format!("{}  {}  {}  {}", event.start.with_timezone(&chrono::Local).format("%H:%M:%S"),
                 super::detail::event_kind_label(event), safe(super::detail::author_label(app.model, event)),
                 safe(&super::detail::display_target(app.model, event))))
         });

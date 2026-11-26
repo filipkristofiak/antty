@@ -225,7 +225,12 @@ fn boxed(f: &mut Frame, area: Rect, title: String, footer: String) -> Rect {
 pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     let Some(state) = app.ui.compare.as_ref() else { return };
     let root = safe(&app.model.roots[state.root].label);
-    let inner = boxed(f, area, format!(" Compare · {root} "), " Enter inspect · a activity · j/k select · q back · ? help ".into());
+    let footer = if state.ready().is_some_and(|result| !result.relations.is_empty()) {
+        " Enter inspect · a activity · j/k select · q back · ? help "
+    } else {
+        " q back · ? help "
+    };
+    let inner = boxed(f, area, format!(" Compare · {root} "), footer.into());
     let compact = area.width < 100;
     let [first, second] = match state.ready() {
         Some(result) => [endpoint_text(&result.a), endpoint_text(&result.b)],
@@ -366,9 +371,22 @@ pub fn render_pair(f: &mut Frame, area: Rect, app: &AppRef) {
         Some(Err(why)) => { f.render_widget(Paragraph::new(safe(why)).wrap(Wrap { trim: true }), body); return; }
         Some(Ok(content)) => content,
     };
-    let [note, text] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(body);
-    if pair.patch && let Some(patch) = &content.patch {
-        f.render_widget(Paragraph::new("Pinned patch · Tab for endpoint text"), note);
+    let [note_area, text] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(body);
+    let patch = content.patch.as_ref().filter(|_| pair.patch);
+    let note = if patch.is_some() {
+        "Pinned patch · Tab for endpoint text"
+    } else if has_patch {
+        "Pinned content · Tab for patch"
+    } else {
+        content.patch_note
+    };
+    let state = relation_state(row);
+    if state.is_empty() {
+        f.render_widget(Paragraph::new(note), note_area);
+    } else {
+        f.render_widget(Paragraph::new(format!("{state} · {note}")), note_area);
+    }
+    if let Some(patch) = patch {
         let lines: Vec<_> = patch.lines().skip(pair.scroll).take(usize::from(text.height)).map(|line| {
             let style = match line.as_bytes().first() {
                 Some(b'+') => Style::default().fg(ratatui::style::Color::Green),
@@ -380,7 +398,6 @@ pub fn render_pair(f: &mut Frame, area: Rect, app: &AppRef) {
         f.render_widget(Paragraph::new(lines), text);
         return;
     }
-    f.render_widget(Paragraph::new(if has_patch { "Pinned content · Tab for patch" } else { content.patch_note }), note);
     let wide = area.width >= 100;
     let [left, _, right] = if wide {
         Layout::horizontal([Constraint::Percentage(49), Constraint::Length(2), Constraint::Min(0)]).areas(text)

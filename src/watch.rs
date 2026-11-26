@@ -16,7 +16,7 @@ pub enum FsKind {
     Removed,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawFs {
     pub path: PathBuf,
     pub kind: FsKind,

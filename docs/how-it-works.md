@@ -79,6 +79,11 @@ immediately, and the journal is flushed before exit; a flush failure is printed 
 terminal is restored. A truncated or damaged tail is reported and only complete records
 bound coverage.
 
+Startup reuses parsed runs from `<state-dir>/index/journal-<checkout>.bin` when the journal
+name, size, and modification time match. Changed or new runs are read from JSONL, and
+cross-run coverage and attribution are resolved again on every load. The cache is disposable;
+delete it at any time to re-read the authoritative journals.
+
 `disk.rs` walks checkouts in parallel, excluding nested checkout roots, and caches
 their listings plus a merged FILES trie. Creations, removals, renames and branch switches
 request coalesced relists; `--no-watch` lists once and records nothing.

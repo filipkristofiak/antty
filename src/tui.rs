@@ -94,8 +94,9 @@ pub fn wrap_words(text: &str, width: usize) -> Vec<String> {
 
 /// Help lines for an overlay `width` columns wide: descriptions wrap under a hanging indent,
 /// and keys wider than their column get a line of their own.
-fn help_lines(sections: HelpSections, width: usize) -> Vec<Line<'static>> {
+fn help_layout(sections: HelpSections, width: usize) -> (Vec<Line<'static>>, Vec<usize>) {
     let mut lines = Vec::new();
+    let mut headings = Vec::with_capacity(sections.len());
     let heading = Style::default().add_modifier(Modifier::BOLD);
     let desc_width = width.saturating_sub(HELP_KEYS + 1).max(12);
     let indent = " ".repeat(HELP_KEYS + 1);
@@ -103,6 +104,7 @@ fn help_lines(sections: HelpSections, width: usize) -> Vec<Line<'static>> {
         if !lines.is_empty() {
             lines.push(Line::default());
         }
+        headings.push(lines.len());
         lines.push(Line::styled(*title, heading));
         for (k, d) in keys.iter() {
             let mut lead = if k.chars().count() > HELP_KEYS {
@@ -117,13 +119,27 @@ fn help_lines(sections: HelpSections, width: usize) -> Vec<Line<'static>> {
             }
         }
     }
-    lines
+    (lines, headings)
+}
+
+fn help_lines(sections: HelpSections, width: usize) -> Vec<Line<'static>> {
+    help_layout(sections, width).0
 }
 
 /// Largest scroll offset for help drawn in `area` (border included).
 pub fn help_max_scroll(sections: HelpSections, area: Rect) -> u16 {
-    let lines = help_lines(sections, usize::from(area.width.saturating_sub(2))).len();
+    help_scroll_limit(help_lines(sections, usize::from(area.width.saturating_sub(2))).len(), area)
+}
+
+fn help_scroll_limit(lines: usize, area: Rect) -> u16 {
     (lines.min(usize::from(u16::MAX)) as u16).saturating_sub(area.height.saturating_sub(2))
+}
+
+/// Scroll to a section heading, leaving no blank space below the last help line.
+pub fn help_section_scroll(sections: HelpSections, area: Rect, title: &str) -> u16 {
+    let Some(section) = sections.iter().position(|(heading, _)| *heading == title) else { return 0 };
+    let (lines, headings) = help_layout(sections, usize::from(area.width.saturating_sub(2)));
+    headings[section].min(usize::from(help_scroll_limit(lines.len(), area))) as u16
 }
 
 pub fn render_help(f: &mut Frame, area: Rect, scroll: u16, sections: HelpSections) {
@@ -678,5 +694,23 @@ mod tests {
         }
         let area = Rect::new(0, 0, 32, 6);
         assert_eq!(help_max_scroll(SECTIONS, area), help_lines(SECTIONS, 30).len() as u16 - 4);
+    }
+
+    #[test]
+    fn help_section_scroll_finds_headings_and_clamps() {
+        const SECTIONS: HelpSections = &[
+            ("First", &[("k", "this description wraps several times in the narrow overlay")]),
+            ("Second", &[("q", "quit")]),
+        ];
+        let short = Rect::new(0, 0, 32, 4);
+        let lines = help_lines(SECTIONS, 30);
+        let second = lines.iter().position(|line| line.to_string() == "Second").unwrap() as u16;
+        assert!(second > 3, "wrapping must affect the heading offset");
+        assert_eq!(help_section_scroll(SECTIONS, short, "Second"), second);
+        let tall = Rect::new(0, 0, 32, 6);
+        let max = help_max_scroll(SECTIONS, tall);
+        assert!(max < second);
+        assert_eq!(help_section_scroll(SECTIONS, tall, "Second"), max);
+        assert_eq!(help_section_scroll(SECTIONS, short, "Unknown"), 0);
     }
 }

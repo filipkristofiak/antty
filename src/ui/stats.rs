@@ -4,7 +4,7 @@ use ratatui::widgets::{Block, Borders, Clear};
 
 use antty::model::Ts;
 use antty::stats::{Stats, Subject, compute, subject_for};
-use antty::tui::{StatsView, render_stats_column, render_stats_panel};
+use antty::tui::{StatsView, render_stats_column, render_stats_panel, render_stats_panel_titled};
 
 use super::AppRef;
 
@@ -37,7 +37,7 @@ fn window(app: &AppRef, gantt_width: u16) -> Option<(Ts, Ts)> {
         .then(|| (app.view.column(0).range().0, app.view.column(i64::from(gantt_width.max(1) - 1)).range().1))
 }
 
-pub(super) fn render_panel(f: &mut Frame, area: Rect, comparison: &Comparison) {
+pub(super) fn render_panel(f: &mut Frame, area: Rect, comparison: &Comparison, stacked_detail: bool) {
     let view = StatsView {
         label: &comparison.label,
         selected: comparison.selected(),
@@ -45,7 +45,12 @@ pub(super) fn render_panel(f: &mut Frame, area: Rect, comparison: &Comparison) {
         range: comparison.range,
         share: false,
     };
-    render_stats_panel(f, area, &view);
+    if stacked_detail {
+        let title = if view.range { "Stats · tree row · range" } else { "Stats · tree row" };
+        render_stats_panel_titled(f, area, &view, title);
+    } else {
+        render_stats_panel(f, area, &view);
+    }
 }
 
 pub(super) fn render_popup(f: &mut Frame, area: Rect, comparison: &Comparison) {

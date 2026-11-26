@@ -63,13 +63,13 @@ impl App {
             Command::Compare(endpoints) => self.request_compare(endpoints),
             Command::FollowMoves => self.open_moves(),
             Command::ToggleContextPanel => {
-                self.ui.context_panel = !self.ui.context_panel;
-                let message = if !self.ui.context_panel {
+                self.ui.sidebar.toggle_context();
+                let message = if !self.ui.sidebar.context_requested() {
                     "Context panel disabled"
-                } else if self.ui.stats_panel || self.ui.view_mode() == crate::ui::Mode::Stats {
-                    "Context panel enabled (hidden by Stats)"
                 } else if self.layout.status_area.width < antty::tui::STATS_MIN_WIDTH {
                     "Context panel enabled (needs 110 columns)"
+                } else if self.ui.view_mode() == crate::ui::Mode::Stats {
+                    "Context panel enabled (after Stats popup closes)"
                 } else {
                     "Context panel enabled"
                 };

@@ -145,8 +145,9 @@ rendering. Branch management is out of scope.
 
 The shipped panel is an opt-in hybrid (`:context`, 110+ columns). It follows the
 selection without taking focus: paths for comparisons, timing and evidence for
-events, and opening provenance for read-only content. Stats takes priority when
-both panels are enabled.
+events, and opening provenance for read-only content. In Normal and Detail it
+shares one sidebar with Stats, stacking above it given enough height; otherwise
+the last enabled panel is visible. Full-screen readers can show Context without Stats.
 
 **Tree-only — considered, not implemented.** Good at locating a path across
 endpoints, not at explaining *when* an event happened.

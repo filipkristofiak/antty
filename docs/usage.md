@@ -224,6 +224,16 @@ This tour follows `auth.rs` through a checkout switch and a move using the Git-b
 | `:context` | selection context panel on/off (110+ columns) |
 | `Space/Enter (:scope)` | expand a checkout or branch / apply |
 
+In Normal and Detail, `i` (Stats) and `:context` opt in independently. With both on, one
+34-column sidebar stacks Context above Stats when at least 30 rows remain after the
+status bar and optional two-row strip (31 or 33 terminal rows, respectively). Otherwise,
+the last enabled panel fills the sidebar: `i` then `:context` shows Context; the reverse
+shows Stats. Making the terminal taller restores both. Below 110 columns neither is
+shown, but both requests are retained. In stacked Detail, Context follows the detail
+item while Stats measures the selected tree row. Full-screen Diff, Compare (including
+pair detail) and Content show only Context if requested, regardless of toggle order;
+Moves has no sidebar. `I` opens the independent Stats popup.
+
 Activity scope and tree source are independent. `:scope` narrows which recorded activity the
 tree, Gantt, Detail, search and stats show; it is the branch where activity was observed, not
 commit reachability, so merging a branch never relabels its activity. `:tree ref` changes only

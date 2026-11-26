@@ -274,8 +274,9 @@ fn historical(app: &AppRef, width: usize) -> Vec<String> {
     lines
 }
 
-pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, mode: Mode, item: Option<&DetailItem>) {
-    let block = Block::default().borders(Borders::ALL).title(" Context ");
+pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, mode: Mode, item: Option<&DetailItem>, stacked_detail: bool) {
+    let title = if stacked_detail { " Context · detail item " } else { " Context " };
+    let block = Block::default().borders(Borders::ALL).title(title);
     let inner = block.inner(area);
     f.render_widget(Clear, area);
     f.render_widget(block, area);

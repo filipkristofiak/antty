@@ -303,11 +303,11 @@ impl App {
     fn update_layout(&mut self, root: Rect) {
         let mode = self.ui.view_mode();
         let strip = !self.spec.is_default();
-        self.layout = ui::compute_layout(root, mode, self.ui.stats_panel, self.ui.context_panel, strip);
+        self.layout = ui::compute_layout(root, mode, self.ui.sidebar, strip);
         self.refresh_compare_context();
         // Detail shrinks the body without changing how many sessions should be listed.
         let normal_body = if mode == Mode::Detail {
-            ui::compute_layout(root, Mode::Normal, false, false, strip).body_height
+            ui::compute_layout(root, Mode::Normal, ui::Sidebar::Off, strip).body_height
         } else {
             self.layout.body_height
         };
@@ -929,7 +929,7 @@ impl App {
             }
             Msg::Footprints(measured) => {
                 self.model.footprints.extend(measured);
-                self.ui.stats_panel || self.ui.view_mode() == Mode::Stats
+                self.layout.stats_area.is_some() || self.ui.view_mode() == Mode::Stats
             }
             Msg::JournalLoaded(replay) => {
                 for batch in &replay.batches {
@@ -1077,7 +1077,7 @@ fn main() -> anyhow::Result<()> {
     let mut terminal = ratatui::init();
     let size = terminal.size()?;
     let root_rect = Rect::new(0, 0, size.width, size.height);
-    let layout = ui::compute_layout(root_rect, ui_state.view_mode(), ui_state.stats_panel, ui_state.context_panel, false);
+    let layout = ui::compute_layout(root_rect, ui_state.view_mode(), ui_state.sidebar, false);
 
     let projection = ActivityProjection::unrestricted(&model);
     let tree = Tree::build(&model, ui_state.files_view, &projection, FilesSource::Working);
@@ -1187,7 +1187,7 @@ fn run_loop(
                     // change the rows that the very next key sees.
                     Event::Key(key) if key.kind == KeyEventKind::Press => {
                         app.apply_wheel(wheel.take());
-                        let layout_before = (app.ui.view_mode(), app.ui.stats_panel, app.ui.context_panel);
+                        let layout_before = (app.ui.view_mode(), app.ui.sidebar);
                         if app.handle_key(key) {
                             return Ok(());
                         }
@@ -1202,7 +1202,7 @@ fn run_loop(
                         if suspended {
                             app.ui.flash = mouse.hand_off(|| antty::tui::suspend(terminal))?;
                         }
-                        if layout_before != (app.ui.view_mode(), app.ui.stats_panel, app.ui.context_panel) {
+                        if layout_before != (app.ui.view_mode(), app.ui.sidebar) {
                             app.update_layout(root);
                         }
                         app.clamp_view();

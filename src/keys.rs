@@ -367,7 +367,7 @@ impl App {
             KeyCode::Char('w') => self.toggle_files_view(),
             KeyCode::Char('s') => self.open_picker(),
             KeyCode::Char('F') => self.open_actions(),
-            KeyCode::Char('i') => self.ui.stats_panel = !self.ui.stats_panel,
+            KeyCode::Char('i') => self.ui.sidebar.toggle_stats(),
             KeyCode::Char('I') => self.ui.mode = Mode::Stats,
             KeyCode::Char('?') => self.open_help(),
             KeyCode::Esc => self.ui.search = None,
@@ -630,7 +630,7 @@ mod tests {
         let tree = Tree::build(&model, FilesView::Merged, &projection, FilesSource::Working);
         let ui = UiState::new(false);
         let rows = tree::build_rows(&model, &tree, &projection, &ui.expand);
-        let layout = ui::compute_layout(Rect::new(0, 0, 200, 50), Mode::Normal, false, false, false);
+        let layout = ui::compute_layout(Rect::new(0, 0, 200, 50), Mode::Normal, ui::Sidebar::Off, false);
         let now = chrono::Utc::now();
         let mut view = View::new(true);
         view.fit(now - chrono::Duration::hours(1), now, layout.gantt_width as usize);
@@ -688,7 +688,7 @@ mod tests {
         }
         let mut app = test_app(&root, &base.join("state"));
         let screen = Rect::new(0, 0, 120, 25);
-        app.ui.stats_panel = true;
+        app.ui.sidebar = ui::Sidebar::Stats;
         app.update_layout(screen);
         app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
         let wheel = |app: &mut App, area: Rect, kind| {
@@ -809,12 +809,12 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mut app = test_app(&root, &root.join("state"));
         let press = |app: &mut App, c| app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
-        assert!(!app.ui.stats_panel);
+        assert!(!app.ui.sidebar.stats_requested());
         assert!(!app.ui.stats_window);
         press(&mut app, 'v');
         assert!(!app.ui.stats_window);
         press(&mut app, 'i');
-        assert!(app.ui.stats_panel);
+        assert!(app.ui.sidebar.stats_requested());
         press(&mut app, 'I');
         assert_eq!(app.ui.mode, Mode::Stats);
         press(&mut app, 'v');
@@ -832,7 +832,7 @@ mod tests {
         press(&mut app, 'q');
         assert_eq!(app.ui.mode, Mode::Normal);
         press(&mut app, 'i');
-        assert!(!app.ui.stats_panel);
+        assert!(!app.ui.sidebar.stats_requested());
         drop(app);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1055,10 +1055,10 @@ mod tests {
             assert_eq!(app.ui.help_scroll, expected, "{modifiers:?} {code:?}");
         }
 
-        app.layout = ui::compute_layout(Rect::new(0, 0, 120, 30), app.ui.view_mode(), false, false, false);
+        app.layout = ui::compute_layout(Rect::new(0, 0, 120, 30), app.ui.view_mode(), ui::Sidebar::Off, false);
         app.handle_key(key(KeyCode::Char('G')));
         assert!(app.ui.help_scroll > max);
-        app.layout = ui::compute_layout(Rect::new(0, 0, 200, 50), app.ui.view_mode(), false, false, false);
+        app.layout = ui::compute_layout(Rect::new(0, 0, 200, 50), app.ui.view_mode(), ui::Sidebar::Off, false);
         app.handle_key(key(KeyCode::Char('k')));
         assert_eq!(app.ui.help_scroll, max - 1);
 
@@ -1164,7 +1164,7 @@ mod tests {
         let idx = app.tree.find_by_key(&key).unwrap();
         app.ui.selected = app.rows.iter().position(|&r| r == Row::Node(idx)).unwrap();
         app.ui.mode = Mode::Detail;
-        app.layout = ui::compute_layout(Rect::new(0, 0, 80, 24), Mode::Detail, false, false, false);
+        app.layout = ui::compute_layout(Rect::new(0, 0, 80, 24), Mode::Detail, ui::Sidebar::Off, false);
         let text = ui::detail::text_area(app.layout.detail_area.unwrap());
         let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
 
@@ -1262,7 +1262,11 @@ mod tests {
     }
 
     fn screen_at(app: &App, width: u16) -> String {
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+        screen_at_size(app, width, 24)
+    }
+
+    fn screen_at_size(app: &App, width: u16, height: u16) -> String {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
         let buffer = terminal.backend().buffer();
         buffer.content().chunks(usize::from(width)).map(|row| row.iter().map(|c| c.symbol()).collect::<String>() + "\n").collect()
@@ -1275,7 +1279,7 @@ mod tests {
         layout(&mut app, 110);
         assert!(!screen_at(&app, 110).contains("Select a file for context"));
         command(&mut app, "context extra");
-        assert!(!app.ui.context_panel);
+        assert!(!app.ui.sidebar.context_requested());
         assert_eq!(app.ui.flash.as_deref(), Some("usage: :context"));
         command(&mut app, "context");
         layout(&mut app, 110);
@@ -1284,7 +1288,7 @@ mod tests {
         let mouse = MouseEvent { kind: MouseEventKind::ScrollDown, column: slot.x, row: slot.y, modifiers: KeyModifiers::NONE };
         assert!(app.wheel_action(mouse).is_none());
         layout(&mut app, 109);
-        assert!(app.layout.context_area.is_none() && app.ui.context_panel);
+        assert!(app.layout.context_area.is_none() && app.ui.sidebar.context_requested());
         layout(&mut app, 110);
         assert!(app.layout.context_area.is_some());
         for (toggle, exit) in [('i', 'i'), ('I', 'q'), ('?', 'q')] {
@@ -1294,6 +1298,40 @@ mod tests {
             app.handle_key(key(KeyCode::Char(exit)));
             layout(&mut app, 110);
             assert!(app.layout.context_area.is_some());
+        }
+        let resize = |app: &mut App, height| app.update_layout(Rect::new(0, 0, 110, height));
+        for context_last in [false, true] {
+            command(&mut app, "context");
+            if !context_last {
+                command(&mut app, "context");
+            }
+            app.handle_key(key(KeyCode::Char('i')));
+            if context_last {
+                command(&mut app, "context");
+            }
+            let requested = app.ui.sidebar;
+            for height in [31, 30, 31] {
+                resize(&mut app, height);
+                assert_eq!(app.ui.sidebar, requested);
+                assert_eq!(app.layout.stats_area.is_some(), height == 31 || !context_last);
+                assert_eq!(app.layout.context_area.is_some(), height == 31 || context_last);
+            }
+            app.ui.mode = Mode::Detail;
+            let screen = screen_at_size(&app, 110, 31);
+            assert!(screen.contains("Context · detail item"));
+            assert!(screen.contains("Stats · tree row"));
+            app.ui.stats_window = true;
+            assert!(screen_at_size(&app, 110, 31).contains("Stats · tree row · range"));
+            app.ui.stats_window = false;
+            app.ui.sidebar.toggle_context();
+            resize(&mut app, 31);
+            assert_eq!(app.layout.detail_area.unwrap().width, 110);
+            assert_eq!(app.layout.stats_area.unwrap().bottom(), app.layout.detail_area.unwrap().y);
+            app.ui.sidebar.toggle_context();
+            app.ui.sidebar.toggle_stats();
+            resize(&mut app, 31);
+            assert_eq!(app.layout.detail_area.unwrap().right(), app.layout.context_area.unwrap().x);
+            app.ui.mode = Mode::Normal;
         }
         drop(app);
         std::fs::remove_dir_all(base).unwrap();

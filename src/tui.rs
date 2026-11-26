@@ -573,8 +573,12 @@ fn append_chart(lines: &mut Vec<Line<'static>>, area: Rect, stats: &crate::stats
 }
 
 pub fn render_stats_panel(f: &mut Frame, area: Rect, view: &StatsView) {
-    use ratatui::style::Stylize;
     let title = if view.range { "Stats · range" } else { "Stats" };
+    render_stats_panel_titled(f, area, view, title);
+}
+
+pub fn render_stats_panel_titled(f: &mut Frame, area: Rect, view: &StatsView, title: &str) {
+    use ratatui::style::Stylize;
     let block = Block::default().borders(Borders::ALL).title(title);
     let inner = block.inner(area);
     f.render_widget(block, area);

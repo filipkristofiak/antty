@@ -99,6 +99,44 @@ pub enum GitOp {
     Content(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sidebar {
+    #[default]
+    Off,
+    Stats,
+    Context,
+    BothStatsLast,
+    BothContextLast,
+}
+
+impl Sidebar {
+    pub fn stats_requested(self) -> bool {
+        matches!(self, Self::Stats | Self::BothStatsLast | Self::BothContextLast)
+    }
+
+    pub fn context_requested(self) -> bool {
+        matches!(self, Self::Context | Self::BothStatsLast | Self::BothContextLast)
+    }
+
+    pub fn toggle_stats(&mut self) {
+        *self = match *self {
+            Self::Off => Self::Stats,
+            Self::Stats => Self::Off,
+            Self::Context => Self::BothStatsLast,
+            Self::BothStatsLast | Self::BothContextLast => Self::Context,
+        };
+    }
+
+    pub fn toggle_context(&mut self) {
+        *self = match *self {
+            Self::Off => Self::Context,
+            Self::Context => Self::Off,
+            Self::Stats => Self::BothContextLast,
+            Self::BothStatsLast | Self::BothContextLast => Self::Stats,
+        };
+    }
+}
+
 pub struct UiState {
     pub mode: Mode,
     /// View underneath the Help overlay; restored when Help closes.
@@ -115,8 +153,7 @@ pub struct UiState {
     pub evidence_notice: Option<String>,
     pub loading: Option<(usize, usize)>,
     pub no_color: bool,
-    pub stats_panel: bool,
-    pub context_panel: bool,
+    pub sidebar: Sidebar,
     context_cache: std::cell::RefCell<context_panel::Cache>,
     pub stats_window: bool,
     /// The open `:` or `/` line; histories and last successful search live for this session.
@@ -174,8 +211,7 @@ impl UiState {
             evidence_notice: None,
             loading: None,
             no_color: false,
-            stats_panel: false,
-            context_panel: false,
+            sidebar: Sidebar::Off,
             context_cache: Default::default(),
             stats_window: false,
             cmdline: None,
@@ -265,27 +301,52 @@ pub fn session_budget(body_height: u16) -> usize {
     usize::from(body_height).saturating_sub(14).min(12)
 }
 
+const STACK_STATS_HEIGHT: u16 = 14;
+const STACK_CONTEXT_MIN_HEIGHT: u16 = 16;
+
+fn take_sidebar(area: &mut Rect) -> Rect {
+    area.width -= STATS_PANEL_WIDTH;
+    Rect::new(area.right(), area.y, STATS_PANEL_WIDTH, area.height)
+}
+
 /// Shared layout math so main.rs can size scroll/pan behavior identically to what `draw` renders.
 /// `strip` reserves two rows for the context/source strip.
-pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool, context_panel: bool, strip: bool) -> LayoutInfo {
+pub fn compute_layout(root: Rect, mode: Mode, sidebar: Sidebar, strip: bool) -> LayoutInfo {
+    let wide = root.width >= STATS_MIN_WIDTH;
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(if strip { 2 } else { 0 }), Constraint::Length(1)])
         .split(root);
 
-    let full_reader = Rect { height: root.height.saturating_sub(1), ..root };
+    let mut reader_area = Rect { height: root.height.saturating_sub(1), ..root };
     let reader = matches!(mode, Mode::Diff | Mode::Compare | Mode::CompareDetail | Mode::Content);
-    let show_context = context_panel && !stats_panel && root.width >= STATS_MIN_WIDTH
-        && (reader || matches!(mode, Mode::Normal | Mode::Detail));
     let mut body = outer[0];
-    let mut reader_area = full_reader;
-    let context_area = show_context.then(|| {
-        let area = if reader { &mut reader_area } else { &mut body };
-        area.width -= STATS_PANEL_WIDTH;
-        Rect::new(area.right(), area.y, STATS_PANEL_WIDTH, area.height)
-    });
+    let mut stats_area = None;
+    let mut context_area = None;
+    if wide {
+        if reader && sidebar.context_requested() {
+            context_area = Some(take_sidebar(&mut reader_area));
+        } else if matches!(mode, Mode::Normal | Mode::Detail) {
+            match sidebar {
+                Sidebar::BothStatsLast | Sidebar::BothContextLast => {
+                    let mut rail = take_sidebar(&mut body);
+                    if rail.height >= STACK_CONTEXT_MIN_HEIGHT + STACK_STATS_HEIGHT {
+                        rail.height -= STACK_STATS_HEIGHT;
+                        context_area = Some(rail);
+                        stats_area = Some(Rect::new(rail.x, rail.bottom(), rail.width, STACK_STATS_HEIGHT));
+                    } else if sidebar == Sidebar::BothStatsLast {
+                        stats_area = Some(rail);
+                    } else {
+                        context_area = Some(rail);
+                    }
+                }
+                Sidebar::Context => context_area = Some(take_sidebar(&mut body)),
+                Sidebar::Off | Sidebar::Stats => {}
+            }
+        }
+    }
 
-    let (main_area, detail_area) = if mode == Mode::Detail {
+    let (mut main_area, detail_area) = if mode == Mode::Detail {
         let detail_height = (body.height * 2 / 5).max(6);
         let split = Layout::default()
             .direction(Direction::Vertical)
@@ -297,9 +358,10 @@ pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool, context_panel: 
     };
 
     let tree_width = (root.width / 3).clamp(20, 40);
-    let columns = [Constraint::Length(tree_width), Constraint::Min(10), Constraint::Length(STATS_PANEL_WIDTH)];
-    let panel = stats_panel && root.width >= STATS_MIN_WIDTH;
-    let main = Layout::horizontal(&columns[..if panel { 3 } else { 2 }]).split(main_area);
+    if wide && sidebar.stats_requested() && stats_area.is_none() && context_area.is_none() && !reader && mode != Mode::Moves {
+        stats_area = Some(take_sidebar(&mut main_area));
+    }
+    let main = Layout::horizontal([Constraint::Length(tree_width), Constraint::Min(10)]).split(main_area);
     let (tree_area, gantt_area) = (main[0], main[1]);
 
     // 2 border rows + 2 header rows in the gantt pane; tree pane matches with its own spacer.
@@ -309,7 +371,7 @@ pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool, context_panel: 
         tree_area,
         gantt_area,
         detail_area,
-        stats_area: main.get(2).copied(),
+        stats_area,
         context_area,
         reader_area,
         status_area: outer[2],
@@ -325,7 +387,7 @@ pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool, context_panel: 
 pub fn draw(f: &mut Frame, app: &AppRef) {
     let root = f.area();
     let mode = app.ui.view_mode();
-    let layout = compute_layout(root, mode, app.ui.stats_panel, app.ui.context_panel, !app.spec.is_default());
+    let layout = compute_layout(root, mode, app.ui.sidebar, !app.spec.is_default());
     let items = matches!(mode, Mode::Detail | Mode::Diff).then(|| detail::resolve_items(app));
     let item = items.as_deref().and_then(|items| detail::item_at(items, app.ui.detail_selected));
 
@@ -349,8 +411,9 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
     gantt_pane::render(f, layout.gantt_area, app, &touched, &folded);
     let comparison =
         (layout.stats_area.is_some() || mode == Mode::Stats).then(|| stats::Comparison::new(app, layout.gantt_width));
+    let stacked_detail = mode == Mode::Detail && layout.stats_area.is_some() && layout.context_area.is_some();
     if let (Some(area), Some(comparison)) = (layout.stats_area, &comparison) {
-        stats::render_panel(f, area, comparison);
+        stats::render_panel(f, area, comparison, stacked_detail);
     }
     status::render(f, layout.status_area, app);
     if let Some(area) = layout.strip_area {
@@ -380,7 +443,7 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
         _ => {}
     }
     if let Some(area) = layout.context_area {
-        context_panel::render(f, area, app, mode, item);
+        context_panel::render(f, area, app, mode, item, stacked_detail);
     }
     if app.ui.mode == Mode::Help {
         antty::tui::render_help(f, layout.help_area, app.ui.help_scroll, help::SECTIONS);
@@ -404,15 +467,15 @@ mod tests {
     #[test]
     fn stats_panel_reserves_width_only_when_it_fits() {
         let root = Rect::new(0, 0, 200, 50);
-        let normal = compute_layout(root, Mode::Normal, true, false, false);
+        let normal = compute_layout(root, Mode::Normal, Sidebar::Stats, false);
         let panel = normal.stats_area.unwrap();
         assert_eq!(panel.width, 34);
         assert_eq!(panel.x, normal.gantt_area.right());
         assert_eq!(panel.right(), root.right());
-        assert_eq!(normal.gantt_width + panel.width, compute_layout(root, Mode::Normal, false, false, false).gantt_width);
-        assert!(compute_layout(Rect::new(0, 0, 100, 50), Mode::Normal, true, false, false).stats_area.is_none());
+        assert_eq!(normal.gantt_width + panel.width, compute_layout(root, Mode::Normal, Sidebar::Off, false).gantt_width);
+        assert!(compute_layout(Rect::new(0, 0, 100, 50), Mode::Normal, Sidebar::Stats, false).stats_area.is_none());
 
-        let detail = compute_layout(root, Mode::Detail, true, false, false);
+        let detail = compute_layout(root, Mode::Detail, Sidebar::Stats, false);
         let detail_pane = detail.detail_area.unwrap();
         assert_eq!(detail.stats_area.unwrap().bottom(), detail_pane.y);
         assert_eq!(detail_pane.width, root.width);
@@ -421,7 +484,7 @@ mod tests {
     #[test]
     fn context_reserves_one_column_group_without_shrinking_status() {
         let root = Rect::new(0, 0, 110, 40);
-        let detail = compute_layout(root, Mode::Detail, false, true, true);
+        let detail = compute_layout(root, Mode::Detail, Sidebar::Context, true);
         let context = detail.context_area.unwrap();
         assert_eq!(context.width, 34);
         assert_eq!(context.x, detail.gantt_area.right());
@@ -429,11 +492,53 @@ mod tests {
         assert_eq!(context.bottom(), detail.strip_area.unwrap().y);
         assert_eq!(detail.strip_area.unwrap().width, 110);
         assert_eq!(detail.status_area.width, 110);
-        let pair = compute_layout(root, Mode::CompareDetail, false, true, true);
+        let pair = compute_layout(root, Mode::CompareDetail, Sidebar::Context, true);
         assert_eq!(pair.reader_area.right(), pair.context_area.unwrap().x);
         assert_eq!(pair.reader_area.bottom(), pair.status_area.y);
-        assert!(compute_layout(Rect { width: 109, ..root }, Mode::Normal, false, true, false).context_area.is_none());
-        assert!(compute_layout(root, Mode::Normal, true, true, false).context_area.is_none());
-        assert!(compute_layout(root, Mode::Moves, false, true, false).context_area.is_none());
+        assert!(compute_layout(Rect { width: 109, ..root }, Mode::Normal, Sidebar::Context, false).context_area.is_none());
+    }
+
+    #[test]
+    fn sidebar_stacks_at_thirty_usable_rows() {
+        for mode in [Mode::Normal, Mode::Detail] {
+            for sidebar in [Sidebar::BothStatsLast, Sidebar::BothContextLast] {
+                for strip in [false, true] {
+                    let root = Rect::new(0, 0, 110, if strip { 33 } else { 31 });
+                    let stack = compute_layout(root, mode, sidebar, strip);
+                    let y = 30 - 14;
+                    assert_eq!(stack.context_area, Some(Rect::new(76, 0, 34, y)));
+                    assert_eq!(stack.stats_area, Some(Rect::new(76, y, 34, 14)));
+                    assert_eq!(stack.status_area.width, 110);
+                    assert_eq!(stack.gantt_width, compute_layout(root, mode, Sidebar::Context, strip).gantt_width);
+                    let short = compute_layout(Rect { height: root.height - 1, ..root }, mode, sidebar, strip);
+                    let rail = Some(Rect::new(76, 0, 34, 29));
+                    if sidebar == Sidebar::BothStatsLast {
+                        assert_eq!((short.stats_area, short.context_area), (rail, None));
+                    } else {
+                        assert_eq!((short.stats_area, short.context_area), (None, rail));
+                    }
+                    assert_eq!(short.detail_area.map(|area| area.right()), stack.detail_area.map(|_| 76));
+                    let narrow = compute_layout(Rect { width: 109, ..root }, mode, sidebar, strip);
+                    assert_eq!((narrow.stats_area, narrow.context_area), (None, None));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn readers_only_reserve_context_regardless_of_priority() {
+        let root = Rect::new(0, 0, 110, 31);
+        for sidebar in [Sidebar::BothStatsLast, Sidebar::BothContextLast] {
+            for mode in [Mode::Diff, Mode::Compare, Mode::CompareDetail, Mode::Content] {
+                let layout = compute_layout(root, mode, sidebar, true);
+                assert_eq!(layout.stats_area, None);
+                assert_eq!(layout.reader_area, Rect::new(0, 0, 76, 30));
+                assert_eq!(layout.context_area, Some(Rect::new(76, 0, 34, 30)));
+            }
+            let moves = compute_layout(root, Mode::Moves, sidebar, true);
+            assert_eq!((moves.stats_area, moves.context_area), (None, None));
+            assert_eq!(moves.reader_area.width, root.width);
+        }
+        assert!(compute_layout(root, Mode::Moves, Sidebar::Stats, false).stats_area.is_none());
     }
 }

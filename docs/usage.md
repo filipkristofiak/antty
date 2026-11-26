@@ -58,9 +58,12 @@ Left pane, top to bottom:
 - `MCP` — tool calls grouped by server, then tool
 
 Right pane: the Gantt timeline, aligned with the left-pane rows.
-Activity marks: `█` write, `r` read, `░` switching, `▒` gap, `?` unassigned,
-`≋` mixed, `⎇` worktree start. In merged FILES, `work ⎇ repo,side` describes the
-checkouts with visible activity; the separate `⎇ side` suffix describes presence on disk.
+Branch and file rows: `█` write, `r` read, `░` switching, `▒` gap, `?` unassigned,
+`≋` mixed, `⎇` work starts in another worktree. Participant rows use `█` for any activity
+(only the chosen actions while `F` filters them; the status bar then keeps `filter:… (F)`).
+In merged FILES, `work ⎇ repo,side` describes the checkouts with visible activity; the
+separate `⎇ side` suffix describes presence on disk. The timeline's bottom border spells out
+the selected file or lane at the cursor: branch (with switch bounds), time, action and author.
 With lanes off, file bars use participant colours and still show `r` for reads.
 `i` adds a stats panel on the far right (hidden below 110 columns).
 Runs of six or more columns idle across all visible sessions collapse into three display columns (` ~ `) by default, with the marker centered between two blank columns. The header shows `~<duration>` when it fits; closely spaced breaks retain a bare `~` rather than a truncated duration. Press `c` to toggle collapsing without moving the time cursor.
@@ -164,6 +167,9 @@ terminal still move the selection.
 | `t` | cursor to now, pinned near the right edge |
 | `f` | fit all activity, latest near the right edge |
 | `c` | collapse idle stretches into ` ~ ` breaks on/off |
+| `branch & file rows` | █ write · r read · ░ switching · ▒ gap · ? unassigned · ≋ mixed · ⎇ work starts in another worktree |
+| `participant rows` | █ active, whatever the action; with F, only the chosen actions |
+| `bottom line` | selected file or lane at the cursor: branch, switch bounds, time, action, author |
 
 ### Search
 

@@ -41,8 +41,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             antty::tree::FilesView::Separate => " · worktrees:separate",
         });
     }
+    // An applied action filter changes what every row shows, so like the stats state it keeps
+    // its width instead of being clipped with the right-hand status text.
+    let mut filtered = String::new();
     if let Some(filter) = &app.model.action_filter {
-        right.push_str(" · filter:");
+        filtered.push_str(" · filter:");
         let mut tools: Vec<_> = filter.fs_during.iter().map(String::as_str).collect();
         tools.sort_unstable();
         let keys = Action::ALL
@@ -50,19 +53,20 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             .filter(|a| filter.actions.contains(a))
             .map(ActionKey::Fixed)
             .chain(tools.into_iter().map(ActionKey::FsDuring));
-        let label_start = right.len();
+        let label_start = filtered.len();
         for key in keys {
-            if right.len() != label_start {
-                right.push(',');
+            if filtered.len() != label_start {
+                filtered.push(',');
             }
-            right.push_str(&label(key));
+            filtered.push_str(&label(key));
         }
-        if right.len() == label_start {
-            right.push_str("none");
+        if filtered.len() == label_start {
+            filtered.push_str("none");
         }
         if filter.scripts_only {
-            right.push_str(",+scripts");
+            filtered.push_str(",+scripts");
         }
+        filtered.push_str(" (F)");
     }
     if let Some(query) = &app.ui.search {
         right = format!("/{query} · {right}");
@@ -81,7 +85,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         (false, true) => " · stats:narrow",
         (false, false) => "",
     };
-    let room = width.saturating_sub(stats.chars().count());
+    let room = width.saturating_sub(stats.chars().count() + filtered.chars().count());
     // Notices (damaged journals, failed saves) outrank the static hints, so they keep their width.
     let joined;
     let notice = match (&app.ui.evidence_notice, &app.ui.status_extra) {
@@ -109,6 +113,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         truncate(&format!("{left}  {right}"), width)
     };
     text.push_str(&notice);
+    text.push_str(&filtered);
     text.push_str(stats);
     f.render_widget(Paragraph::new(text), area);
 }

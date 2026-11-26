@@ -23,6 +23,9 @@ pub const SECTIONS: antty::tui::HelpSections = &[
             ("t", "cursor to now, pinned near the right edge"),
             ("f", "fit all activity, latest near the right edge"),
             ("c", "collapse idle stretches into ' ~ ' breaks on/off"),
+            ("branch & file rows", "█ write · r read · ░ switching · ▒ gap · ? unassigned · ≋ mixed · ⎇ work starts in another worktree"),
+            ("participant rows", "█ active, whatever the action; with F, only the chosen actions"),
+            ("bottom line", "selected file or lane at the cursor: branch, switch bounds, time, action, author"),
         ],
     ),
     (
@@ -43,7 +46,6 @@ pub const SECTIONS: antty::tui::HelpSections = &[
             ("T", "touched-only"),
             ("p", "fold older sessions into one row on/off; Enter on the fold row shows all"),
             ("b", "branch lanes on/off; Enter on +N more opens the rest"),
-            ("activity marks", "█ write · r read · ░ switching · ▒ gap · ? unassigned · ≋ mixed · ⎇ worktree start"),
             ("w", "worktrees: merged/separate FILES view"),
         ],
     ),

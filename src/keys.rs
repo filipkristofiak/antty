@@ -1418,6 +1418,21 @@ mod tests {
         let text: String = ui::detail::detail_lines(&app.as_ref(), &ui::DetailItem::Event(web_event), 120)
             .iter().map(|line| line.to_string() + "\n").collect();
         assert!(text.contains("Observed ref: main"), "non-project events keep their recorded context: {text}");
+        let bottom = |app: &App, buffer: &ratatui::buffer::Buffer| -> String {
+            let area = app.layout.gantt_area;
+            (area.x..area.right()).map(|x| buffer[(x, area.bottom() - 1)].symbol()).collect()
+        };
+        let hms = |secs| ts(secs).with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
+        app.view.cursor = ts(15);
+        let readout = bottom(&app, &draw(&app));
+        assert!(readout.contains(&format!("? switching main → feature {}–{} · {}", hms(10), hms(20), hms(15))), "{readout}");
+        app.view.cursor = ts(45);
+        assert!(bottom(&app, &draw(&app)).contains(&format!("feature · {} ", hms(45))), "the read cell names its branch");
+        app.view.cursor = ts(70);
+        assert!(!bottom(&app, &draw(&app)).contains('·'), "no readout for an empty cell");
+        app.model.action_filter = Some(antty::filter::ActionFilter { actions: [antty::filter::Action::Read].into(), ..Default::default() });
+        assert!(screen_at_size(&app, 109, 32).contains("filter:read (F)"), "a narrow status bar keeps the filter");
+        app.model.action_filter = None;
         app.ui.no_color = true;
         let mono = draw(&app);
         assert_eq!(marks(&mono, row), "█░█?r▒");
@@ -1515,6 +1530,10 @@ mod tests {
         assert_eq!(merged[(x + 6, y)].symbol(), "⎇");
         assert_eq!(merged[(x + 7, y)].symbol(), "█");
         assert!(screen_at_size(&app, 150, 40).contains("main.rs ⎇ repo · work ⎇ repo,side"));
+        app.view.cursor = ts(65);
+        let (area, buffer) = (app.layout.gantt_area, draw(&app));
+        let readout: String = (area.x..area.right()).map(|x| buffer[(x, area.bottom() - 1)].symbol()).collect();
+        assert!(readout.contains("main ⎇side"), "the ⎇ cell names its worktree: {readout}");
         app.view.origin = ts(70);
         assert_eq!(draw(&app)[(x, y)].symbol(), "█", "panning does not invent a segment start");
 

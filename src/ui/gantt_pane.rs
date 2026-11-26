@@ -14,7 +14,10 @@ use antty::tui::{CURSOR_BG, SELECTED_BG, fold_glyph};
 type FoldLane = (ParticipantId, Vec<(Ts, Ts)>);
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded: &[usize]) {
-    let block = Block::default().borders(Borders::ALL).title("Gantt Chart Timeline");
+    let mut block = Block::default().borders(Borders::ALL).title("Gantt Chart Timeline");
+    if let Some(readout) = cell_readout(app) {
+        block = block.title_bottom(format!(" {readout} "));
+    }
     let inner = block.inner(area);
     f.render_widget(block, area);
     if inner.height < 3 || inner.width == 0 {
@@ -23,6 +26,59 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded:
     antty::tui::render_header(f, Rect { height: 2, ..inner }, app.view);
     let body = Rect { y: inner.y + 2, height: inner.height.saturating_sub(2), ..inner };
     render_body(f, body, app, touched, folded);
+}
+
+/// What the selected file or lane row holds in the cursor's time column, as text: the branch
+/// verdict first (with switch bounds), then time and action. Marks alone can share a hue, and
+/// `⎇`/`≋` replace the read/write glyph, so this names what the cell stands for.
+fn cell_readout(app: &AppRef) -> Option<String> {
+    use antty::branches::{BoundsEvidence, branch_switch};
+    let members: Vec<usize> = match *app.rows.get(app.ui.selected)? {
+        Row::Branch(i) if app.projection.revision == app.model.revision => app.tree.branches.lanes.get(i)?.events.clone(),
+        Row::Node(i) if matches!(app.tree.nodes[i].key, NodeKey::File { .. }) => app.tree.nodes[i].events.iter()
+            .copied().filter(|&e| app.projection.visible(app.model, e)).collect(),
+        _ => return None,
+    };
+    let Column::Time { start: bs, end: be } = app.view.column(app.view.col_for(app.view.cursor)) else { return None };
+    let mut hits: Vec<usize> = members.into_iter().filter(|&i| {
+        let e = &app.model.events[i];
+        e.start < be && e.end >= bs
+    }).collect();
+    hits.sort_by_key(|&i| app.model.events[i].start);
+    let verdict = |i: usize| {
+        let mut text = super::detail::event_branch(app, i).into_owned();
+        match app.branches.evidence(app.model, i) {
+            BoundsEvidence::Switch(t) => {
+                if let Some((from, to)) = branch_switch(app.model, t) {
+                    text.push_str(&format!(" {} → {}", super::compare::safe(from), super::compare::safe(to)));
+                }
+                text.push_str(&format!(" {}", super::history::interval(t.earliest, t.latest)));
+            }
+            BoundsEvidence::Gap(gap) => text.push_str(&format!(" from {}", super::history::hms(gap.start))),
+            _ => {}
+        }
+        text
+    };
+    let action = |i: usize| super::detail::event_kind_label(&app.model.events[i]).into_owned();
+    match hits.as_slice() {
+        [] => None,
+        &[i] => {
+            let e = &app.model.events[i];
+            Some(format!("{} · {} {} · {}", verdict(i), super::history::hms(e.start), action(i),
+                super::compare::safe(super::detail::author_label(app.model, e))))
+        }
+        many => {
+            let mut verdicts: Vec<String> = Vec::new();
+            let mut actions: Vec<String> = Vec::new();
+            for &i in many {
+                let (v, a) = (verdict(i), action(i));
+                if !verdicts.contains(&v) { verdicts.push(v); }
+                if !actions.contains(&a) { actions.push(a); }
+            }
+            Some(format!("{} events {}–{} · {} · {}", many.len(), super::history::hms(bs), super::history::hms(be),
+                verdicts.join(", "), actions.join(", ")))
+        }
+    }
 }
 
 /// (glyph, color) for one row's cell at time bucket `[bs, be)`.

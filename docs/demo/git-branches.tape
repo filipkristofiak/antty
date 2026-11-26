@@ -58,7 +58,7 @@ Type "G"
 Wait+Screen@20s /Unknown checkout context/
 Sleep 2.4s
 Type "k"
-Wait+Screen@20s /Observed main/
+Wait+Screen@20s /Branch at event: main/
 Sleep 2.6s
 Type "k"
 Wait+Screen@20s /10:21:04 file contents read/

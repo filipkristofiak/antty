@@ -118,6 +118,7 @@ pub struct CoverageItem {
     pub observed: bool,
     pub short: String,
     pub long: String,
+    pub transition: Option<usize>,
 }
 
 /// Recorded intervals, transitions and gaps of the historical checkout, oldest first.
@@ -132,17 +133,19 @@ pub fn coverage(model: &Model, checkout: &CheckoutId) -> Vec<CoverageItem> {
                 observed: true,
                 short: head.strip_prefix("observed ").unwrap_or(&head).to_owned(),
                 long: format!("{head} · observed {}–{}", hms(c.first_observed), hms(c.last_observed)),
+                transition: None,
             }
         })
         .collect();
-    items.extend(model.context_history.transitions.iter().filter(|t| here(&t.checkout) && t.earliest < t.latest)
-        .map(|t| CoverageItem {
+    items.extend(model.context_history.transitions.iter().enumerate().filter(|(_, t)| here(&t.checkout) && t.earliest < t.latest)
+        .map(|(index, t)| CoverageItem {
             start: t.earliest,
             end: t.latest,
             observed: false,
             short: "checkout changing".into(),
             long: format!("checkout changing · switch happened between {} and {} (bounds, not an exact time)",
                 hms(t.earliest), hms(t.latest)),
+            transition: Some(index),
         }));
     items.extend(model.context_history.gaps.iter().filter(|g| here(&g.checkout))
         .map(|g| CoverageItem {
@@ -151,6 +154,7 @@ pub fn coverage(model: &Model, checkout: &CheckoutId) -> Vec<CoverageItem> {
             observed: false,
             short: "coverage gap".into(),
             long: format!("coverage gap from {} · {}", hms(g.start), g.reason),
+            transition: None,
         }));
     items.sort_by_key(|i| (i.start, i.end));
     items

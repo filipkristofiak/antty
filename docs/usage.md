@@ -234,6 +234,12 @@ item while Stats measures the selected tree row. Full-screen Diff, Compare (incl
 pair detail) and Content show only Context if requested, regardless of toggle order;
 Moves has no sidebar. `I` opens the independent Stats popup.
 
+Context in Detail and full-screen Diff leads with the recorded branch at the selected
+event, when known. An uncertain event shows its recorded bounds without assigning
+it to either branch. Detail names both branches when the evidence identifies a unique
+switch, emphasizing the destination. History's context lane shows the same names on
+its recorded switch interval, not as a file edit.
+
 Activity scope and tree source are independent. `:scope` narrows which recorded activity the
 tree, Gantt, Detail, search and stats show; it is the branch where activity was observed, not
 commit reachability, so merging a branch never relabels its activity. `:tree ref` changes only

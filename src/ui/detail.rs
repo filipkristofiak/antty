@@ -13,6 +13,7 @@ use antty::context::{AttributionEvidence, ContentState, ContentUnavailable, Even
 use antty::model::{EventDetail, FileEvent, FsChange, Model, ParticipantKind, Scope, TouchSource, Ts};
 use antty::tree::Row;
 
+use super::context_panel::{BoundsEvidence, branch_switch, classify_bounds, recorded_event, switch_line};
 use super::{AppRef, DetailItem};
 use antty::tui::{HIGHLIGHT_FG, SELECTED_BG};
 
@@ -140,7 +141,7 @@ pub fn resolve_items(app: &AppRef) -> Vec<DetailItem> {
         }
         Row::ContextLane => match app.spec.history.as_ref() {
             Some(spec) => super::history::coverage(app.model, &spec.checkout).into_iter()
-                .map(|c| (c.start, DetailItem::Coverage { start: c.start, end: c.end, observed: c.observed, short: c.short, long: c.long }))
+                .map(|c| (c.start, DetailItem::Coverage { start: c.start, end: c.end, observed: c.observed, short: c.short, long: c.long, transition: c.transition }))
                 .collect(),
             None => Vec::new(),
         },
@@ -185,8 +186,19 @@ fn local(t: Ts) -> chrono::DateTime<chrono::Local> {
     t.with_timezone(&chrono::Local)
 }
 
-fn item_line(app: &AppRef, item: &DetailItem) -> String {
-    match item {
+fn coverage_switch(model: &Model, transition: Option<usize>) -> Option<Line<'static>> {
+    branch_switch(model, model.context_history.transitions.get(transition?)?).map(switch_line)
+}
+
+fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
+    let selection = if selected { Style::default().fg(HIGHLIGHT_FG) } else { Style::default() };
+    if let DetailItem::Coverage { start, transition, .. } = item
+        && let Some(mut line) = coverage_switch(app.model, *transition)
+    {
+        line.spans.insert(0, TSpan::raw(format!("{}  ", local(*start).format("%H:%M:%S"))));
+        return line.style(selection);
+    }
+    let plain = match item {
         DetailItem::Event(idx) => {
             let e = &app.model.events[*idx];
             let target = display_target(app.model, e);
@@ -199,17 +211,19 @@ fn item_line(app: &AppRef, item: &DetailItem) -> String {
                     Some(ActivityClass::Both) => "A+B",
                     _ => "other",
                 };
-                return format!("[{label}] {} {} {}", local(e.start).format("%H:%M:%S"), event_kind_label(e), super::compare::safe(&target));
+                format!("[{label}] {} {} {}", local(e.start).format("%H:%M:%S"), event_kind_label(e), super::compare::safe(&target))
+            } else {
+                format!("{}  {}  {}  {target}", local(e.start).format("%H:%M:%S"),
+                    author_label(app.model, e), event_kind_label(e))
             }
-            format!("{}  {}  {}  {target}", local(e.start).format("%H:%M:%S"),
-                author_label(app.model, e), event_kind_label(e))
         }
         DetailItem::Span { who, start, .. } => {
             format!("{}  {}  active", local(*start).format("%H:%M:%S"), app.model.participants[who.0].label)
         }
         DetailItem::Prompt { at, .. } => format!("{}  you  prompt", local(*at).format("%H:%M:%S")),
         DetailItem::Coverage { start, short, .. } => format!("{}  {short}", local(*start).format("%H:%M:%S")),
-    }
+    };
+    Line::from(plain).style(if selected { selection.add_modifier(Modifier::BOLD) } else { selection })
 }
 
 /// Color a unified-diff-shaped block of text: `+` green, `-` red, `@@` hunk headers cyan.
@@ -231,19 +245,38 @@ fn diff_lines(text: &str) -> Vec<Line<'static>> {
 }
 
 pub(super) fn evidence_line(lines: &mut Vec<Line<'static>>, text: &str, width: u16) {
+    wrap_evidence(lines, Line::from(text.to_owned()), width);
+}
+
+fn wrap_evidence(lines: &mut Vec<Line<'static>>, line: Line<'static>, width: u16) {
     let width = usize::from(width.max(1));
-    let mut used = 0;
-    let mut start = 0;
-    for (i, c) in text.char_indices() {
-        let cols = c.width().unwrap_or(0);
-        if used + cols > width && i > start {
-            lines.push(Line::from(text[start..i].to_owned()));
-            start = i;
-            used = 0;
-        }
-        used += cols;
+    if line.width() <= width {
+        lines.push(line);
+        return;
     }
-    lines.push(Line::from(text[start..].to_owned()));
+    let mut row = Line::default().style(line.style);
+    let mut used = 0;
+    for span in line.spans {
+        let mut start = 0;
+        for (i, c) in span.content.char_indices() {
+            let cols = c.width().unwrap_or(0);
+            if used + cols > width && used != 0 {
+                if i > start {
+                    row.push_span(TSpan::styled(span.content[start..i].to_owned(), span.style));
+                }
+                lines.push(std::mem::replace(&mut row, Line::default().style(line.style)));
+                start = i;
+                used = 0;
+            }
+            used += cols;
+        }
+        if start == 0 {
+            row.push_span(span);
+        } else {
+            row.push_span(TSpan::styled(span.content[start..].to_owned(), span.style));
+        }
+    }
+    lines.push(row);
 }
 
 fn reason(content: &ContentState) -> Option<&'static str> {
@@ -336,6 +369,12 @@ fn context_lines(app: &AppRef, e: &FileEvent, lines: &mut Vec<Line<'static>>, fo
         }
         evidence_line(foot, &format!("Context: {} / #{}", c.id.observer, c.id.sequence), width);
     } else if e.context == EventContext::Uncertain {
+        if let Some((root, context, range)) = recorded_event(e)
+            && let BoundsEvidence::Switch(t) = classify_bounds(app.model, root, context, range)
+            && let Some(names) = branch_switch(app.model, t)
+        {
+            wrap_evidence(lines, switch_line(names), width);
+        }
         strong_line(lines, "Context uncertain: checkout state changed or was unobserved during this operation", width);
     } else if root.is_some() || e.observation.is_some() {
         strong_line(lines, "Context unknown: no recorded context for this operation", width);
@@ -463,9 +502,13 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
         DetailItem::Prompt { at, .. } => {
             vec![Line::from(format!("prompt sent at {}", local(*at).format("%Y-%m-%d %H:%M:%S")))]
         }
-        DetailItem::Coverage { start, end, long, .. } => {
+        DetailItem::Coverage { start, end, long, transition, .. } => {
             let wrap = |text: &str| antty::tui::wrap_words(text, usize::from(width.max(1))).into_iter().map(Line::from);
-            let mut lines: Vec<Line<'static>> = wrap(long).collect();
+            let mut lines = Vec::new();
+            if let Some(line) = coverage_switch(app.model, *transition) {
+                wrap_evidence(&mut lines, line, width);
+            }
+            lines.extend(wrap(long));
             lines.push(Line::from(format!("{} – {}", local(*start).format("%Y-%m-%d %H:%M:%S"), local(*end).format("%H:%M:%S"))));
             lines.extend(wrap("Checkout evidence, not an edit; bounds, not exact times."));
             lines
@@ -563,11 +606,13 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailIte
     draw_legend(f);
 
     let selected = app.ui.detail_selected.min(items.len() - 1);
-    let list_items: Vec<ListItem> = items.iter().map(|it| ListItem::new(item_line(app, it))).collect();
+    let list_items: Vec<ListItem> = items.iter().enumerate()
+        .map(|(i, it)| ListItem::new(item_line(app, it, i == selected)))
+        .collect();
     let mut state = ListState::default();
     state.select(Some(selected));
     let list = List::new(list_items)
-        .highlight_style(Style::default().bg(SELECTED_BG).fg(HIGHLIGHT_FG).add_modifier(Modifier::BOLD));
+        .highlight_style(Style::default().bg(SELECTED_BG));
     f.render_stateful_widget(list, cols[0], &mut state);
 
     if let Some(text) = text {

@@ -1,14 +1,15 @@
 use std::path::Path;
 use std::os::unix::ffi::OsStrExt;
 
-use antty::context::{EventContext, HeadState, TimeEvidence, TransitionReason};
+use antty::context::{CheckoutContext, CheckoutTransition, CoverageGap, EventContext, HeadState, TimeEvidence, TransitionReason};
 use antty::git::ContentRef;
 use antty::history::{BaseCoverage, OverlayCoverage};
-use antty::model::{Model, Scope, Ts};
+use antty::model::{FileEvent, Model, Scope, Ts};
 use antty::tree::{NodeKey, Row};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::text::Line;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
@@ -19,7 +20,13 @@ use super::{AppRef, DetailItem, Mode};
 #[derive(Default)]
 pub(super) struct Cache {
     recent: Option<Recent>,
-    evidence: Option<((u64, usize, Option<Ts>), Vec<String>)>,
+    evidence: Option<((u64, usize, Option<Ts>), EventEvidence)>,
+}
+
+#[derive(Default)]
+struct EventEvidence {
+    header: Option<Line<'static>>,
+    rows: Vec<String>,
 }
 
 struct Recent {
@@ -152,22 +159,32 @@ fn recent(app: &AppRef, key: (u64, usize)) -> Recent {
     recent
 }
 
-fn bounds(model: &Model, root: usize, context: EventContext, range: (Ts, Ts), marker: &str) -> Vec<String> {
+pub(super) enum BoundsEvidence<'a> {
+    Observed(&'a CheckoutContext),
+    Gap(&'a CoverageGap),
+    Switch(&'a CheckoutTransition),
+    Ambiguous,
+    Unknown,
+}
+
+pub(super) fn recorded_event(e: &FileEvent) -> Option<(usize, EventContext, (Ts, Ts))> {
+    let (Scope::Project(root), TimeEvidence::Recorded) = (e.scope, e.time_evidence) else { return None };
+    let range = e.observation.as_ref().map_or((e.start, e.end), |o| (o.received_at, o.received_at));
+    Some((root, e.context, range))
+}
+
+pub(super) fn classify_bounds(model: &Model, root: usize, context: EventContext, range: (Ts, Ts)) -> BoundsEvidence<'_> {
     let (start, end) = range;
-    let mark = format!("● {} {marker}", hms(end));
     let journal = &model.context_history;
     let here = |checkout: &_| model.checkout_root(checkout) == Some(root);
     let overlaps = |first, last: Option<Ts>| end > first && last.is_none_or(|last| first < last && start < last);
     if let EventContext::Observed(id) = context
         && let Some(c) = journal.contexts.get(&id).filter(|c| here(&c.checkout))
     {
-        let mut lines = vec![format!("━ Observed {}", head(model, Some(id))), format!("{} first seen", clock(c.first_observed, end))];
-        if start != end { lines.push(format!("{} operation began", clock(start, end))); }
-        lines.extend([mark, format!("{} last seen", clock(c.last_observed, end))]);
-        return lines;
+        return BoundsEvidence::Observed(c);
     }
     if let Some(gap) = journal.gaps.iter().find(|g| here(&g.checkout) && overlaps(g.start, g.end)) {
-        return vec!["░ Coverage gap".into(), mark, format!("{} gap began", clock(gap.start, end)), safe(&gap.reason)];
+        return BoundsEvidence::Gap(gap);
     }
     if context == EventContext::Uncertain {
         let mut matching = journal.transitions.iter().filter(|t| here(&t.checkout) && overlaps(t.earliest, Some(t.latest)));
@@ -176,34 +193,102 @@ fn bounds(model: &Model, root: usize, context: EventContext, range: (Ts, Ts), ma
             && t.reason == TransitionReason::HeadChanged
             && [t.from, t.to].into_iter().all(|id| id.and_then(|id| journal.contexts.get(&id)).is_some_and(|c| here(&c.checkout)))
         {
+            return BoundsEvidence::Switch(t);
+        }
+        return BoundsEvidence::Ambiguous;
+    }
+    BoundsEvidence::Unknown
+}
+
+fn local_branch(context: &CheckoutContext) -> Option<&str> {
+    let HeadState::Symbolic { full_ref, .. } = &context.head else { return None };
+    full_ref.strip_prefix("refs/heads/").filter(|name| !name.is_empty())
+}
+
+pub(super) fn branch_switch<'a>(model: &'a Model, t: &CheckoutTransition) -> Option<(&'a str, &'a str)> {
+    if t.reason != TransitionReason::HeadChanged { return None; }
+    let root = model.checkout_root(&t.checkout)?;
+    let endpoint = |id| {
+        let context = model.context_history.contexts.get(&id)?;
+        (model.checkout_root(&context.checkout) == Some(root)).then_some(context)
+    };
+    let from = local_branch(endpoint(t.from?)?)?;
+    let to = local_branch(endpoint(t.to?)?)?;
+    (from != to).then_some((from, to))
+}
+
+fn branch_name(name: &str, bold: bool) -> Span<'static> {
+    let green = Style::default().fg(Color::Green);
+    Span::styled(safe(name), if bold { green.add_modifier(Modifier::BOLD) } else { green })
+}
+
+pub(super) fn switch_line((from, to): (&str, &str)) -> Line<'static> {
+    Line::from(vec![
+        Span::raw("Branch switch  "),
+        branch_name(from, false),
+        Span::raw(" → "),
+        branch_name(to, true),
+    ])
+}
+
+fn bounds(model: &Model, root: usize, context: EventContext, range: (Ts, Ts), marker: &str) -> Vec<String> {
+    bounds_lines(model, classify_bounds(model, root, context, range), range, marker, true)
+}
+
+fn bounds_lines(model: &Model, evidence: BoundsEvidence<'_>, (start, end): (Ts, Ts), marker: &str, heading: bool) -> Vec<String> {
+    let mark = format!("● {} {marker}", hms(end));
+    match evidence {
+        BoundsEvidence::Observed(c) => {
+            let mut lines = Vec::new();
+            if heading { lines.push(format!("━ Observed {}", head(model, Some(c.id)))); }
+            lines.push(format!("{} first seen", clock(c.first_observed, end)));
+            if start != end { lines.push(format!("{} operation began", clock(start, end))); }
+            lines.extend([mark, format!("{} last seen", clock(c.last_observed, end))]);
+            lines
+        }
+        BoundsEvidence::Gap(gap) => vec!["░ Coverage gap".into(), mark, format!("{} gap began", clock(gap.start, end)), safe(&gap.reason)],
+        BoundsEvidence::Switch(t) => {
             let mut rows = [
                 (t.earliest, format!("{} last seen", head(model, t.from)), ' '),
                 (end, marker.to_owned(), '●'),
                 (t.latest, format!("{} first seen", head(model, t.to)), ' '),
             ];
             rows.sort_by_key(|(at, _, _)| *at);
-            let mut lines = vec!["░ Uncertain switch interval".into()];
+            let mut lines = Vec::new();
+            if heading { lines.push("░ Uncertain switch interval".into()); }
             lines.extend(rows.into_iter().map(|(at, label, glyph)| format!("{glyph} {} {label}", clock(at, end))));
-            return lines;
+            lines
         }
-        return vec!["░ Ambiguous checkout context".into(), mark];
+        BoundsEvidence::Ambiguous => vec!["░ Ambiguous checkout context".into(), mark],
+        BoundsEvidence::Unknown => vec!["Unknown checkout context".into(), mark],
     }
-    vec!["Unknown checkout context".into(), mark]
 }
 
-fn event_evidence(app: &AppRef, i: usize) -> Vec<String> {
+fn event_evidence(app: &AppRef, i: usize) -> EventEvidence {
     let e = &app.model.events[i];
     let at = app.spec.history.as_ref().map(|h| h.at);
     let callback = e.observation.as_ref().map_or(e.end, |o| o.received_at);
-    let mut lines = vec![stamp(callback)];
+    let mut result = EventEvidence::default();
+    let lines = &mut result.rows;
+    lines.push(stamp(callback));
     let marker = if e.observation.is_some() { "change reported" } else { "operation" };
-    match (e.scope, e.time_evidence) {
-        (_, TimeEvidence::Fallback) => lines.push(format!("● {} fallback timestamp", hms(callback))),
-        (Scope::Project(root), TimeEvidence::Recorded) => {
-            let start = if e.observation.is_some() { callback } else { e.start };
-            lines.extend(bounds(app.model, root, e.context, (start, callback), marker));
+    if let Some((root, context, range)) = recorded_event(e) {
+        let evidence = classify_bounds(app.model, root, context, range);
+        let mut keep_heading = true;
+        if let BoundsEvidence::Observed(c) = evidence
+            && let Some(name) = local_branch(c)
+        {
+            result.header = Some(Line::from(vec![Span::raw("━ Branch at event: "), branch_name(name, true)]));
+            keep_heading = false;
+        } else if context == EventContext::Uncertain {
+            result.header = Some(Line::from("░ Branch uncertain"));
+            keep_heading = !matches!(evidence, BoundsEvidence::Switch(_));
         }
-        _ => lines.push(format!("● {} {marker}", hms(callback))),
+        lines.extend(bounds_lines(app.model, evidence, range, marker, keep_heading));
+    } else if e.time_evidence == TimeEvidence::Fallback {
+        lines.push(format!("● {} fallback timestamp", hms(callback)));
+    } else {
+        lines.push(format!("● {} {marker}", hms(callback)));
     }
     if let Some(o) = &e.observation {
         match o.captured_at {
@@ -215,10 +300,10 @@ fn event_evidence(app: &AppRef, i: usize) -> Vec<String> {
             lines.push("No reliable baseline".into());
         }
     }
-    lines
+    result
 }
 
-fn detail(app: &AppRef, item: Option<&DetailItem>, width: usize) -> Vec<String> {
+fn detail(app: &AppRef, item: Option<&DetailItem>, width: usize) -> Vec<Line<'static>> {
     match item {
         Some(DetailItem::Event(i)) => {
             let e = &app.model.events[*i];
@@ -230,15 +315,18 @@ fn detail(app: &AppRef, item: Option<&DetailItem>, width: usize) -> Vec<String> 
             if !cache.evidence.as_ref().is_some_and(|(old, _)| *old == key) {
                 cache.evidence = Some((key, event_evidence(app, *i)));
             }
-            lines.extend(cache.evidence.as_ref().unwrap().1.iter().cloned());
-            lines
+            let evidence = &cache.evidence.as_ref().unwrap().1;
+            evidence.header.iter().cloned()
+                .chain(lines.into_iter().map(Line::from))
+                .chain(evidence.rows.iter().cloned().map(Line::from))
+                .collect()
         }
         Some(DetailItem::Coverage { start, end, observed, long, .. }) => vec![
-            if *observed { "━ Observed coverage" } else { "░ Uncertain coverage" }.into(),
-            stamp(*start), stamp(*end), safe(long),
+            Line::from(if *observed { "━ Observed coverage" } else { "░ Uncertain coverage" }),
+            Line::from(stamp(*start)), Line::from(stamp(*end)), Line::from(safe(long)),
         ],
-        Some(item) => vec!["No file event selected".into(), stamp(super::detail::item_time(item, app))],
-        None => vec!["No file event selected".into()],
+        Some(item) => vec![Line::from("No file event selected"), Line::from(stamp(super::detail::item_time(item, app)))],
+        None => vec![Line::from("No file event selected")],
     }
 }
 
@@ -286,13 +374,14 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, mode: Mode, item: 
     if !matches!(mode, Mode::Detail | Mode::Diff) || !matches!(item, Some(DetailItem::Event(_))) {
         app.ui.context_cache.borrow_mut().evidence = None;
     }
+    let plain = |lines: Vec<String>| lines.into_iter().map(Line::from).collect::<Vec<_>>();
     let lines = match mode {
         Mode::Detail | Mode::Diff => detail(app, item, width),
-        Mode::Compare | Mode::CompareDetail => super::compare::context_lines(app, width),
-        Mode::Content => super::content::context_lines(app, width),
-        Mode::Normal if app.spec.history.is_some() => historical(app, width),
-        Mode::Normal => live(app, width),
+        Mode::Compare | Mode::CompareDetail => plain(super::compare::context_lines(app, width)),
+        Mode::Content => plain(super::content::context_lines(app, width)),
+        Mode::Normal if app.spec.history.is_some() => plain(historical(app, width)),
+        Mode::Normal => plain(live(app, width)),
         _ => unreachable!(),
     };
-    f.render_widget(Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>()).wrap(Wrap { trim: false }), inner);
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }

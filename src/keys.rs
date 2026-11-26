@@ -1339,13 +1339,48 @@ mod tests {
 
     #[test]
     fn context_detail_follows_selected_observation() {
-        use antty::context::{AttributionEvidence, CheckoutTransition, ObservationEvidence, TransitionReason};
+        use antty::context::{AttributionEvidence, CheckoutTransition, CoverageGap, ObservationEvidence, Oid, TransitionReason};
+        use antty::tui::SELECTED_BG;
+        use ratatui::{buffer::{Buffer, Cell}, style::{Color, Modifier}};
+
+        fn row(buffer: &Buffer, area: Rect, y: u16) -> String {
+            (area.x..area.right()).map(|x| buffer[(x, y)].symbol()).collect()
+        }
+        fn text(buffer: &Buffer, area: Rect) -> String {
+            (area.y..area.bottom()).map(|y| row(buffer, area, y) + "\n").collect()
+        }
+        fn token<'a>(buffer: &'a Buffer, area: Rect, needle: &str) -> Option<(u16, Vec<&'a Cell>)> {
+            for y in area.y..area.bottom() {
+                let line = row(buffer, area, y);
+                if let Some(offset) = line.find(needle) {
+                    let x = area.x + line[..offset].chars().count() as u16;
+                    return Some((y, (x..x + needle.chars().count() as u16).map(|x| &buffer[(x, y)]).collect()));
+                }
+            }
+            None
+        }
+        fn check(buffer: &Buffer, area: Rect, needle: &str, fg: Color, bold: bool, bg: Option<Color>) -> u16 {
+            let (y, cells) = token(buffer, area, needle).unwrap_or_else(|| panic!("Missing {needle:?}:\n{}", text(buffer, area)));
+            for cell in cells {
+                assert_eq!(cell.fg, fg, "{needle:?}");
+                assert_eq!(cell.modifier.contains(Modifier::BOLD), bold, "{needle:?}");
+                if let Some(bg) = bg { assert_eq!(cell.bg, bg, "{needle:?}"); }
+            }
+            y
+        }
+        let draw = |app: &mut App| {
+            let size = Rect::new(0, 0, 150, 32);
+            app.update_layout(size);
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.width, size.height)).unwrap();
+            terminal.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
+            terminal.backend().buffer().clone()
+        };
         let (mut app, base) = context_app("panel-event");
         let checkout = CheckoutId(app.model.roots[0].path.clone());
         let mut batch = ObservationBatch::new(checkout.clone(), 1);
         let id = |sequence| Some(ContextId { observer: uuid::Uuid::from_u128(7), sequence });
         batch.transitions.push(CheckoutTransition {
-            checkout, from: id(1), to: id(2), earliest: ts(10), latest: ts(20), reason: TransitionReason::HeadChanged,
+            checkout: checkout.clone(), from: id(1), to: id(2), earliest: ts(10), latest: ts(20), reason: TransitionReason::HeadChanged,
         });
         app.model.install_observation(&batch);
         let mut event = app.model.events[0].clone();
@@ -1353,8 +1388,9 @@ mod tests {
         event.end = ts(15);
         event.context = EventContext::Uncertain;
         event.source = TouchSource::Watcher;
+        event.detail = EventDetail::Diff("@@ range @@\n-old\n+new".into());
         event.observation = Some(ObservationEvidence {
-            observer: uuid::Uuid::from_u128(7), seq: 9, received_at: ts(15), captured_at: None,
+            observer: uuid::Uuid::from_u128(7), seq: 9, received_at: ts(15), captured_at: Some(ts(25)),
             attribution: AttributionEvidence::TransitionUncertain,
         });
         app.model.push_event(event);
@@ -1363,14 +1399,98 @@ mod tests {
         select_file(&mut app, "main.rs");
         app.handle_key(key(KeyCode::Enter));
         app.ui.detail_selected = 0;
-        let uncertain = screen_at(&app, 136);
-        for text in ["main last seen", "change reported", "feature first seen", "Capture time unavailable"] {
-            assert!(uncertain.contains(text), "{uncertain}");
+        assert!(matches!(ui::detail::resolve_items(&app.as_ref()).as_slice(), [ui::DetailItem::Event(_), ui::DetailItem::Event(_)]));
+        let uncertain = draw(&mut app);
+        let context = app.layout.context_area.unwrap().inner(ratatui::layout::Margin::new(1, 1));
+        let overlay = app.layout.detail_area.unwrap();
+        let body = ui::detail::text_area(overlay);
+        let list = Rect::new(overlay.x + 1, body.y, body.x - overlay.x - 2, body.height);
+        assert_eq!(check(&uncertain, context, "░ Branch uncertain", Color::Reset, false, None), context.y);
+        let path = token(&uncertain, context, "main.rs").unwrap().0;
+        assert!(path > context.y);
+        let time = |secs| ts(secs).with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
+        let mut previous = path;
+        for (secs, label) in [(10, "main last seen"), (15, "change reported"), (20, "feature first seen"), (25, "file contents read")] {
+            let y = check(&uncertain, context, &format!("{} {label}", time(secs)), Color::Reset, false, None);
+            assert!(y > previous);
+            previous = y;
         }
+        check(&uncertain, context, "No reliable baseline", Color::Reset, false, None);
+        let from = check(&uncertain, body, "Branch switch", Color::Reset, false, None);
+        let switch_row = Rect::new(body.x, from, body.width, 1);
+        check(&uncertain, switch_row, "main", Color::Green, false, None);
+        check(&uncertain, switch_row, " → ", Color::Reset, false, None);
+        check(&uncertain, switch_row, "feature", Color::Green, true, None);
+        check(&uncertain, body, "@@ range @@", Color::Cyan, false, None);
+        check(&uncertain, body, "-old", Color::Red, false, None);
+        check(&uncertain, body, "+new", Color::Green, false, None);
+        assert!(!text(&uncertain, list).contains("Branch switch"));
+
         app.handle_key(key(KeyCode::Char('j')));
-        let observed = screen_at(&app, 136);
-        assert!(observed.contains("━ Observed main"), "{observed}");
-        assert!(!observed.contains("Capture time unavailable"));
+        let observed = draw(&mut app);
+        assert_eq!(check(&observed, context, "━ Branch at event: ", Color::Reset, false, None), context.y);
+        assert_eq!(check(&observed, context, "main", Color::Green, true, None), context.y);
+        assert!(!text(&observed, context).contains("Observed main"));
+        assert!(!text(&observed, context).contains("file contents read"));
+        assert!(!text(&observed, body).contains("Branch switch"));
+        app.handle_key(key(KeyCode::Enter));
+        let diff = draw(&mut app);
+        let rail = app.layout.context_area.unwrap().inner(ratatui::layout::Margin::new(1, 1));
+        assert_eq!(check(&diff, rail, "main", Color::Green, true, None), rail.y);
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('k')));
+
+        let heads = &mut app.model.context_history.contexts;
+        let feature = heads[&id(2).unwrap()].head.clone();
+        heads.get_mut(&id(2).unwrap()).unwrap().head = HeadState::Symbolic {
+            full_ref: "refs/heads/main".into(), commit: Oid::parse(&"a".repeat(40)),
+        };
+        app.model.revision += 1;
+        let same_ref = draw(&mut app);
+        assert!(!text(&same_ref, body).contains("Branch switch"));
+        assert!(text(&same_ref, context).contains("main first seen"));
+
+        let long = "界".repeat(40);
+        app.model.context_history.contexts.get_mut(&id(2).unwrap()).unwrap().head =
+            HeadState::Symbolic { full_ref: format!("refs/heads/{long}"), commit: None };
+        app.model.revision += 1;
+        let wrapped = draw(&mut app);
+        let glyphs: Vec<_> = (body.y..body.bottom()).flat_map(|y| (body.x..body.right()).map(move |x| (x, y)))
+            .filter(|&pos| wrapped[pos].symbol() == "界").collect();
+        assert_eq!(glyphs.len(), 40);
+        assert_ne!(glyphs.first().unwrap().1, glyphs.last().unwrap().1);
+        for pos in glyphs {
+            assert_eq!(wrapped[pos].fg, Color::Green);
+            assert!(wrapped[pos].modifier.contains(Modifier::BOLD));
+        }
+
+        app.model.context_history.contexts.get_mut(&id(2).unwrap()).unwrap().head = feature;
+        app.handle_key(key(KeyCode::Char('q')));
+        history_at(&mut app, 15);
+        app.ui.selected = app.rows.iter().position(|r| *r == Row::ContextLane).unwrap();
+        app.handle_key(key(KeyCode::Enter));
+        let lane = draw(&mut app);
+        let overlay = app.layout.detail_area.unwrap();
+        let lane_body = ui::detail::text_area(overlay);
+        let lane_list = Rect::new(overlay.x + 1, lane_body.y, lane_body.x - overlay.x - 2, lane_body.height);
+        let switch_y = token(&lane, lane_list, "Branch switch").unwrap().0;
+        let lane_list = Rect::new(lane_list.x, switch_y, lane_list.width, 1);
+        check(&lane, lane_list, "main", Color::Green, false, Some(SELECTED_BG));
+        check(&lane, lane_list, "feature", Color::Green, true, Some(SELECTED_BG));
+        assert_eq!(check(&lane, lane_body, "Branch switch", Color::Reset, false, None), lane_body.y);
+
+        app.handle_key(key(KeyCode::Char('q')));
+        command(&mut app, "history off");
+        let mut gap = ObservationBatch::new(checkout.clone(), 2);
+        gap.gaps.push(CoverageGap { checkout, start: ts(12), end: Some(ts(18)), reason: "observer paused".into() });
+        app.model.install_observation(&gap);
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Enter));
+        app.ui.detail_selected = 0;
+        let covered_by_gap = draw(&mut app);
+        assert_eq!(check(&covered_by_gap, context, "░ Branch uncertain", Color::Reset, false, None), context.y);
+        assert!(text(&covered_by_gap, context).contains("Coverage gap"));
+        assert!(!text(&covered_by_gap, body).contains("Branch switch"));
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

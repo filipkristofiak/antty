@@ -80,7 +80,7 @@ pub enum DetailItem {
     Prompt { at: antty::model::Ts },
     /// A recorded context, transition or gap of the historical checkout (context lane).
     /// `observed` marks a recorded interval, which owns the instants at its bounds.
-    Coverage { start: antty::model::Ts, end: antty::model::Ts, observed: bool, short: String, long: String },
+    Coverage { start: antty::model::Ts, end: antty::model::Ts, observed: bool, short: String, long: String, transition: Option<usize> },
 }
 
 #[derive(Clone, PartialEq, Eq)]

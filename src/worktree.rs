@@ -9,18 +9,31 @@ fn resolve(base: &Path, value: &str) -> PathBuf {
     base.join(value)
 }
 
-pub fn git_common_dir(worktree: &Path) -> Option<PathBuf> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitLayout {
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+}
+
+pub fn git_layout(worktree: &Path) -> Option<GitLayout> {
     let dot_git = worktree.join(".git");
-    if dot_git.is_dir() {
-        return dot_git.canonicalize().ok();
-    }
-    if !dot_git.is_file() {
-        return None;
-    }
-    let line = first_line(&dot_git)?;
-    let git_dir = resolve(worktree, line.strip_prefix("gitdir: ")?.trim()).canonicalize().ok()?;
+    let git_dir = if dot_git.is_dir() {
+        dot_git.canonicalize().ok()?
+    } else {
+        let line = first_line(&dot_git)?;
+        resolve(worktree, line.strip_prefix("gitdir: ")?.trim()).canonicalize().ok()?
+    };
     let common = git_dir.join("commondir");
-    if common.exists() { resolve(&git_dir, &first_line(&common)?).canonicalize().ok() } else { Some(git_dir) }
+    let common_dir = match fs::symlink_metadata(&common) {
+        Ok(_) => resolve(&git_dir, &first_line(&common)?).canonicalize().ok()?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+        Err(_) => return None,
+    };
+    Some(GitLayout { git_dir, common_dir })
+}
+
+pub fn git_common_dir(worktree: &Path) -> Option<PathBuf> {
+    Some(git_layout(worktree)?.common_dir)
 }
 
 pub fn discover(project: &Path) -> Vec<PathBuf> {

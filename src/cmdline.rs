@@ -88,6 +88,83 @@ pub fn record(history: &mut Vec<String>, entry: &str) {
     }
 }
 
+/// `:scope` arguments; the bare command opens the picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScopeArg {
+    Picker,
+    All,
+    Unknown,
+    Outside,
+    /// A full ref (`refs/heads/x`); a bare branch name is taken as `refs/heads/<name>`.
+    Ref(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Quit,
+    Scope(ScopeArg),
+    /// Choose the checkout that `:scope ref`, `:tree` and later operations target.
+    Checkout,
+    TreeWork,
+    TreeRef(String),
+    Compare([crate::compare::EndpointSpec; 2]),
+    FollowMoves,
+    /// `:history` at the cursor, `:history at <RFC3339>`, or `:history off`.
+    History(HistoryArg),
+    /// Open the selected path's live regular file in the editor, explicitly.
+    EditLive,
+}
+
+pub const SCOPE_USAGE: &str = "usage: :scope [all | unknown | outside | ref <ref>]";
+pub const TREE_USAGE: &str = "usage: :tree work | ref <revision>";
+pub const HISTORY_USAGE: &str = "usage: :history [off | at <RFC3339>]";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryArg {
+    Cursor,
+    At(crate::model::Ts),
+    Off,
+}
+
+impl Command {
+    /// Arguments are whitespace-separated: Git ref names cannot contain spaces.
+    pub fn parse(line: &str) -> Result<Command, String> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["q" | "q!" | "qa" | "qa!" | "quit"] => Ok(Command::Quit),
+            ["scope"] => Ok(Command::Scope(ScopeArg::Picker)),
+            ["scope", "all"] => Ok(Command::Scope(ScopeArg::All)),
+            ["scope", "unknown"] => Ok(Command::Scope(ScopeArg::Unknown)),
+            ["scope", "outside"] => Ok(Command::Scope(ScopeArg::Outside)),
+            ["scope", "ref", name] => {
+                let full = if name.starts_with("refs/") { (*name).to_owned() } else { format!("refs/heads/{name}") };
+                Ok(Command::Scope(ScopeArg::Ref(full)))
+            }
+            ["scope", ..] => Err(SCOPE_USAGE.into()),
+            ["checkout"] => Ok(Command::Checkout),
+            ["checkout", ..] => Err("usage: :checkout (then choose in the list)".into()),
+            ["tree", "work"] => Ok(Command::TreeWork),
+            ["tree", "ref", revision] => Ok(Command::TreeRef((*revision).to_owned())),
+            ["tree", ..] => Err(TREE_USAGE.into()),
+            ["compare", a, b] => Ok(Command::Compare([
+                crate::compare::EndpointSpec::parse(a)?, crate::compare::EndpointSpec::parse(b)?,
+            ])),
+            ["compare", ..] => Err(crate::compare::COMPARE_USAGE.into()),
+            ["followmoves"] => Ok(Command::FollowMoves),
+            ["followmoves", ..] => Err("usage: :followmoves from a file row or Detail".into()),
+            ["history"] => Ok(Command::History(HistoryArg::Cursor)),
+            ["history", "off"] => Ok(Command::History(HistoryArg::Off)),
+            ["history", "at", at] => chrono::DateTime::parse_from_rfc3339(at)
+                .map(|at| Command::History(HistoryArg::At(at.with_timezone(&chrono::Utc))))
+                .map_err(|_| HISTORY_USAGE.into()),
+            ["history", ..] => Err(HISTORY_USAGE.into()),
+            ["edit-live"] => Ok(Command::EditLive),
+            [other, ..] => Err(format!("not an editor command: {other}")),
+            [] => Err(String::new()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +208,18 @@ mod tests {
         assert_eq!(history.len(), HISTORY_MAX);
         assert_eq!(history.last().unwrap(), "1");
         assert_eq!(history.iter().filter(|entry| *entry == "1").count(), 1);
+    }
+
+    #[test]
+    fn commands_parse_with_usage_for_incomplete_arguments() {
+        assert_eq!(Command::parse("qa!"), Ok(Command::Quit));
+        assert_eq!(Command::parse(" scope "), Ok(Command::Scope(ScopeArg::Picker)));
+        assert_eq!(Command::parse("scope ref feat/auth"), Ok(Command::Scope(ScopeArg::Ref("refs/heads/feat/auth".into()))));
+        assert_eq!(Command::parse("scope ref refs/tags/v1"), Ok(Command::Scope(ScopeArg::Ref("refs/tags/v1".into()))));
+        assert_eq!(Command::parse("scope ref"), Err(SCOPE_USAGE.into()));
+        assert_eq!(Command::parse("tree ref main"), Ok(Command::TreeRef("main".into())));
+        assert_eq!(Command::parse("tree"), Err(TREE_USAGE.into()));
+        assert_eq!(Command::parse("tree ref"), Err(TREE_USAGE.into()));
+        assert_eq!(Command::parse("frob"), Err("not an editor command: frob".into()));
     }
 }

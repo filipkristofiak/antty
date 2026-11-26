@@ -50,9 +50,9 @@ pub fn first_changed_line(diff: &str) -> Option<usize> {
 pub fn event_line(model: &Model, e: &FileEvent) -> Option<usize> {
     match &e.detail {
         EventDetail::Diff(d) | EventDetail::Fs { diff: Some(d), .. } => first_changed_line(d),
-        EventDetail::Written { content } => {
-            let (_, prev) = model.snapshot_before_with_ts(e.scope, &e.rel, e.start)?;
-            first_changed_line(&snapshot::unified(prev, content))
+        EventDetail::Written { .. } | EventDetail::Fs { diff: None, .. } | EventDetail::Removed => {
+            let prev = model.event_before(e)?.patch_text()?;
+            first_changed_line(&snapshot::unified(prev, e.after_text()?))
         }
         _ => None,
     }
@@ -106,7 +106,13 @@ mod tests {
             start: chrono::Utc::now(),
             end: chrono::Utc::now(),
             tool_call_id: None,
-            detail: EventDetail::Written { content: "print(1)\n".to_string() },
+            detail: EventDetail::Written { content: "print(1)\n".into() },
+            context: Default::default(),
+            time_evidence: antty::context::TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
         };
         assert_eq!(event_path(&model, &event), None);
         event.source = TouchSource::Tool("inline".into());

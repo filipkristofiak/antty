@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Model, Scope};
 use crate::sessions::{Harness, TailSource};
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 4;
 const TAIL_BYTES: u64 = 256;
 
 #[derive(Clone)]
@@ -170,12 +170,12 @@ fn remap(mut model: Model, cached: &[PathBuf], current: &[PathBuf]) -> Option<Mo
         if let Scope::Project(root) = &mut event.scope {
             *root = map[*root];
         }
+        if let crate::model::EventDetail::Moved { to } = &mut event.detail
+            && let Scope::Project(root) = &mut to.scope
+        {
+            *root = map[*root];
+        }
     }
-    let mut snapshots: Vec<_> = (0..current.len()).map(|_| Default::default()).collect();
-    for (old, contents) in std::mem::take(&mut model.snapshots).into_iter().enumerate() {
-        snapshots[map[old]] = contents;
-    }
-    model.snapshots = snapshots;
     Some(model)
 }
 
@@ -198,6 +198,12 @@ mod tests {
             end: at,
             tool_call_id: Some("c1".into()),
             detail: EventDetail::Diff("-a\n+b".into()),
+            context: Default::default(),
+            time_evidence: crate::context::TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
         }
     }
 
@@ -221,7 +227,13 @@ mod tests {
         model.calls.insert((0, "c1".into()), Call { tool: "edit".into(), input: "a.rs".into() });
         model.pending_tools.insert(
             (0, "c2".into()),
-            Pending { tool: "write".into(), args: serde_json::json!({"path":"b.rs"}), start: model.events[0].start },
+            Pending {
+                tool: "write".into(),
+                args: serde_json::json!({"path":"b.rs"}),
+                start: model.events[0].start,
+                time_evidence: crate::context::TimeEvidence::Recorded,
+                cwd: None,
+            },
         );
         model.session_filter.insert(42);
         let sources = vec![TailSource {
@@ -299,14 +311,17 @@ mod tests {
             let mut model = Model::new(roots.clone());
             model.roots[0].aliases.push("/alias-a".into());
             model.events.push(event());
-            model.record_snapshot(Scope::Project(0), Path::new("a.rs"), model.events[0].start, "a".into());
+            let to = crate::moves::FileTarget::project(1, "moved.rs");
+            model.events.push(FileEvent { detail: EventDetail::Moved { to }, ..event() });
             model
         };
         let current = vec![roots[1].clone(), roots[0].clone(), PathBuf::from("/c")];
         let model = remap(make(), &roots, &current).unwrap();
         assert_eq!(model.events[0].scope, Scope::Project(1));
-        assert_eq!(model.snapshots[1][Path::new("a.rs")][0].1, "a");
-        assert!(model.snapshots[0].is_empty());
+        assert!(
+            matches!(&model.events[1].detail, EventDetail::Moved { to } if to.scope == Scope::Project(0)),
+            "a cross-root move's destination follows its own checkout"
+        );
         assert_eq!(model.roots[1].aliases, vec![PathBuf::from("/alias-a")]);
         assert!(remap(make(), &roots, &roots[..1]).is_none());
         assert!(remap(make(), &roots, &[roots[0].clone(), roots[1].clone(), PathBuf::from("/a/nested")]).is_none());

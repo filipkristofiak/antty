@@ -5,6 +5,9 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span as TSpan};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
+use unicode_width::UnicodeWidthChar;
+
+use antty::context::{AttributionEvidence, ContentState, ContentUnavailable, EventContext, HeadState, TimeEvidence};
 
 use antty::model::{EventDetail, FileEvent, Model, ParticipantKind, Scope, TouchSource, Ts};
 use antty::tree::Row;
@@ -27,6 +30,16 @@ pub fn event_kind_label(e: &FileEvent) -> &str {
     }
 }
 
+/// Who an event is listed under. The You row groups watcher activity; where the watcher
+/// evidence leaves authorship open, the label says so instead of naming a participant.
+pub fn author_label<'a>(model: &'a Model, e: &FileEvent) -> &'a str {
+    match e.observation.as_ref().map(|o| o.attribution) {
+        Some(AttributionEvidence::TransitionUncertain | AttributionEvidence::PossibleDuplicate) => "author uncertain",
+        Some(AttributionEvidence::AuthorUnavailable) => "author unavailable",
+        _ => &model.participants[e.who.0].label,
+    }
+}
+
 fn tilde_display(p: &Path) -> String {
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
         && let Ok(rest) = p.strip_prefix(&home)
@@ -39,13 +52,18 @@ fn tilde_display(p: &Path) -> String {
 /// Human-readable rendering of a `FileEvent` target, including its checkout when multiple
 /// roots are shown; external/session-temp paths are abbreviated under `$HOME`.
 pub fn display_target(model: &Model, e: &FileEvent) -> String {
-    match e.scope {
-        Scope::Project(i) => model.project_display(i, &e.rel),
-        Scope::Remote | Scope::WebFetch => e.rel.display().to_string(),
-        Scope::External => tilde_display(&e.rel),
-        Scope::WebSearch => format!("search: {}", e.rel.display()),
-        Scope::Mcp => format!("mcp: {}", e.rel.display()),
-        Scope::Session(_) => match model.session_dir_split(&e.rel) {
+    display_scoped(model, e.scope, &e.rel)
+}
+
+/// `rel` read according to `scope`, as `display_target` shows it.
+pub fn display_scoped(model: &Model, scope: Scope, rel: &Path) -> String {
+    match scope {
+        Scope::Project(i) => model.project_display(i, rel),
+        Scope::Remote | Scope::WebFetch => rel.display().to_string(),
+        Scope::External => tilde_display(rel),
+        Scope::WebSearch => format!("search: {}", rel.display()),
+        Scope::Mcp => format!("mcp: {}", rel.display()),
+        Scope::Session(_) => match model.session_dir_split(rel) {
             Some((_, rest)) if rest.starts_with("local") => {
                 format!("local://{}", rest.strip_prefix("local").unwrap().display())
             }
@@ -55,13 +73,16 @@ pub fn display_target(model: &Model, e: &FileEvent) -> String {
             Some((_, rest)) if rest.starts_with("shell") => {
                 format!("shell: {}", rest.strip_prefix("shell").unwrap().display())
             }
-            _ => tilde_display(&e.rel),
+            _ => tilde_display(rel),
         },
     }
 }
 
 /// The selected row's events/spans/prompts, newest first.
 pub fn resolve_items(app: &AppRef) -> Vec<DetailItem> {
+    if let Some(activity) = &app.ui.linked_activity {
+        return activity.events(app.model).iter().map(|(i, _)| DetailItem::Event(*i)).collect();
+    }
     if app.ui.selected >= app.rows.len() {
         return Vec::new();
     }
@@ -69,21 +90,19 @@ pub fn resolve_items(app: &AppRef) -> Vec<DetailItem> {
         Row::Node(idx) => app.tree.nodes[idx]
             .events
             .iter()
-            .filter(|&&i| app.model.event_visible(&app.model.events[i]))
+            .filter(|&&i| app.projection.visible(app.model, i))
             .map(|&i| (app.model.events[i].end, DetailItem::Event(i)))
             .collect(),
         Row::Participant(pid, _) if app.model.action_filter.is_some() => app
-            .model
-            .events
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.who == pid && app.model.event_visible(e))
+            .projection
+            .visible_events(app.model)
+            .filter(|(_, e)| e.who == pid)
             .map(|(i, e)| (e.end, DetailItem::Event(i)))
             .collect(),
         Row::Participant(pid, _) => {
             let mut v: Vec<(Ts, DetailItem)> = app
-                .model
-                .spans
+                .projection
+                .spans(app.model)
                 .iter()
                 .filter(|s| s.who == pid)
                 .map(|s| (s.end, DetailItem::Span { who: pid, start: s.start, end: s.end }))
@@ -92,14 +111,20 @@ pub fn resolve_items(app: &AppRef) -> Vec<DetailItem> {
             if p.kind == ParticipantKind::Main
                 && let Some(sidx) = p.session
             {
-                for pr in &app.model.prompts {
-                    if pr.session == sidx {
+                for (i, pr) in app.model.prompts.iter().enumerate() {
+                    if pr.session == sidx && app.projection.prompt(i) {
                         v.push((pr.at, DetailItem::Prompt { at: pr.at }));
                     }
                 }
             }
             v
         }
+        Row::ContextLane => match app.spec.history.as_ref() {
+            Some(spec) => super::history::coverage(app.model, &spec.checkout).into_iter()
+                .map(|c| (c.start, DetailItem::Coverage { start: c.start, end: c.end, observed: c.observed, short: c.short, long: c.long }))
+                .collect(),
+            None => Vec::new(),
+        },
         Row::Section(_) | Row::Fold => Vec::new(),
     };
     items.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -121,17 +146,21 @@ pub fn item_time(item: &DetailItem, app: &AppRef) -> Ts {
         DetailItem::Event(idx) => app.model.events[*idx].end,
         DetailItem::Span { end, .. } => *end,
         DetailItem::Prompt { at, .. } => *at,
+        DetailItem::Coverage { start, .. } => *start,
     }
 }
 
 /// Index of the item whose time is closest to `cursor`, for the initial Detail-mode selection.
+/// A coverage item spans its bounds, so the interval containing the cursor comes first.
 pub fn closest_to(app: &AppRef, items: &[DetailItem], cursor: Ts) -> usize {
-    items
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, it)| (item_time(it, app) - cursor).num_seconds().abs())
-        .map(|(i, _)| i)
-        .unwrap_or(0)
+    // At a shared bound the recorded interval wins, as it does for the strip's context.
+    let distance = |item: &DetailItem| match item {
+        DetailItem::Coverage { start, end, observed, .. } => {
+            ((*start - cursor).max(cursor - *end).max(chrono::TimeDelta::zero()).num_seconds(), !observed)
+        }
+        _ => ((item_time(item, app) - cursor).num_seconds().abs(), false),
+    };
+    items.iter().enumerate().min_by_key(|(_, it)| distance(it)).map(|(i, _)| i).unwrap_or(0)
 }
 
 fn local(t: Ts) -> chrono::DateTime<chrono::Local> {
@@ -142,18 +171,26 @@ fn item_line(app: &AppRef, item: &DetailItem) -> String {
     match item {
         DetailItem::Event(idx) => {
             let e = &app.model.events[*idx];
-            format!(
-                "{}  {}  {}  {}",
-                local(e.start).format("%H:%M:%S"),
-                app.model.participants[e.who.0].label,
-                event_kind_label(e),
-                display_target(app.model, e)
-            )
+            let target = display_target(app.model, e);
+            if let Some(activity) = &app.ui.linked_activity {
+                use antty::compare::ActivityClass;
+                let class = activity.events(app.model).iter().find_map(|(id, class)| (*id == *idx).then_some(*class));
+                let label = match class {
+                    Some(ActivityClass::A) => "A",
+                    Some(ActivityClass::B) => "B",
+                    Some(ActivityClass::Both) => "A+B",
+                    _ => "other",
+                };
+                return format!("[{label}] {} {} {}", local(e.start).format("%H:%M:%S"), event_kind_label(e), super::compare::safe(&target));
+            }
+            format!("{}  {}  {}  {target}", local(e.start).format("%H:%M:%S"),
+                author_label(app.model, e), event_kind_label(e))
         }
         DetailItem::Span { who, start, .. } => {
             format!("{}  {}  active", local(*start).format("%H:%M:%S"), app.model.participants[who.0].label)
         }
         DetailItem::Prompt { at, .. } => format!("{}  you  prompt", local(*at).format("%H:%M:%S")),
+        DetailItem::Coverage { start, short, .. } => format!("{}  {short}", local(*start).format("%H:%M:%S")),
     }
 }
 
@@ -175,17 +212,148 @@ fn diff_lines(text: &str) -> Vec<Line<'static>> {
         .collect()
 }
 
-pub fn detail_lines(app: &AppRef, item: &DetailItem) -> Vec<Line<'static>> {
+pub(super) fn evidence_line(lines: &mut Vec<Line<'static>>, text: &str, width: u16) {
+    let width = usize::from(width.max(1));
+    let mut used = 0;
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        let cols = c.width().unwrap_or(0);
+        if used + cols > width && i > start {
+            lines.push(Line::from(text[start..i].to_owned()));
+            start = i;
+            used = 0;
+        }
+        used += cols;
+    }
+    lines.push(Line::from(text[start..].to_owned()));
+}
+
+fn reason(content: &ContentState) -> Option<&'static str> {
+    match content {
+        ContentState::Unavailable(state) => Some(match state {
+            ContentUnavailable::Binary => "binary",
+            ContentUnavailable::TooLarge => "over 1 MiB",
+            ContentUnavailable::Unreadable => "unreadable",
+            ContentUnavailable::Unstable => "changed during capture",
+            ContentUnavailable::NotRegular => "not a regular file",
+            ContentUnavailable::NotCaptured => "not captured",
+        }),
+        _ => None,
+    }
+}
+
+fn content_change(lines: &mut Vec<Line<'static>>, model: &Model, e: &FileEvent) {
+    let before = model.event_before(e);
+    match (before.and_then(ContentState::patch_text), e.after_text()) {
+        (Some(old), Some(new)) => {
+            let patch = antty::snapshot::unified(old, new);
+            if patch.is_empty() {
+                lines.push(Line::from("No text change between recorded sides"));
+            } else {
+                lines.extend(diff_lines(&patch));
+            }
+        }
+        (old, new) => {
+            if old.is_none() {
+                lines.push(Line::from("Baseline unavailable in this context"));
+                if let Some(reason) = before.and_then(reason) {
+                    lines.push(Line::from(format!("Baseline: {reason}")));
+                }
+            }
+            if let Some(new) = new {
+                if !new.is_empty() {
+                    lines.push(Line::from("Full recorded text:"));
+                    lines.extend(new.lines().map(|line| Line::from(line.to_owned())));
+                }
+            } else if let Some(reason) = e.content.as_ref().and_then(|facts| reason(&facts.after)) {
+                lines.push(Line::from(format!("Result: {reason}")));
+            }
+        }
+    }
+}
+
+fn safe_label(text: &str) -> String {
+    text.chars().flat_map(|c| if c.is_control() { c.escape_default().to_string().chars().collect::<Vec<_>>() } else { vec![c] }).collect()
+}
+
+fn context_lines(app: &AppRef, e: &FileEvent, lines: &mut Vec<Line<'static>>, foot: &mut Vec<Line<'static>>, width: u16) {
+    let context = match e.context {
+        EventContext::Observed(id) => app.model.context_history.contexts.get(&id),
+        _ => None,
+    };
+    let root = match e.scope {
+        Scope::Project(root) => app.model.roots.get(root),
+        _ => context.and_then(|c| app.model.checkout_root(&c.checkout)).and_then(|i| app.model.roots.get(i)),
+    };
+    if let Some(root) = root {
+        evidence_line(lines, &format!("Checkout: {}", safe_label(&root.label)), width);
+        evidence_line(foot, &format!("Checkout path: {}", safe_label(&root.path.to_string_lossy())), width);
+    }
+    if let Some(c) = context {
+        let head = match &c.head {
+            HeadState::Symbolic { full_ref, commit } => {
+                evidence_line(lines, &format!("Observed ref: {}", safe_label(full_ref)), width);
+                if commit.is_none() {
+                    lines.push(Line::from("HEAD: unborn"));
+                }
+                commit.as_ref()
+            }
+            HeadState::Detached(oid) => {
+                lines.push(Line::from("Observed detached HEAD"));
+                Some(oid)
+            }
+            HeadState::NonGit => {
+                lines.push(Line::from("Observed non-Git checkout"));
+                None
+            }
+        };
+        if let Some(oid) = head {
+            evidence_line(lines, &format!("HEAD: {}", oid.as_str()), width);
+        }
+        evidence_line(foot, &format!("Context: {} / #{}", c.id.observer, c.id.sequence), width);
+    } else if e.context == EventContext::Uncertain {
+        lines.push(Line::from("Context uncertain"));
+    } else if root.is_some() || e.observation.is_some() {
+        lines.push(Line::from("Context: Unknown"));
+        if e.time_evidence == TimeEvidence::Fallback {
+            lines.push(Line::from("Operation time not fully recorded"));
+        }
+    }
+    if let Some(o) = &e.observation {
+        let label = match o.attribution {
+            AttributionEvidence::WindowMatched => "Attributed to recorded tool window",
+            AttributionEvidence::Unattributed => "Author not established",
+            AttributionEvidence::TransitionUncertain => "Git transition / edit uncertain",
+            AttributionEvidence::PossibleDuplicate => "Possible duplicate; author uncertain",
+            AttributionEvidence::AuthorUnavailable => "Original author unavailable",
+        };
+        evidence_line(lines, label, width);
+        if let Some(at) = o.captured_at {
+            evidence_line(lines, &format!("Captured: {}", local(at).format("%H:%M:%S%.3f")), width);
+        } else {
+            lines.push(Line::from("Content not captured"));
+        }
+        evidence_line(foot, &format!("Callback: {}", local(o.received_at).format("%H:%M:%S%.3f")), width);
+        evidence_line(foot, &format!("Observation: {} / #{}", o.observer, o.seq), width);
+    }
+    if let Some(file) = &e.unavailable_author {
+        evidence_line(foot, &format!("Original log: {}", safe_label(&file.to_string_lossy())), width);
+    }
+}
+
+pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'static>> {
     match item {
         DetailItem::Event(idx) => {
             let e = &app.model.events[*idx];
             let mut lines = vec![Line::from(format!(
                 "{}  {}  {:?}  {}",
                 local(e.start).format("%Y-%m-%d %H:%M:%S"),
-                app.model.participants[e.who.0].label,
+                author_label(app.model, e),
                 e.kind,
                 display_target(app.model, e)
             ))];
+            let mut evidence_tail = Vec::new();
+            context_lines(app, e, &mut lines, &mut evidence_tail, width);
             let call = e.tool_call_id.as_deref().and_then(|id| app.model.call(e.who, id));
             let title = match (&e.source, call) {
                 (TouchSource::Window(tool), Some(_)) => Some(format!("during {tool} call:")),
@@ -208,41 +376,31 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem) -> Vec<Line<'static>> {
             }
             match &e.detail {
                 EventDetail::Diff(d) => lines.extend(diff_lines(d)),
-                EventDetail::Written { content } if matches!(&e.source, TouchSource::Tool(t) if t == "eval" || t == "inline") =>
-                {
-                    let label = if matches!(&e.source, TouchSource::Tool(t) if t == "eval") {
-                        "eval cell"
-                    } else {
-                        "inline script"
-                    };
-                    lines.push(Line::from(format!("{label}, {} bytes", content.len())));
-                    lines.extend(diff_lines(&antty::snapshot::unified("", content)));
-                }
                 EventDetail::Written { content } => {
-                    lines.push(Line::from(format!("wrote {} bytes", content.len())));
-                    match app.model.snapshot_before_with_ts(e.scope, &e.rel, e.start) {
-                        Some((t, prev)) => {
-                            lines.push(Line::from(format!(
-                                "diff vs earlier content from {}",
-                                local(t).format("%H:%M:%S")
-                            )));
-                            lines.extend(diff_lines(&antty::snapshot::unified(prev, content)));
-                        }
-                        None => {
-                            lines.push(Line::from("no earlier content known — full written content"));
-                            lines.extend(diff_lines(&antty::snapshot::unified("", content)));
-                        }
-                    }
+                    let label = match &e.source {
+                        TouchSource::Tool(t) if t == "eval" => "eval cell",
+                        TouchSource::Tool(t) if t == "inline" => "inline script",
+                        _ => "wrote",
+                    };
+                    lines.push(Line::from(format!("{label} {} bytes", content.len())));
+                    content_change(&mut lines, app.model, e);
                 }
                 EventDetail::Fs { change, diff } => {
                     lines.push(Line::from(format!("fs {change:?}").to_lowercase()));
-                    match diff {
-                        Some(d) => lines.extend(diff_lines(d)),
-                        None => lines.push(Line::from("no diff (no earlier snapshot, binary, or larger than 1 MiB)")),
+                    match (diff, withheld(app, e)) {
+                        (_, Some(at)) => evidence_line(&mut lines,
+                            &format!("Content captured after {}: not shown in history", super::history::hms(at)), width),
+                        (Some(d), None) => lines.extend(diff_lines(d)),
+                        (None, None) => content_change(&mut lines, app.model, e),
                     }
                 }
-                EventDetail::Moved { to } => lines.push(Line::from(format!("moved to {}", to.display()))),
-                EventDetail::Removed => lines.push(Line::from("removed".to_string())),
+                EventDetail::Moved { to } => {
+                    lines.push(Line::from(format!("moved to {}", display_scoped(app.model, to.scope, &to.rel))));
+                }
+                EventDetail::Removed => {
+                    lines.push(Line::from("removed"));
+                    content_change(&mut lines, app.model, e);
+                }
                 EventDetail::Search { sources } => {
                     lines.push(Line::from(format!("{} sources", sources.len())));
                     for (title, url) in sources {
@@ -256,6 +414,10 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem) -> Vec<Line<'static>> {
                 EventDetail::None if !printed_call => lines.push(Line::from("(no additional detail)")),
                 EventDetail::None => {}
             }
+            if !evidence_tail.is_empty() {
+                lines.push(Line::default());
+                lines.extend(evidence_tail);
+            }
             lines
         }
         DetailItem::Span { who, start, end } => vec![Line::from(format!(
@@ -267,6 +429,13 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem) -> Vec<Line<'static>> {
         DetailItem::Prompt { at, .. } => {
             vec![Line::from(format!("prompt sent at {}", local(*at).format("%Y-%m-%d %H:%M:%S")))]
         }
+        DetailItem::Coverage { start, end, long, .. } => {
+            let wrap = |text: &str| antty::tui::wrap_words(text, usize::from(width.max(1))).into_iter().map(Line::from);
+            let mut lines: Vec<Line<'static>> = wrap(long).collect();
+            lines.push(Line::from(format!("{} – {}", local(*start).format("%Y-%m-%d %H:%M:%S"), local(*end).format("%H:%M:%S"))));
+            lines.extend(wrap("Checkout evidence, not an edit; bounds, not exact times."));
+            lines
+        }
     }
 }
 
@@ -274,24 +443,78 @@ pub(crate) fn text_area(area: Rect) -> Rect {
     columns(Block::default().borders(Borders::ALL).inner(area))[1]
 }
 
+/// List and text columns with a one-column gap so neither runs into the other.
 fn columns(inner: Rect) -> [Rect; 2] {
-    Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(inner)
+    let [list, _, text] =
+        Layout::horizontal([Constraint::Percentage(45), Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+    [list, text]
+}
+
+/// The historical instant, when `e`'s result bytes were captured after it and stay hidden.
+pub(crate) fn withheld(app: &AppRef, e: &FileEvent) -> Option<Ts> {
+    app.spec.history.as_ref().map(|h| h.at).filter(|&at| e.captured_after(at))
+}
+
+/// Offer `D` only where the selected change has a patch to send.
+pub(crate) fn delta_hint(app: &AppRef, item: Option<&DetailItem>) -> &'static str {
+    match item {
+        Some(DetailItem::Event(idx))
+            if withheld(app, &app.model.events[*idx]).is_none()
+                && crate::delta::event_patch(app.model, &app.model.events[*idx]).is_ok() =>
+        {
+            " · D delta"
+        }
+        _ => "",
+    }
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
-    let block = Block::default().borders(Borders::ALL).title("Detail");
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 {
+    let item = selected_item(app);
+    let items = resolve_items(app);
+    let linked = app.ui.linked_activity.is_some();
+    let heading = super::compare::linked_heading(app);
+    let footer = if linked && items.is_empty() {
+        " q back ".to_string()
+    } else {
+        let full = if matches!(item, Some(DetailItem::Coverage { .. })) { "full text" } else { "full diff" };
+        format!(" q back · Enter {full} · Ctrl-d/u scroll{} ", delta_hint(app, item.as_ref()))
+    };
+    let title = match &heading {
+        Some((title, _)) => title.clone(),
+        None if linked => " Recorded activity ".into(),
+        None => "Detail".into(),
+    };
+    let mut block = Block::default().borders(Borders::ALL).title(title).title_bottom(footer);
+    let mut inner = block.inner(area);
+    // Linked activity keeps the pinned endpoints in view so [A]/[B] read without going back.
+    let legend = heading.filter(|_| inner.height > 1).map(|(_, legend)| {
+        let [legend_area, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+        inner = rest;
+        (legend, legend_area)
+    });
+    let draw_legend = |f: &mut Frame| {
+        if let Some((legend, legend_area)) = &legend {
+            f.render_widget(Paragraph::new(legend.as_str()), *legend_area);
+        }
+    };
+    if inner.width == 0 || inner.height == 0 || items.is_empty() {
+        f.render_widget(block, area);
+        draw_legend(f);
+        if !inner.is_empty() {
+            let message = if linked { "No recorded activity in this scope" } else { "(no events for this row)" };
+            f.render_widget(Paragraph::new(message), inner);
+        }
         return;
     }
     let cols = columns(inner);
-
-    let items = resolve_items(app);
-    if items.is_empty() {
-        f.render_widget(Paragraph::new("(no events for this row)"), inner);
-        return;
+    let text = item.map(|item| detail_lines(app, &item, cols[1].width));
+    // The evidence block can push the change below a short pane; say so instead of clipping silently.
+    if text.as_ref().is_some_and(|text| text.len() > usize::from(app.ui.detail_scroll) + usize::from(cols[1].height)) {
+        block = block.title_bottom(Line::from(" ↓ more ").right_aligned());
     }
+    f.render_widget(block, area);
+    draw_legend(f);
+
     let selected = app.ui.detail_selected.min(items.len() - 1);
     let list_items: Vec<ListItem> = items.iter().map(|it| ListItem::new(item_line(app, it))).collect();
     let mut state = ListState::default();
@@ -300,9 +523,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         .highlight_style(Style::default().bg(SELECTED_BG).fg(HIGHLIGHT_FG).add_modifier(Modifier::BOLD));
     f.render_stateful_widget(list, cols[0], &mut state);
 
-    if let Some(item) = selected_item(app) {
-        let text = detail_lines(app, &item);
-        let para = Paragraph::new(text).scroll((app.ui.detail_scroll, 0));
-        f.render_widget(para, cols[1]);
+    if let Some(text) = text {
+        f.render_widget(Paragraph::new(text).scroll((app.ui.detail_scroll, 0)), cols[1]);
     }
 }

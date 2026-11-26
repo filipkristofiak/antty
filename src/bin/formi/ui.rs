@@ -96,7 +96,7 @@ pub fn layout(root: Rect, stats_panel: bool) -> Layout {
         gantt: panes[1],
         stats: panes.get(2).copied(),
         status: outer[1],
-        help: antty::tui::centered_rect(60, 80, root),
+        help: antty::tui::help_rect(root),
         body_height: panes[1].height.saturating_sub(4),
         gantt_width: panes[1].width.saturating_sub(2),
     }

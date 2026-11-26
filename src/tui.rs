@@ -57,29 +57,80 @@ pub fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
 /// Help overlay content: (section title, [(keys, description)]), in display order.
 pub type HelpSections = &'static [(&'static str, &'static [(&'static str, &'static str)])];
 
-pub fn help_line_count(sections: HelpSections) -> usize {
-    let separators = sections.len().saturating_sub(1);
-    separators + sections.iter().map(|(_, keys)| 1 + keys.len()).sum::<usize>()
+/// Width of the keys column; descriptions start one column after it.
+const HELP_KEYS: usize = 16;
+
+/// The help overlay: 60% wide, but nearly full width on narrow terminals so descriptions stay readable.
+pub fn help_rect(root: Rect) -> Rect {
+    centered_rect(if root.width < 120 { 90 } else { 60 }, 80, root)
 }
 
-fn help_lines(sections: HelpSections) -> Vec<Line<'static>> {
-    let mut lines = Vec::with_capacity(help_line_count(sections));
+/// Greedy word wrap to `width` columns; a word longer than a line is split.
+pub fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        while word.len() > width {
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            out.push(word.drain(..width).collect());
+        }
+        let len = line.chars().count();
+        if len > 0 && len + 1 + word.len() > width {
+            out.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.extend(word);
+    }
+    if !line.is_empty() || out.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
+/// Help lines for an overlay `width` columns wide: descriptions wrap under a hanging indent,
+/// and keys wider than their column get a line of their own.
+fn help_lines(sections: HelpSections, width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
     let heading = Style::default().add_modifier(Modifier::BOLD);
+    let desc_width = width.saturating_sub(HELP_KEYS + 1).max(12);
+    let indent = " ".repeat(HELP_KEYS + 1);
     for (title, keys) in sections {
         if !lines.is_empty() {
             lines.push(Line::default());
         }
         lines.push(Line::styled(*title, heading));
-        lines.extend(keys.iter().map(|(k, d)| Line::from(format!("{k:<16} {d}"))));
+        for (k, d) in keys.iter() {
+            let mut lead = if k.chars().count() > HELP_KEYS {
+                lines.push(Line::from(k.to_string()));
+                indent.clone()
+            } else {
+                format!("{k:<HELP_KEYS$} ")
+            };
+            for chunk in wrap_words(d, desc_width) {
+                lines.push(Line::from(format!("{lead}{chunk}")));
+                lead.clone_from(&indent);
+            }
+        }
     }
     lines
+}
+
+/// Largest scroll offset for help drawn in `area` (border included).
+pub fn help_max_scroll(sections: HelpSections, area: Rect) -> u16 {
+    let lines = help_lines(sections, usize::from(area.width.saturating_sub(2))).len();
+    (lines.min(usize::from(u16::MAX)) as u16).saturating_sub(area.height.saturating_sub(2))
 }
 
 pub fn render_help(f: &mut Frame, area: Rect, scroll: u16, sections: HelpSections) {
     f.render_widget(Clear, area);
     let block = Block::default().borders(Borders::ALL);
     let inner = block.inner(area);
-    let lines = help_lines(sections);
+    let lines = help_lines(sections, usize::from(inner.width));
     let total = lines.len();
     let visible = usize::from(inner.height);
     let top = usize::from(scroll).min(total.saturating_sub(visible));
@@ -92,9 +143,10 @@ pub fn render_help(f: &mut Frame, area: Rect, scroll: u16, sections: HelpSection
     f.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), inner);
 }
 
-/// Applies one key to an open help overlay; returns true when the key closes it.
-pub fn help_key(key: KeyEvent, scroll: &mut u16, page: u16, sections: HelpSections) -> bool {
-    let max = (help_line_count(sections) as u16).saturating_sub(page);
+/// Applies one key to help open in `area`; returns true when the key closes it.
+pub fn help_key(key: KeyEvent, scroll: &mut u16, area: Rect, sections: HelpSections) -> bool {
+    let page = area.height.saturating_sub(2);
+    let max = help_max_scroll(sections, area);
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     // A taller terminal may already be drawing at a lower offset.
     *scroll = (*scroll).min(max);
@@ -604,5 +656,27 @@ mod tests {
         assert_eq!(break_label(duration, 10, Some(17), 40), "~");
         assert_eq!(break_label(duration, 10, None, 16), "~");
         assert_eq!(break_label(duration, 10, None, 17), "~14h50m");
+    }
+
+    #[test]
+    fn help_wraps_every_description_within_the_overlay() {
+        const SECTIONS: HelpSections = &[(
+            "Section",
+            &[
+                ("k", "a description long enough that it has to wrap at least twice in a narrow help overlay"),
+                ("Space/Enter (:scope)", "a key wider than its column still keeps its whole description"),
+            ],
+        )];
+        for width in [30usize, 46, 72] {
+            let lines: Vec<String> = help_lines(SECTIONS, width).iter().map(|l| l.to_string()).collect();
+            assert!(lines.iter().all(|l| l.chars().count() <= width), "{width}: {lines:#?}");
+            let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            let shown: Vec<String> = lines.iter().flat_map(|l| words(l)).collect();
+            let expected: Vec<String> =
+                SECTIONS[0].1.iter().flat_map(|(k, d)| words(k).into_iter().chain(words(d))).collect();
+            assert_eq!(shown[1..], expected[..], "{width}: no text is lost or reordered");
+        }
+        let area = Rect::new(0, 0, 32, 6);
+        assert_eq!(help_max_scroll(SECTIONS, area), help_lines(SECTIONS, 30).len() as u16 - 4);
     }
 }

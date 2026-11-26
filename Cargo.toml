@@ -1,6 +1,6 @@
 [package]
 name = "antty"
-version = "0.2.28"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 default-run = "antty"
@@ -26,6 +26,7 @@ serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.151"
 similar = "3.2.0"
 unicode-width = "0.2.2"
+uuid = { version = "1", features = ["v4", "serde"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"

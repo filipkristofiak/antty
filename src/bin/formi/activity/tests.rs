@@ -12,7 +12,7 @@ fn digest(m: &Model) -> Vec<String> {
     rows.extend(m.spans.iter().map(|s| format!("span {:?} {} {}", s.who, s.start, s.end)));
     rows.extend(m.raw_intervals.iter().map(|(who, times)| {
         let mut times = times.clone();
-        times.sort_unstable();
+        times.sort_unstable_by_key(|i| (i.start, i.end));
         format!("raw {who} {times:?}")
     }));
     rows.extend(m.calls.iter().map(|(key, c)| format!("call {key:?} {} {}", c.tool, c.input)));
@@ -25,7 +25,7 @@ fn digest(m: &Model) -> Vec<String> {
             .map(|s| format!("session {:?} {:?} {} {:?} {}", s.file, s.title, s.start, s.end, s.last_seen)),
     );
     rows.extend(m.pending_tools.keys().map(|key| format!("pending {key:?}")));
-    rows.extend(m.last_entry_ts.iter().map(|(who, ts)| format!("last {who} {ts}")));
+    rows.extend(m.last_entry_ts.iter().map(|(who, ts)| format!("last {who} {ts:?}")));
     rows.sort_unstable();
     rows
 }
@@ -137,7 +137,7 @@ fn split_ingest_equals_cold_scan_for_every_harness() {
             "content":[{"type":"text","text":"done"}]}}),
     ]);
     check_split(claude, &a, &b, |r| {
-        assert_eq!(r.model.last_entry_ts[&r.model.sessions[0].main.0], at);
+        assert_eq!(r.model.last_entry_ts[&r.model.sessions[0].main.0].0, at);
     });
 
     let codex = job(Harness::Codex, &base, "codex", "2026/01/01/rollout-2026-01-01T00-00-00-split.jsonl");
@@ -158,7 +158,7 @@ fn split_ingest_equals_cold_scan_for_every_harness() {
         record(40, "event_msg", json!({"type":"task_complete"})),
     ]);
     check_split(codex, &a, &b, |r| {
-        assert_eq!(r.model.last_entry_ts[&r.model.sessions[0].main.0], stamp(1));
+        assert_eq!(r.model.last_entry_ts[&r.model.sessions[0].main.0].0, stamp(1));
     });
     fs::remove_dir_all(base).unwrap();
 }

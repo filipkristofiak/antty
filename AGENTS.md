@@ -20,12 +20,22 @@ Plain `cargo` works wherever it's already on `PATH`.
 - `src/tui.rs` — terminal pieces shared by antty and formi: highlight colours, timeline ruler, help overlay, stats panel rendering, mouse capture, handing the terminal to a child process.
 - `src/main.rs` — event loop, `App` state and actions, startup wiring.
 - `src/keys.rs` — per-mode key dispatch and Normal-mode vim grammar.
+- `src/commands.rs` — `:` command actions: activity scope, target checkout, tree source, read-only content, `:edit-live`.
+- `src/drift.rs` — `:compare`/`:followmoves` actions and keys: comparison requests, pair inspection, linked activity, move chains.
+- `src/historical.rs` — `:history` actions: enter/exit with saved source, instant follows the cursor, recorded-HEAD tree requests, selection relocation.
 - `src/cli.rs` — `RawArgs`/`Args`: flag parsing and resolution.
 - `src/filter.rs` — `Action` categories and `ActionFilter` matching for file events.
 - `src/dirs.rs` — default harness session roots, state dir and `~` expansion.
 - `src/cmdline.rs` — `:`/`/` line editing and in-memory history.
 - `src/delta.rs` — unified patch for an event and the optional `delta` invocation.
-- `src/model.rs` — core data model: participants, sessions, file events, spans, snapshots.
+- `src/model.rs` — core data model: participants, sessions, file events, spans; context resolution and context-scoped content baselines.
+- `src/context.rs` — checkout evidence types: checkout/context IDs, HEAD state, content facts, coverage gaps, transitions, path samples, observation batches.
+- `src/context_log.rs` — per-run checkout journals under `<state-dir>/contexts/`: writer, crash-tolerant reader, watch-record replay.
+- `src/git.rs` — background checkout observer (read-only Git probes, watching, reconciliation, journal writes) and the immutable query worker (trees, blobs).
+- `src/git/compare_queries.rs` — comparison queries: ref pinning, bounded working-tree capture, rename candidates, blob facts, pair content.
+- `src/compare.rs` — comparison endpoints, typed `PathRelation`s, endpoint-matched recorded activity.
+- `src/moves.rs` — `FileTarget`, move links from tool moves/paired renames/Git candidates, explicit move chains.
+- `src/history.rs` — `HistoricalProjection`: a checkout's recorded HEAD tree plus same-interval dirty facts at an instant; coverage labels.
 - `src/sessions.rs` — shared harness discovery indexes, parallel initial parsing and live tailing with progress.
 - `src/footprint.rs` — apparent size of session logs and their artifact directories, without double-counting nested logs.
 - `src/parse.rs` — ingests omp jsonl lines into model events; path normalization and scoping.
@@ -33,15 +43,16 @@ Plain `cargo` works wherever it's already on `PATH`.
 - `src/codex.rs` — Codex CLI reader: rollout discovery (header-`cwd` matching), title index, participants, ingest.
 - `src/remote.rs` — shell-command parsing for inferred ssh/scp/rsync/docker/kubectl targets.
 - `src/shell.rs` — shell-command tokenizing (shared with `remote.rs`) and local files/inline scripts a command writes.
-- `src/watch.rs` — recursive filesystem watcher, `.gitignore`-aware (including nested ones).
-- `src/worktree.rs` — Git worktree discovery and common-dir resolution.
-- `src/attrib.rs` — attributes watcher events to tool-call windows; persists/replays the JSONL state log.
-- `src/snapshot.rs` — file content snapshots and unified diffs.
-- `src/disk.rs` — background checkout listings, merged disk snapshot cache and project-only content seeding.
+- `src/watch.rs` — raw watcher notification types and `.gitignore` filtering (including nested ones).
+- `src/worktree.rs` — Git layout (per-worktree and common dir) and worktree discovery.
+- `src/attrib.rs` — groups checked watcher observations into changes, attributes them to tool-call windows; replays legacy JSONL logs.
+- `src/snapshot.rs` — bounded, verified file captures and unified diffs.
+- `src/disk.rs` — background checkout listings and merged disk snapshot cache.
 - `src/index.rs` — binary session index, log-tail validation and worktree-root remapping.
 - `src/timeline.rs` — zoom levels, time↔column mapping, idle-gap span merging.
 - `src/tree.rs` — builds the `PARTICIPANTS`/`FILES`/`MOUNTS`/`WEB`/`MCP` row forests.
 - `src/search.rs` — smartcase full-tree search and wrapped match stepping.
+- `src/projection.rs` — `ActivityProjection`: scoped event/span/prompt/call membership shared by every view; `ActivityScope`, `TreeSource`.
 - `src/stats.rs` — stats subjects for tree rows; `Tally` sums tool-call, file and time totals across models, counting each file once per owning project, with visibility and time-range filters.
 - `src/ui/mod.rs` — `Mode`, layout math, top-level `draw`.
 - `src/ui/tree_pane.rs` — left pane: sections, participants, file tree rows.
@@ -50,6 +61,11 @@ Plain `cargo` works wherever it's already on `PATH`.
 - `src/ui/detail.rs` — Detail overlay: event/span list and diff text.
 - `src/ui/diff_view.rs` — full-screen diff overlay.
 - `src/ui/picker.rs` — session picker overlay.
+- `src/ui/context.rs` — `:scope`/`:checkout` picker: checkouts → refs → recorded intervals with counts.
+- `src/ui/content.rs` — read-only viewer for pinned committed content.
+- `src/ui/compare.rs` — comparison list, read-only pair inspection and linked-activity state.
+- `src/ui/moves.rs` — move-link chain view with scoped history.
+- `src/ui/history.rs` — history state, strip text, checkout-context lane and coverage items.
 - `src/ui/actions.rs` — action filter overlay (`F`).
 - `src/ui/stats.rs` — selection-vs-all comparison for the stats side panel and popup; drawing comes from `antty::tui`.
 - `src/ui/help.rs` — help overlay and `KEYS` table.

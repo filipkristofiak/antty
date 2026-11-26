@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::context::{ContentFacts, ContentState, ContentUnavailable, EventContext, TimeEvidence};
 use crate::model::{
-    self, EventDetail, FileEvent, Model, ParticipantId, ParticipantKind, Pending, ProjectRoot, Prompt, Scope,
-    TouchKind, TouchSource, Ts,
+    self, ActivityInterval, EventDetail, FileEvent, Model, ParticipantId, ParticipantKind, Pending, ProjectRoot,
+    Prompt, Scope, TouchKind, TouchSource, Ts,
 };
 use crate::shell::{ShellCall, push_shell};
 
@@ -131,6 +133,55 @@ pub(crate) fn locate(model: &Model, who: ParticipantId, raw: &str, file_cwd: &Pa
     Some((Scope::External, abs))
 }
 
+/// These fields describe the recorded invocation, not a directory inferred from a command.
+pub(crate) fn recorded_cwd(values: &[&Value]) -> Option<PathBuf> {
+    values.iter().find_map(|value| {
+        ["cwd", "workdir", "working_directory"].into_iter().find_map(|field| {
+            let raw = value.get(field)?.as_str()?;
+            let Some(encoded) = raw.strip_prefix("file://") else {
+                return Path::new(raw).is_absolute().then(|| PathBuf::from(raw));
+            };
+            let mut decoded = Vec::with_capacity(encoded.len());
+            let mut bytes = encoded.bytes();
+            while let Some(byte) = bytes.next() {
+                if byte == b'%' {
+                    let hi = (bytes.next()? as char).to_digit(16)?;
+                    let lo = (bytes.next()? as char).to_digit(16)?;
+                    decoded.push(((hi << 4) | lo) as u8);
+                } else {
+                    decoded.push(byte);
+                }
+            }
+            let path = PathBuf::from(String::from_utf8(decoded).ok()?);
+            path.is_absolute().then_some(path)
+        })
+    })
+}
+
+pub(crate) fn locating_cwd<'a>(model: &'a Model, who: ParticipantId, cwd: Option<&'a Path>) -> &'a Path {
+    cwd.or_else(|| {
+        let session = model.participants[who.0].session?;
+        let cwd = &model.sessions[session].cwd;
+        (!cwd.as_os_str().is_empty()).then_some(cwd.as_path())
+    })
+    .or_else(|| model.roots.first().map(|root| root.path.as_path()))
+    .unwrap_or_else(|| Path::new(""))
+}
+
+pub(crate) fn full_text(text: Option<&str>) -> ContentState {
+    text.map_or(ContentState::Unavailable(ContentUnavailable::NotCaptured), |s| ContentState::Text(Arc::from(s)))
+}
+
+pub(crate) fn write_detail(after: &ContentState, diff: Option<String>) -> EventDetail {
+    if let Some(diff) = diff.filter(|diff| !diff.is_empty()) {
+        EventDetail::Diff(diff)
+    } else if let ContentState::Text(content) = after {
+        EventDetail::Written { content: Arc::clone(content) }
+    } else {
+        EventDetail::None
+    }
+}
+
 pub(crate) fn mcp_label(server: &str, tool: &str) -> String {
     format!("mcp:{server}/{tool}")
 }
@@ -141,26 +192,52 @@ pub(crate) fn split_mcp_name(name: &str) -> (String, String) {
     (server.to_string(), tool.to_string())
 }
 
-pub(crate) fn push_mcp_event(
-    model: &mut Model,
-    who: ParticipantId,
-    id: &str,
-    server: &str,
-    tool: &str,
-    start: Ts,
-    end: Ts,
-) {
-    model.events.push(FileEvent {
-        who,
-        rel: PathBuf::from(format!("{server}/{tool}")),
-        scope: Scope::Mcp,
-        kind: TouchKind::Read,
-        source: TouchSource::Tool("mcp".into()),
-        start,
-        end,
-        tool_call_id: Some(id.into()),
-        detail: EventDetail::None,
-    });
+#[derive(Clone, Copy)]
+pub(crate) struct TranscriptOp<'a> {
+    pub who: ParticipantId,
+    pub id: Option<&'a str>,
+    pub start: Ts,
+    pub end: Ts,
+    pub time_evidence: TimeEvidence,
+}
+
+impl TranscriptOp<'_> {
+    pub(crate) fn event(
+        self,
+        rel: PathBuf,
+        scope: Scope,
+        kind: TouchKind,
+        source: TouchSource,
+        detail: EventDetail,
+    ) -> FileEvent {
+        FileEvent {
+            who: self.who,
+            rel,
+            scope,
+            kind,
+            source,
+            start: self.start,
+            end: self.end,
+            tool_call_id: self.id.map(str::to_owned),
+            detail,
+            context: EventContext::Unknown,
+            time_evidence: self.time_evidence,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
+        }
+    }
+}
+
+pub(crate) fn push_mcp_event(model: &mut Model, operation: TranscriptOp<'_>, server: &str, tool: &str) {
+    model.push_event(operation.event(
+        PathBuf::from(format!("{server}/{tool}")),
+        Scope::Mcp,
+        TouchKind::Read,
+        TouchSource::Tool("mcp".into()),
+        EventDetail::None,
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -171,17 +248,46 @@ pub(crate) fn parse_ts_iso(s: &str) -> Option<Ts> {
     chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&chrono::Utc))
 }
 
-pub(crate) fn parse_ts_ms(n: i64) -> Ts {
-    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(n).unwrap_or_else(chrono::Utc::now)
+pub(crate) fn parse_ts_ms(n: i64) -> Option<Ts> {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(n)
+}
+
+pub(crate) fn timestamp(time: Option<Ts>, fallback: impl FnOnce() -> Ts) -> (Ts, TimeEvidence) {
+    match time {
+        Some(time) => (time, TimeEvidence::Recorded),
+        None => (fallback(), TimeEvidence::Fallback),
+    }
+}
+
+pub(crate) fn interval_evidence(start: (Ts, TimeEvidence), end: (Ts, TimeEvidence)) -> TimeEvidence {
+    if start.0 <= end.0 { start.1.and(end.1) } else { TimeEvidence::Fallback }
+}
+
+pub(crate) fn entry_time(entry: &Value) -> Option<Ts> {
+    entry.get("timestamp").and_then(Value::as_str).and_then(parse_ts_iso)
+}
+
+fn message_time(message: &Value, field: &str) -> Option<Ts> {
+    message.get(field).and_then(Value::as_i64).and_then(parse_ts_ms)
+}
+
+/// A later record's fallback clock must not permanently replace a recorded entry.
+pub(crate) fn remember_entry(model: &mut Model, who: ParticipantId, time: (Ts, TimeEvidence)) {
+    let last = model.last_entry_ts.entry(who.0).or_insert(time);
+    if (time.1 == TimeEvidence::Recorded && last.1 == TimeEvidence::Fallback)
+        || (time.1 == last.1 && time.0 >= last.0)
+    {
+        *last = time;
+    }
 }
 
 // ---------------------------------------------------------------------------
 // span bookkeeping
 // ---------------------------------------------------------------------------
 
-pub(crate) fn push_raw_interval(model: &mut Model, who: ParticipantId, start: Ts, end: Ts) {
+pub(crate) fn push_raw_interval(model: &mut Model, who: ParticipantId, start: Ts, end: Ts, time_evidence: TimeEvidence) {
     let (start, end) = if start <= end { (start, end) } else { (end, start) };
-    model.raw_intervals.entry(who.0).or_default().push((start, end));
+    model.raw_intervals.entry(who.0).or_default().push(ActivityInterval { start, end, time_evidence });
     model.dirty_spans.insert(who.0);
 }
 
@@ -190,23 +296,35 @@ fn recompute_spans(model: &mut Model, who: ParticipantId, idle_gap: i64) {
     let Some(intervals) = model.raw_intervals.get(&who.0) else {
         return;
     };
-    let mut sorted = intervals.clone();
-    sorted.sort_by_key(|(s, _)| *s);
-    let mut merged: Vec<(Ts, Ts)> = Vec::new();
+    let boundaries = model.activity_boundaries(who);
+    let mut pieces = Vec::with_capacity(intervals.len());
+    for interval in intervals {
+        let mut start = interval.start;
+        let mut band = boundaries.partition_point(|b| *b <= start);
+        while let Some(boundary) = boundaries.get(band).copied().filter(|b| *b < interval.end) {
+            pieces.push((band, start, boundary));
+            band += 1;
+            start = boundary;
+        }
+        pieces.push((band, start, interval.end));
+    }
+    pieces.sort_unstable_by_key(|&(band, start, _)| (band, start));
     let gap = chrono::Duration::seconds(idle_gap);
-    for (s, e) in sorted {
-        if let Some(last) = merged.last_mut()
-            && s - last.1 <= gap
+    let mut merged: Option<(usize, Ts, Ts)> = None;
+    for (band, start, end) in pieces {
+        if let Some((last_band, _, last_end)) = &mut merged
+            && band == *last_band
+            && start - *last_end <= gap
         {
-            if e > last.1 {
-                last.1 = e;
-            }
+            *last_end = (*last_end).max(end);
             continue;
         }
-        merged.push((s, e));
+        if let Some((_, start, end)) = merged.replace((band, start, end)) {
+            model.spans.push(crate::model::Span { who, start, end });
+        }
     }
-    for (s, e) in merged {
-        model.spans.push(crate::model::Span { who, start: s, end: e });
+    if let Some((_, start, end)) = merged {
+        model.spans.push(crate::model::Span { who, start, end });
     }
 }
 
@@ -216,6 +334,9 @@ fn recompute_spans(model: &mut Model, who: ParticipantId, idle_gap: i64) {
 /// entire history each time, so batching avoids quadratic work across a large historical file.
 pub fn flush_dirty_spans(model: &mut Model, idle_gap: i64) {
     let dirty: Vec<usize> = model.dirty_spans.drain().collect();
+    if !dirty.is_empty() {
+        model.revision += 1;
+    }
     for idx in dirty {
         recompute_spans(model, ParticipantId(idx), idle_gap);
     }
@@ -373,30 +494,40 @@ fn omp_tool_name(tool: &str) -> &str {
 fn ingest_custom(model: &mut Model, who: ParticipantId, v: &Value) {
     match v.get("customType").and_then(|x| x.as_str()).unwrap_or("") {
         "tool_execution_start" => {
-            let data = v.get("data").cloned().unwrap_or(Value::Null);
+            let data = &v["data"];
             let Some(tool_call_id) = data.get("toolCallId").and_then(|x| x.as_str()) else {
                 return;
             };
             let tool = data.get("toolName").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let started_at = data
-                .get("startedAt")
-                .and_then(|x| x.as_str())
-                .and_then(parse_ts_iso)
-                .or_else(|| v.get("timestamp").and_then(|x| x.as_str()).and_then(parse_ts_iso))
-                .unwrap_or_else(chrono::Utc::now);
-            model.record_tool_call(who, tool_call_id, omp_tool_name(&tool), started_at);
-            let new_args = data.get("args").cloned().unwrap_or(Value::Null);
-            let key = (who.0, tool_call_id.to_string());
+            let key = (who.0, tool_call_id.to_owned());
+            let previous = model.pending_tools.remove(&key);
+            let recorded = data.get("startedAt").and_then(Value::as_str).and_then(parse_ts_iso)
+                .or_else(|| entry_time(v))
+                .or_else(|| previous.as_ref().filter(|p| p.time_evidence == TimeEvidence::Recorded).map(|p| p.start));
+            let (start, time_evidence) = timestamp(recorded, chrono::Utc::now);
+            let new_args = &data["args"];
             // Assistant arguments are authoritative; start records can contain only
             // partial arguments (or none at all).
-            let args = match model.pending_tools.get(&key) {
-                Some(existing) if !existing.args.is_null() => existing.args.clone(),
-                _ => new_args,
+            let (args, prior_cwd) = match previous {
+                Some(Pending { args, cwd, .. }) if !args.is_null() => (args, cwd),
+                Some(pending) => (new_args.clone(), pending.cwd),
+                None => (new_args.clone(), None),
             };
-            if let Some(label) = omp_window_label(&tool, &args) {
-                model.open_window(who, tool_call_id, label, started_at, omp_call_input(&tool, &args));
+            let cwd = recorded_cwd(&[&args, new_args, data, v]).or(prior_cwd);
+            model.record_tool_call(who, tool_call_id, omp_tool_name(&tool), start, time_evidence, cwd.clone());
+            if let Some(call) = model.tool_calls.get_mut(&key) {
+                if let Some(cwd) = &cwd {
+                    call.cwd = Some(cwd.clone());
+                }
+                if call.time_evidence == TimeEvidence::Fallback && time_evidence == TimeEvidence::Recorded {
+                    call.start = start;
+                    call.time_evidence = time_evidence;
+                }
             }
-            model.pending_tools.insert(key, Pending { tool, args, start: started_at });
+            if let Some(label) = omp_window_label(&tool, &args) {
+                model.open_window(who, tool_call_id, label, start, omp_call_input(&tool, &args), time_evidence, cwd.clone());
+            }
+            model.pending_tools.insert(key, Pending { tool, args, start, time_evidence, cwd });
         }
         "session_exit" => {
             let Some(session_idx) = model.participants[who.0].session else {
@@ -417,23 +548,20 @@ fn ingest_message(model: &mut Model, who: ParticipantId, v: &Value, idle_gap: i6
     match msg.get("role").and_then(|x| x.as_str()).unwrap_or("") {
         "assistant" => ingest_assistant(model, who, v, msg, idle_gap),
         "toolResult" => ingest_tool_result(model, who, v, msg, idle_gap),
-        "user" => ingest_user(model, who, msg),
+        "user" => ingest_user(model, who, v, msg),
         _ => {}
     }
 }
 
 fn ingest_assistant(model: &mut Model, who: ParticipantId, v: &Value, msg: &Value, _idle_gap: i64) {
-    let start_ms = msg.get("timestamp").and_then(|x| x.as_i64());
-    let end_ms = msg.get("completedAt").and_then(|x| x.as_i64());
-    if let (Some(s), Some(e)) = (start_ms, end_ms) {
-        push_raw_interval(model, who, parse_ts_ms(s), parse_ts_ms(e));
+    let start_ms = message_time(msg, "timestamp");
+    let end_ms = message_time(msg, "completedAt");
+    if msg.get("timestamp").is_some() && msg.get("completedAt").is_some() {
+        let start = timestamp(start_ms, || end_ms.or_else(|| entry_time(v)).unwrap_or_else(chrono::Utc::now));
+        let end = timestamp(end_ms, || start.0);
+        push_raw_interval(model, who, start.0, end.0, interval_evidence(start, end));
     }
-    let entry_ts = v
-        .get("timestamp")
-        .and_then(|x| x.as_str())
-        .and_then(parse_ts_iso)
-        .or_else(|| start_ms.map(parse_ts_ms))
-        .unwrap_or_else(chrono::Utc::now);
+    let (entry_ts, time_evidence) = timestamp(entry_time(v).or(start_ms), || end_ms.unwrap_or_else(chrono::Utc::now));
     let Some(content) = msg.get("content").and_then(|c| c.as_array()) else {
         return;
     };
@@ -449,19 +577,30 @@ fn ingest_assistant(model: &mut Model, who: ParticipantId, v: &Value, msg: &Valu
             if let Some(args) = block.get("arguments").filter(|args| !args.is_null()) {
                 pending.args = args.clone();
             }
+            let cwd = recorded_cwd(&[&pending.args, block])
+                .or_else(|| pending.cwd.take())
+                .or_else(|| recorded_cwd(&[msg, v]));
+            pending.cwd = cwd.clone();
+            if let Some(call) = model.tool_calls.get_mut(&key) {
+                call.cwd = cwd.clone();
+            }
+            if let Some(window) = model.tool_windows.iter_mut().rev().find(|w| w.who == who && w.tool_call_id == id) {
+                window.cwd = cwd;
+            }
             if let Some(call) = model.calls.get_mut(&key) {
                 call.input = omp_call_input(&pending.tool, &pending.args);
             }
             continue;
         }
         let tool = block.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        model.record_tool_call(who, id, omp_tool_name(&tool), entry_ts);
+        let cwd = recorded_cwd(&[&block["arguments"], block, msg, v]);
+        model.record_tool_call(who, id, omp_tool_name(&tool), entry_ts, time_evidence, cwd.clone());
         let args = block.get("arguments").cloned().unwrap_or(Value::Null);
-        model.pending_tools.insert(key, Pending { tool, args, start: entry_ts });
+        model.pending_tools.insert(key, Pending { tool, args, start: entry_ts, time_evidence, cwd });
     }
 }
 
-fn ingest_user(model: &mut Model, who: ParticipantId, msg: &Value) {
+fn ingest_user(model: &mut Model, who: ParticipantId, entry: &Value, msg: &Value) {
     if model.participants[who.0].kind != ParticipantKind::Main {
         return;
     }
@@ -471,8 +610,8 @@ fn ingest_user(model: &mut Model, who: ParticipantId, msg: &Value) {
     let Some(session_idx) = model.participants[who.0].session else {
         return;
     };
-    let at = msg.get("timestamp").and_then(|x| x.as_i64()).map(parse_ts_ms).unwrap_or_else(chrono::Utc::now);
-    model.prompts.push(Prompt { at, session: session_idx });
+    let (at, time_evidence) = timestamp(message_time(msg, "timestamp").or_else(|| entry_time(entry)), chrono::Utc::now);
+    model.prompts.push(Prompt { at, session: session_idx, time_evidence });
 }
 
 /// Paths a `read` result reports having actually read, in preference order:
@@ -502,26 +641,24 @@ fn read_result_paths(details: &Value) -> Vec<String> {
 }
 
 fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Value, _idle_gap: i64) {
-    let Some(tool_call_id) = msg.get("toolCallId").and_then(|x| x.as_str()).map(|s| s.to_string()) else {
+    let Some(tool_call_id) = msg.get("toolCallId").and_then(Value::as_str) else {
         return;
     };
-    let key = (who.0, tool_call_id.clone());
+    let key = (who.0, tool_call_id.to_owned());
     let Some(pending) = model.pending_tools.remove(&key) else {
         return;
     };
-    let end_ts = msg
-        .get("timestamp")
-        .and_then(|x| x.as_i64())
-        .map(parse_ts_ms)
-        .or_else(|| v.get("timestamp").and_then(|x| x.as_str()).and_then(parse_ts_iso))
-        .unwrap_or_else(chrono::Utc::now);
-    push_raw_interval(model, who, pending.start, end_ts);
+    let end = timestamp(message_time(msg, "timestamp").or_else(|| entry_time(v)), || pending.start);
+    let start = if pending.time_evidence == TimeEvidence::Fallback { end.0 } else { pending.start };
+    let time_evidence = interval_evidence((start, pending.time_evidence), end);
+    let operation = TranscriptOp { who, id: Some(tool_call_id), start, end: end.0, time_evidence };
+    push_raw_interval(model, who, start, end.0, time_evidence);
 
-    model.close_window(who, &tool_call_id, end_ts);
+    model.close_window(who, tool_call_id, end.0, time_evidence);
     if let Some(call) = model.calls.get_mut(&key) {
         call.input = omp_call_input(&pending.tool, &pending.args);
     }
-    let details = msg.get("details").cloned().unwrap_or(Value::Null);
+    let details = &msg["details"];
     if pending.tool == "write"
         && details.pointer("/xdev/tool").and_then(Value::as_str) == Some("resolve")
         && let Some(tool) = details.pointer("/xdev/inner/sourceToolName").and_then(Value::as_str)
@@ -534,19 +671,18 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
         .flatten()
         .collect::<Vec<_>>()
         .join("\n");
-        model.record_call(who, &tool_call_id, tool.to_string(), input);
+        model.record_call(who, tool_call_id, tool.to_string(), input);
     }
     if let Some(raw_tool) = pending.tool.strip_prefix("mcp__") {
         let server = details.get("serverName").and_then(Value::as_str).unwrap_or("mcp");
         let tool = details.get("mcpToolName").and_then(Value::as_str).unwrap_or(raw_tool);
-        model.record_call(who, &tool_call_id, mcp_label(server, tool), pending.args.to_string());
+        model.record_call(who, tool_call_id, mcp_label(server, tool), pending.args.to_string());
     }
-    let session_idx = model.participants[who.0].session;
-    let file_cwd = session_idx.map(|i| model.sessions[i].cwd.clone()).unwrap_or_else(|| model.roots[0].path.clone());
+    let file_cwd = locating_cwd(model, who, pending.cwd.as_deref()).to_path_buf();
     if pending.tool == "bash"
         && let Some(script) = pending.args.get("command").and_then(Value::as_str)
     {
-        crate::remote::push_inferred(model, who, &tool_call_id, script, pending.start, end_ts);
+        crate::remote::push_inferred(model, operation, script);
         let cwd = pending.args.get("cwd").and_then(Value::as_str).map(|p| file_cwd.join(p));
         let assigns = details
             .pointer("/trace/history")
@@ -562,15 +698,12 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
             .collect::<Vec<_>>();
         push_shell(
             model,
-            who,
             ShellCall {
-                id: &tool_call_id,
+                operation,
                 script,
                 cwd: cwd.as_deref().unwrap_or(&file_cwd),
                 label: pending.args.get("i").and_then(Value::as_str).unwrap_or_default(),
                 assigns: &assigns,
-                start: pending.start,
-                end: end_ts,
             },
         );
     }
@@ -580,17 +713,16 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
     {
         let rel =
             model.sessions[s].file.with_extension("").join("eval").join(eval_cell_name(&pending.args, pending.start));
-        model.events.push(FileEvent {
-            who,
+        let after = full_text(Some(code));
+        let mut event = operation.event(
             rel,
-            scope: Scope::Session(s),
-            kind: TouchKind::Write,
-            source: TouchSource::Tool("eval".to_string()),
-            start: pending.start,
-            end: end_ts,
-            tool_call_id: Some(tool_call_id.clone()),
-            detail: EventDetail::Written { content: code.to_owned() },
-        });
+            Scope::Session(s),
+            TouchKind::Write,
+            TouchSource::Tool("eval".into()),
+            write_detail(&after, None),
+        );
+        event.content = Some(ContentFacts { before: None, after });
+        model.push_event(event);
     }
 
     if msg.get("isError").and_then(|x| x.as_bool()).unwrap_or(false) {
@@ -599,7 +731,7 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
     if let Some(raw_tool) = pending.tool.strip_prefix("mcp__") {
         let server = details.get("serverName").and_then(Value::as_str).unwrap_or("mcp");
         let tool = details.get("mcpToolName").and_then(Value::as_str).unwrap_or(raw_tool);
-        push_mcp_event(model, who, &tool_call_id, server, tool, pending.start, end_ts);
+        push_mcp_event(model, operation, server, tool);
         return;
     }
 
@@ -611,17 +743,13 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
             let path_arg = pending.args.get("path").and_then(|x| x.as_str());
             if path_arg.is_some_and(|p| p.starts_with("http://") || p.starts_with("https://")) {
                 let url = details.get("url").and_then(|x| x.as_str()).or(path_arg).unwrap_or_default();
-                model.events.push(FileEvent {
-                    who,
-                    rel: PathBuf::from(url),
-                    scope: Scope::WebFetch,
-                    kind: TouchKind::Read,
-                    source: TouchSource::Tool("read".to_string()),
-                    start: pending.start,
-                    end: end_ts,
-                    tool_call_id: Some(tool_call_id.clone()),
-                    detail: EventDetail::None,
-                });
+                model.push_event(operation.event(
+                    PathBuf::from(url),
+                    Scope::WebFetch,
+                    TouchKind::Read,
+                    TouchSource::Tool("read".into()),
+                    EventDetail::None,
+                ));
                 return;
             }
             let mut paths = read_result_paths(&details);
@@ -635,17 +763,7 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
                 let Some((scope, rel)) = locate(model, who, p, &file_cwd) else {
                     continue;
                 };
-                model.events.push(FileEvent {
-                    who,
-                    rel,
-                    scope,
-                    kind: TouchKind::Read,
-                    source: TouchSource::Tool("read".to_string()),
-                    start: pending.start,
-                    end: end_ts,
-                    tool_call_id: Some(tool_call_id.clone()),
-                    detail: EventDetail::None,
-                });
+                model.push_event(operation.event(rel, scope, TouchKind::Read, TouchSource::Tool("read".into()), EventDetail::None));
             }
         }
         "write" => {
@@ -657,19 +775,13 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
             let Some((scope, rel)) = locate(model, who, path_str, &file_cwd) else {
                 return;
             };
-            let content = pending.args.get("content").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            model.record_snapshot(scope, &rel, end_ts, content.clone());
-            model.events.push(FileEvent {
-                who,
-                rel,
-                scope,
-                kind: TouchKind::Write,
-                source: TouchSource::Tool("write".to_string()),
-                start: pending.start,
-                end: end_ts,
-                tool_call_id: Some(tool_call_id),
-                detail: EventDetail::Written { content },
-            });
+            let before = explicit_before(details);
+            let after = full_text(details.get("newText").and_then(Value::as_str)
+                .or_else(|| pending.args.get("content").and_then(Value::as_str)));
+            let detail = write_detail(&after, details.get("diff").and_then(Value::as_str).map(str::to_owned));
+            let mut event = operation.event(rel, scope, TouchKind::Write, TouchSource::Tool("write".into()), detail);
+            event.content = Some(ContentFacts { before, after });
+            model.push_event(event);
         }
         "web_search" => {
             let Some(query) = pending.args.get("query").and_then(|x| x.as_str()) else {
@@ -688,20 +800,16 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
                     Some((title.to_string(), url.to_string()))
                 })
                 .collect();
-            model.events.push(FileEvent {
-                who,
-                rel: PathBuf::from(query),
-                scope: Scope::WebSearch,
-                kind: TouchKind::Read,
-                source: TouchSource::Tool("web_search".to_string()),
-                start: pending.start,
-                end: end_ts,
-                tool_call_id: Some(tool_call_id),
-                detail: EventDetail::Search { sources },
-            });
+            model.push_event(operation.event(
+                PathBuf::from(query),
+                Scope::WebSearch,
+                TouchKind::Read,
+                TouchSource::Tool("web_search".into()),
+                EventDetail::Search { sources },
+            ));
         }
         "edit" => {
-            ingest_edit_result(model, who, &pending, &tool_call_id, end_ts, &details, &file_cwd);
+            ingest_edit_result(model, operation, &pending.args, details, &file_cwd);
         }
         _ => {}
     }
@@ -756,101 +864,64 @@ fn parse_edit_input_headers(input: &str) -> Vec<EditBlock> {
     blocks
 }
 
-fn ingest_edit_result(
-    model: &mut Model,
-    who: ParticipantId,
-    pending: &Pending,
-    tool_call_id: &str,
-    end: Ts,
-    details: &Value,
-    file_cwd: &Path,
-) {
-    let start = pending.start;
-    if let Some(per_file) = details.get("perFileResults").and_then(|x| x.as_array()) {
+fn explicit_before(details: &Value) -> Option<ContentState> {
+    if let Some(old) = details.get("oldText").and_then(Value::as_str) {
+        Some(full_text(Some(old)))
+    } else if matches!(details.get("op").and_then(Value::as_str), Some("add" | "create")) {
+        Some(ContentState::Absent)
+    } else {
+        None
+    }
+}
+
+fn push_edit_result(model: &mut Model, operation: TranscriptOp<'_>, entry: &Value, file_cwd: &Path) {
+    let Some(path) = entry.get("path").and_then(Value::as_str) else { return };
+    let Some((scope, rel)) = locate(model, operation.who, path, file_cwd) else { return };
+    let removed = matches!(entry.get("op").and_then(Value::as_str), Some("delete" | "remove"));
+    let after = if removed { ContentState::Absent } else { full_text(entry.get("newText").and_then(Value::as_str)) };
+    let diff = entry.get("diff").and_then(Value::as_str).filter(|d| !d.is_empty()).map(str::to_owned);
+    let detail = if removed && diff.is_none() { EventDetail::Removed } else { write_detail(&after, diff) };
+    let mut event = operation.event(rel, scope, TouchKind::Write, TouchSource::Tool("edit".into()), detail);
+    event.content = Some(ContentFacts { before: explicit_before(entry), after });
+    model.push_event(event);
+}
+
+fn ingest_edit_result(model: &mut Model, operation: TranscriptOp<'_>, args: &Value, details: &Value, file_cwd: &Path) {
+    if let Some(per_file) = details.get("perFileResults").and_then(Value::as_array) {
         for entry in per_file {
-            let Some(path_str) = entry.get("path").and_then(|x| x.as_str()) else {
-                continue;
-            };
-            let Some((scope, rel)) = locate(model, who, path_str, file_cwd) else {
-                continue;
-            };
-            if let (Some(old), Some(new)) =
-                (entry.get("oldText").and_then(|x| x.as_str()), entry.get("newText").and_then(|x| x.as_str()))
-            {
-                model.record_snapshot(scope, &rel, start, old.to_string());
-                model.record_snapshot(scope, &rel, end, new.to_string());
-            }
-            let diff = entry.get("diff").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            model.events.push(FileEvent {
-                who,
-                rel,
-                scope,
-                kind: TouchKind::Write,
-                source: TouchSource::Tool("edit".to_string()),
-                start,
-                end,
-                tool_call_id: Some(tool_call_id.to_string()),
-                detail: EventDetail::Diff(diff),
-            });
+            push_edit_result(model, operation, entry, file_cwd);
         }
         return;
     }
-    if let Some(path_str) = details.get("path").and_then(|x| x.as_str()) {
-        if let Some((scope, rel)) = locate(model, who, path_str, file_cwd) {
-            if let (Some(old), Some(new)) =
-                (details.get("oldText").and_then(|x| x.as_str()), details.get("newText").and_then(|x| x.as_str()))
-            {
-                model.record_snapshot(scope, &rel, start, old.to_string());
-                model.record_snapshot(scope, &rel, end, new.to_string());
-            }
-            let diff = details.get("diff").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            model.events.push(FileEvent {
-                who,
-                rel,
-                scope,
-                kind: TouchKind::Write,
-                source: TouchSource::Tool("edit".to_string()),
-                start,
-                end,
-                tool_call_id: Some(tool_call_id.to_string()),
-                detail: EventDetail::Diff(diff),
-            });
-        }
+    if details.get("path").and_then(Value::as_str).is_some() {
+        push_edit_result(model, operation, details, file_cwd);
         return;
     }
-    let Some(input) = pending.args.get("input").and_then(|x| x.as_str()) else {
+    let Some(input) = args.get("input").and_then(Value::as_str) else {
         return;
     };
     for block in parse_edit_input_headers(input) {
-        let Some((scope, rel)) = locate(model, who, &block.path, file_cwd) else {
+        let Some((scope, rel)) = locate(model, operation.who, &block.path, file_cwd) else {
             continue;
         };
-        let detail = if block.rem { EventDetail::Removed } else { EventDetail::Diff(block.body.clone()) };
-        model.events.push(FileEvent {
-            who,
-            rel: rel.clone(),
-            scope,
-            kind: TouchKind::Write,
-            source: TouchSource::Tool("edit".to_string()),
-            start,
-            end,
-            tool_call_id: Some(tool_call_id.to_string()),
-            detail,
-        });
-        if let Some(dest) = &block.mv
-            && let Some((_, to_rel)) = locate(model, who, dest, file_cwd)
-        {
-            model.events.push(FileEvent {
-                who,
-                rel,
+        let moved_to = block.mv.as_deref().and_then(|dest| locate(model, operation.who, dest, file_cwd));
+        let detail = if block.rem { EventDetail::Removed } else { EventDetail::Diff(block.body) };
+        let mut event = operation.event(rel, scope, TouchKind::Write, TouchSource::Tool("edit".into()), detail);
+        if let Some((to_scope, to)) = moved_to {
+            let mut moved = operation.event(
+                event.rel.clone(),
                 scope,
-                kind: TouchKind::Write,
-                source: TouchSource::Tool("edit".to_string()),
-                start,
-                end,
-                tool_call_id: Some(tool_call_id.to_string()),
-                detail: EventDetail::Moved { to: to_rel },
-            });
+                TouchKind::Write,
+                TouchSource::Tool("edit".into()),
+                EventDetail::Moved { to: crate::moves::FileTarget { scope: to_scope, rel: to } },
+            );
+            moved.content = Some(ContentFacts { before: None, after: ContentState::Absent });
+            model.push_event(event);
+            model.push_event(moved);
+        } else {
+            let after = if block.rem { ContentState::Absent } else { full_text(None) };
+            event.content = Some(ContentFacts { before: None, after });
+            model.push_event(event);
         }
     }
 }
@@ -1013,8 +1084,15 @@ mod tests {
     }
 
     #[test]
-    fn write_events_record_content_snapshots() {
+    fn write_events_use_baselines_only_inside_observed_context() {
         let (mut model, who) = model_with_main(root());
+        let main = model.observe_for_tests(
+            0,
+            1,
+            parse_ts_iso("2025-12-31T00:00:00Z").unwrap(),
+            parse_ts_iso("2026-01-02T00:00:00Z").unwrap(),
+            "refs/heads/main",
+        );
         let start1: Value = serde_json::json!({
             "type":"custom","customType":"tool_execution_start",
             "data":{"toolCallId":"w1","toolName":"write","startedAt":"2026-01-01T00:00:00.000Z","args":{"path":"a.js","content":"a\n"}}
@@ -1044,16 +1122,15 @@ mod tests {
         ingest(&mut model, who, &result2, 30);
 
         assert_eq!(model.events.len(), 2);
-        let rel = Path::new("a.js");
-        let second_start = model.events[1].start;
-        assert_eq!(model.snapshot_before(Scope::Project(0), rel, second_start), Some("a\n"));
+        assert_eq!(model.events[1].context, crate::context::EventContext::Observed(main));
+        assert_eq!(model.event_before(&model.events[1]), Some(&ContentState::Text("a\n".into())));
         let d = crate::snapshot::unified("a\n", "b\n");
         assert!(d.contains("-a"));
         assert!(d.contains("+b"));
     }
 
     #[test]
-    fn edit_old_new_text_records_both_snapshots() {
+    fn edit_old_new_text_records_event_local_sides() {
         let (mut model, who) = model_with_main(root());
         let start_v: Value = serde_json::json!({
             "type":"custom","customType":"tool_execution_start",
@@ -1075,11 +1152,10 @@ mod tests {
         });
         ingest(&mut model, who, &result_v, 30);
         assert_eq!(model.events.len(), 1);
-        let rel = Path::new("a.js");
         let e = &model.events[0];
-        let snaps = model.snapshots[0].get(rel).unwrap();
-        assert_eq!(snaps.iter().find(|(t, _)| *t == e.start).map(|(_, c)| c.as_str()), Some("old\n"));
-        assert_eq!(snaps.iter().find(|(t, _)| *t == e.end).map(|(_, c)| c.as_str()), Some("new\n"));
+        assert_eq!(e.context, crate::context::EventContext::Unknown);
+        assert_eq!(model.event_before(e), Some(&ContentState::Text("old\n".into())));
+        assert_eq!(e.after_text(), Some("new\n"));
     }
 
     #[test]
@@ -1108,7 +1184,9 @@ mod tests {
     #[test]
     fn edit_input_header_fallback_with_mv() {
         let (mut model, who) = model_with_main(root());
-        let input = "[old.js#ABCD]\nMV new.js\n";
+        let other = PathBuf::from("/Users/x/projects/tools/hlit-wt");
+        model.roots = Model::new(vec![root(), other.clone()]).roots;
+        let input = format!("[old.js#ABCD]\nMV {}\n", other.join("new.js").display());
         let start_v: Value = serde_json::json!({
             "type":"custom","customType":"tool_execution_start",
             "data":{"toolCallId":"t3","toolName":"edit","startedAt":"2026-01-01T00:00:00.000Z","args":{"input": input}}
@@ -1125,7 +1203,11 @@ mod tests {
         ingest(&mut model, who, &result_v, 30);
         assert_eq!(model.events.len(), 2);
         assert_eq!(model.events[0].rel, Path::new("old.js"));
-        assert!(matches!(model.events[1].detail, EventDetail::Moved { .. }));
+        let to = crate::moves::FileTarget::project(1, "new.js");
+        assert!(
+            matches!(&model.events[1].detail, EventDetail::Moved { to: t } if *t == to),
+            "the destination keeps its own checkout"
+        );
     }
 
     #[test]
@@ -1288,7 +1370,7 @@ mod tests {
                     assert_eq!(model.events.len(), 1);
                     assert_eq!(model.events[0].scope, Scope::Session(0));
                     match &model.events[0].detail {
-                        EventDetail::Written { content } => assert_eq!(content, expected),
+                        EventDetail::Written { content } => assert_eq!(&**content, expected),
                         other => panic!("expected Written, got {other:?}"),
                     }
                 } else {
@@ -1649,7 +1731,7 @@ mod tests {
         let time = parse_ts_iso(start).unwrap().with_timezone(&chrono::Local).format("%H:%M:%S");
         assert_eq!(model.events[0].rel, root().join("session/eval").join(format!("{time} Tally a-b.py")));
         match &model.events[0].detail {
-            EventDetail::Written { content } => assert_eq!(content, "print(1)\n"),
+            EventDetail::Written { content } => assert_eq!(&**content, "print(1)\n"),
             other => panic!("expected Written, got {other:?}"),
         }
         assert_eq!(model.events[1].rel, root().join("session/eval").join(format!("{time} Probe.js")));
@@ -1693,12 +1775,12 @@ mod tests {
         assert_eq!(write.source, TouchSource::Tool("shell".into()));
         assert_eq!(write.scope, Scope::Session(0));
         assert_eq!(write.rel, Path::new("/tmp/antty-parse-test-shell/gen.py"));
-        assert!(matches!(&write.detail, EventDetail::Written { content } if content == "print(1)\n"));
+        assert!(matches!(&write.detail, EventDetail::Written { content } if &**content == "print(1)\n"));
         assert_eq!(inline.source, TouchSource::Tool("inline".into()));
         assert_eq!(inline.scope, Scope::Session(0));
         assert_eq!(inline.rel.parent().unwrap().file_name().unwrap(), "shell");
         assert!(inline.rel.file_name().unwrap().to_str().unwrap().ends_with(" Gen files.py"));
-        assert!(matches!(&inline.detail, EventDetail::Written { content } if content == "print(2)\n"));
+        assert!(matches!(&inline.detail, EventDetail::Written { content } if &**content == "print(2)\n"));
         assert!(second.rel.file_name().unwrap().to_str().unwrap().ends_with(" Gen files #2.js"));
         assert_eq!(relative.scope, Scope::Project(0));
         assert_eq!(relative.rel, Path::new("out/notes.txt"));

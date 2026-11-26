@@ -20,8 +20,10 @@ impl Comparison {
     pub(super) fn new(app: &AppRef, gantt_width: u16) -> Self {
         let window = window(app, gantt_width);
         let (label, subject) = subject_for(app.model, app.tree, app.rows.get(app.ui.selected).copied());
-        let selection = (!matches!(subject, Subject::All)).then(|| compute(app.model, &subject, window));
-        Self { label, selection, all: compute(app.model, &Subject::All, window), range: window.is_some() }
+        let selection =
+            (!matches!(subject, Subject::All)).then(|| compute(app.model, app.projection, &subject, window));
+        let all = compute(app.model, app.projection, &Subject::All, window);
+        Self { label, selection, all, range: window.is_some() }
     }
 
     fn selected(&self) -> &Stats {

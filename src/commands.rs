@@ -1,0 +1,401 @@
+//! `:` command actions: activity scope, target checkout, tree source, read-only content and
+//! the explicit live editor. Every command validates first; a rejected one changes nothing.
+
+use std::path::{Component, Path, PathBuf};
+
+use antty::cmdline::{Command, HistoryArg, ScopeArg};
+use antty::context::{CheckoutId, HeadState, PathKind};
+use antty::git::{ContentRef, GitAnswer, GitRequest};
+use antty::projection::{ActivityScope, TreeSource};
+use antty::tree::{FileOwner, NodeKey, Row};
+
+use crate::App;
+use crate::ui::content::{ContentLoad, ContentView};
+use crate::ui::context::{ContextEntry, ContextPicker, PickerPurpose};
+use crate::ui::{self, GitOp, Mode};
+
+impl App {
+    /// Returns true to quit.
+    pub(super) fn execute_command(&mut self, command: Command) -> bool {
+        match command {
+            Command::Quit => return true,
+            Command::Scope(ScopeArg::Picker) => self.open_context_picker(PickerPurpose::Scope),
+            Command::Scope(ScopeArg::All) => self.set_scope(ActivityScope::All),
+            Command::Scope(ScopeArg::Unknown) => self.set_scope(ActivityScope::Unknown),
+            Command::Scope(ScopeArg::Outside) => {
+                if matches!(self.spec.activity, ActivityScope::All | ActivityScope::Unknown) {
+                    self.ui.flash = Some("choose a branch or interval first (:scope); outside excludes it".into());
+                } else {
+                    self.set_scope(ActivityScope::outside(self.spec.activity.clone()));
+                }
+            }
+            Command::Scope(ScopeArg::Ref(full_ref)) => {
+                let root = self.target;
+                let observed = self.model.context_history.contexts.values().any(|c| {
+                    self.model.checkout_root(&c.checkout) == Some(root)
+                        && matches!(&c.head, HeadState::Symbolic { full_ref: r, .. } if *r == full_ref)
+                });
+                if observed {
+                    let checkout = self.checkout_id(root);
+                    self.set_scope(ActivityScope::ObservedRef { checkout, full_ref });
+                } else {
+                    self.ui.flash = Some(format!(
+                        "no recorded activity on {full_ref} in {}; :checkout chooses another checkout",
+                        self.model.roots[root].label
+                    ));
+                }
+            }
+            Command::Checkout => self.open_context_picker(PickerPurpose::Checkout),
+            Command::TreeWork => {
+                self.leave_history_for_tree();
+                if matches!(self.git_pending, Some((_, GitOp::Tree { .. }))) {
+                    self.git_pending = None;
+                }
+                self.spec.source = TreeSource::Working;
+                self.pinned = None;
+                self.rebuild();
+                self.ui.flash = Some("tree: working".into());
+            }
+            Command::TreeRef(revision) => {
+                self.leave_history_for_tree();
+                self.request_tree(revision);
+            }
+            Command::Compare(endpoints) => self.request_compare(endpoints),
+            Command::FollowMoves => self.open_moves(),
+            Command::History(HistoryArg::Cursor) => self.enter_history(None),
+            Command::History(HistoryArg::At(at)) => self.enter_history(Some(at)),
+            Command::History(HistoryArg::Off) => {
+                if self.exit_history() {
+                    self.ui.flash = Some("history off: live view restored".into());
+                }
+            }
+            Command::EditLive => self.edit_live(),
+        }
+        false
+    }
+
+    fn checkout_id(&self, root: usize) -> CheckoutId {
+        CheckoutId(self.model.roots[root].path.clone())
+    }
+
+    fn set_scope(&mut self, scope: ActivityScope) {
+        self.spec.activity = scope;
+        self.ui.context_picker = None;
+        if self.ui.mode == Mode::Context {
+            self.ui.mode = self.ui.context_back;
+        }
+        self.rebuild();
+        // A blank chart would read as an empty scope: keep the window only if it shows some.
+        let has_activity = crate::model_time_range(&self.model, &self.projection).is_some();
+        if has_activity && !self.view.activity_in_view(self.layout.gantt_width.into()) {
+            self.fit();
+        }
+    }
+
+    fn open_context_picker(&mut self, purpose: PickerPurpose) {
+        self.ui.context_back = self.ui.mode;
+        self.ui.context_picker = Some(ContextPicker::open(&self.model, purpose, &self.spec.activity, self.target));
+        self.ui.mode = Mode::Context;
+    }
+
+    pub(super) fn apply_context_choice(&mut self, entry: ContextEntry) {
+        let purpose = self.ui.context_picker.as_ref().map_or(PickerPurpose::Scope, |p| p.purpose);
+        if purpose == PickerPurpose::Checkout {
+            if let ContextEntry::Checkout(root) = entry {
+                self.target = root;
+                self.retarget_history(root);
+                self.ui.context_picker = None;
+                self.ui.mode = self.ui.context_back;
+                self.ui.flash = Some(format!("target checkout: {}", self.model.roots[root].label));
+            }
+            return;
+        }
+        match entry {
+            ContextEntry::All => self.set_scope(ActivityScope::All),
+            ContextEntry::Checkout(root) => {
+                self.target = root;
+                self.set_scope(ActivityScope::Checkout(self.checkout_id(root)));
+            }
+            ContextEntry::Ref { root, full_ref: Some(full_ref) } => {
+                self.target = root;
+                self.set_scope(ActivityScope::ObservedRef { checkout: self.checkout_id(root), full_ref });
+            }
+            ContextEntry::Ref { full_ref: None, .. } => {
+                self.ui.flash = Some("detached or non-Git intervals have no ref; Space lists them".into());
+            }
+            ContextEntry::Interval { root, id } => {
+                self.target = root;
+                self.set_scope(ActivityScope::Context(id));
+            }
+            ContextEntry::Outside if matches!(self.spec.activity, ActivityScope::Outside(_)) => {
+                self.set_scope(self.spec.activity.clone());
+            }
+            ContextEntry::Outside => self.set_scope(ActivityScope::outside(self.spec.activity.clone())),
+            ContextEntry::Unknown => self.set_scope(ActivityScope::Unknown),
+        }
+    }
+
+    fn send_git(&mut self, request: impl FnOnce(u64) -> GitRequest, op: GitOp) -> bool {
+        let Some(tx) = &self.git_tx else {
+            self.ui.flash = Some("Git queries unavailable".into());
+            return false;
+        };
+        self.git_next += 1;
+        if tx.send(request(self.git_next)).is_err() {
+            self.ui.flash = Some("Git queries unavailable".into());
+            return false;
+        }
+        // The latest request wins; earlier replies may only have warmed the worker cache.
+        self.git_pending = Some((self.git_next, op));
+        true
+    }
+
+    fn request_tree(&mut self, revision: String) {
+        let root = self.target;
+        let checkout = self.checkout_id(root);
+        let op = GitOp::Tree { revision: revision.clone(), root };
+        if self.send_git(|request_id| GitRequest::ResolveTree { request_id, checkout, revision }, op) {
+            self.ui.flash = Some(format!("resolving tree in {}…", self.model.roots[root].label));
+        }
+    }
+
+    pub(super) fn handle_git_result(&mut self, request_id: u64, result: Result<GitAnswer, String>) -> bool {
+        if self.is_history_reply(request_id) {
+            return self.handle_history_reply(result);
+        }
+        if self.is_drift_reply(request_id) {
+            return self.handle_drift_reply(request_id, result);
+        }
+        let Some((pending, op)) = self.git_pending.take() else { return false };
+        if pending != request_id {
+            self.git_pending = Some((pending, op));
+            return false;
+        }
+        match (op, result) {
+            (GitOp::Tree { root, .. }, Ok(GitAnswer::Tree { label, commit, tree, entries })) => {
+                self.ui.flash = Some(format!("tree: {label} @ {}", &commit.as_str()[..7]));
+                self.spec.source = TreeSource::Pinned { checkout: self.checkout_id(root), commit, tree, label };
+                self.pinned = Some(entries);
+                self.rebuild();
+            }
+            (GitOp::Tree { .. }, Err(why)) => self.ui.flash = Some(format!("{why}; tree unchanged")),
+            (GitOp::Content(_), result) => {
+                if let Some(view) = self.ui.content.as_mut() {
+                    view.load = match result {
+                        Ok(GitAnswer::Content(state)) => ContentLoad::Ready(state),
+                        Ok(_) => ContentLoad::Failed("unexpected reply".into()),
+                        Err(why) => ContentLoad::Failed(why),
+                    };
+                }
+            }
+            (GitOp::Tree { .. }, Ok(_)) => {}
+        }
+        true
+    }
+
+    /// `e` on a FILES row: pinned or historical paths open read-only; the working tree keeps
+    /// the editor. History never opens an editor, whatever row is selected.
+    pub(super) fn open_selected(&mut self) {
+        let outside_source = |app: &mut Self| {
+            if app.spec.history.is_some() {
+                app.ui.flash = Some("history is read-only; :edit-live opens a live file".into());
+            } else {
+                app.open_in_editor(app.selected_file_target());
+            }
+        };
+        let (Some(root), Some(Row::Node(idx))) = (self.pinned_root(), self.selected_row()) else {
+            return outside_source(self);
+        };
+        let node = &self.tree.nodes[idx];
+        let NodeKey::File { owner, rel, kind } = &node.key else {
+            return outside_source(self);
+        };
+        let in_source = match owner {
+            FileOwner::Merged => true,
+            FileOwner::Checkout(c) => self.model.checkout_root(c) == Some(root),
+        };
+        if !in_source {
+            return outside_source(self);
+        }
+        if node.is_dir {
+            self.ui.flash = Some("not a file".into());
+            return;
+        }
+        let (rel, kind) = (rel.clone(), *kind);
+        self.open_read_only(root, &rel, Some(kind));
+    }
+
+    /// Detail/Diff `e` in history: the event's path as recorded at the instant, never an editor.
+    pub(super) fn open_detail_read_only(&mut self) {
+        let Some(ui::DetailItem::Event(i)) = ui::detail::selected_item(&self.as_ref()) else {
+            self.ui.flash = Some("not a file".into());
+            return;
+        };
+        let e = &self.model.events[i];
+        match (e.scope, self.pinned_root()) {
+            (antty::model::Scope::Project(root), Some(shape)) if root == shape => {
+                let rel = e.rel.clone();
+                self.open_read_only(root, &rel, None);
+            }
+            _ => self.ui.flash = Some("not in the historical checkout; read-only, :edit-live opens a live file".into()),
+        }
+    }
+
+    /// Open `rel` of the pinned or historical shape in the read-only viewer. Content comes from
+    /// Git (committed blobs) or from recorded evidence, never from the live disk.
+    fn open_read_only(&mut self, root: usize, rel: &Path, kind: Option<PathKind>) {
+        if let Some(why) = self.history_stale() {
+            self.ui.flash = Some(why);
+            return;
+        }
+        let (entries, label, missing) = match (&self.spec.history, &self.history, &self.spec.source) {
+            (Some(spec), Some(state), _) => (
+                state.shown.as_ref().map(|s| s.entries.clone()),
+                ui::history::hms(spec.at),
+                "not in the recorded state at this time".to_owned(),
+            ),
+            (None, _, TreeSource::Pinned { label, commit, .. }) => (
+                self.pinned.clone(),
+                format!("{label} {}", &commit.as_str()[..7]),
+                format!("not in the pinned tree ({label})"),
+            ),
+            _ => return self.open_in_editor(self.selected_file_target()),
+        };
+        let entry = entries.as_ref().and_then(|entries| {
+            entries.iter().find(|e| e.rel == rel && kind.is_none_or(|k| e.kind == k) && e.kind != PathKind::Directory)
+        });
+        let Some(entry) = entry.cloned() else {
+            self.ui.flash = Some(format!("{missing}; :edit-live opens the live file"));
+            return;
+        };
+        // With several checkouts, name the one whose live file `:edit-live` would open.
+        let checkout = if self.model.roots.len() > 1 { format!("{} ", self.model.roots[root].label) } else { String::new() };
+        let title = format!("{} @ {checkout}{label}", antty::tree::display_name(rel.as_os_str()));
+        let load = match (&entry.content, entry.kind) {
+            (ContentRef::GitBlob { .. }, PathKind::Regular | PathKind::Symlink) => ContentLoad::Loading,
+            _ => match antty::history::recorded_content(&self.model, &entry) {
+                Some(state) => ContentLoad::Ready(std::sync::Arc::new(state)),
+                None => ContentLoad::Failed("no file content".into()),
+            },
+        };
+        let loading = matches!(load, ContentLoad::Loading);
+        self.ui.content =
+            Some(ContentView { root, rel: rel.to_path_buf(), kind: entry.kind, title: title.clone(), load, scroll: 0, back: self.ui.mode });
+        self.ui.mode = Mode::Content;
+        if loading {
+            let content = entry.content;
+            if !self.send_git(|request_id| GitRequest::LoadContent { request_id, content }, GitOp::Content(title))
+                && let Some(view) = self.ui.content.as_mut()
+            {
+                view.load = ContentLoad::Failed("Git queries unavailable".into());
+            }
+        }
+    }
+
+    /// `:tree` leaves history first and then applies the requested source.
+    fn leave_history_for_tree(&mut self) {
+        if let Some(state) = self.history.take() {
+            self.spec.history = None;
+            if state.saved.collapse != self.view.collapse_gaps() {
+                self.view.toggle_collapse_gaps();
+            }
+        }
+    }
+
+    /// The checkout and relative path `:edit-live` would open, from the current view.
+    fn live_target(&self) -> Result<(usize, PathBuf), String> {
+        match self.ui.mode {
+            Mode::Content => {
+                let view = self.ui.content.as_ref().ok_or("no file selected")?;
+                Ok((view.root, view.rel.clone()))
+            }
+            Mode::CompareDetail => self.ui.compare.as_ref().and_then(|state| state.target())
+                .ok_or_else(|| "select a regular endpoint file with h/l".into()),
+            Mode::Compare | Mode::Moves => Err("inspect an endpoint or select a file event first".into()),
+            Mode::Detail | Mode::Diff => {
+                let Some(ui::DetailItem::Event(idx)) = ui::detail::selected_item(&self.as_ref()) else {
+                    return Err("not a file".into());
+                };
+                let e = &self.model.events[idx];
+                match e.scope {
+                    antty::model::Scope::Project(root) => Ok((root, e.rel.clone())),
+                    _ => Err("not a checkout file".into()),
+                }
+            }
+            _ => {
+                let Some(Row::Node(idx)) = self.selected_row() else { return Err("not a file".into()) };
+                match &self.tree.nodes[idx].key {
+                    NodeKey::File { owner: FileOwner::Checkout(c), rel, .. } => {
+                        let root = self.model.checkout_root(c).ok_or("checkout unavailable")?;
+                        Ok((root, rel.clone()))
+                    }
+                    // History shows one checkout's shape: its counterpart, never another checkout's.
+                    NodeKey::File { owner: FileOwner::Merged, rel, .. } if self.spec.history.is_some() => {
+                        Ok((self.pinned_root().ok_or("checkout unavailable")?, rel.clone()))
+                    }
+                    NodeKey::File { owner: FileOwner::Merged, rel, .. } => {
+                        let live: Vec<usize> =
+                            (0..self.model.roots.len()).filter(|&i| live_file(&self.model.roots[i].path, rel).is_ok()).collect();
+                        match live.as_slice() {
+                            [root] => Ok((*root, rel.clone())),
+                            [] => Err(format!("no live file at {}", rel.display())),
+                            several => Err(format!(
+                                "ambiguous: live in {}; press w to choose a checkout",
+                                several.iter().map(|&i| self.model.roots[i].label.as_str()).collect::<Vec<_>>().join(", ")
+                            )),
+                        }
+                    }
+                    NodeKey::Other(_) => Err("not a checkout file".into()),
+                }
+            }
+        }
+    }
+
+    /// Open the live regular file in the editor, without a historical line number.
+    fn edit_live(&mut self) {
+        // While a newer instant loads, the selection belongs to the tree on screen, not to it.
+        if let Some(why) = self.history_stale() {
+            self.ui.flash = Some(why);
+            return;
+        }
+        let path = match self.live_target().and_then(|(root, rel)| live_file(&self.model.roots[root].path, &rel)) {
+            Ok(path) => path,
+            Err(why) => {
+                self.ui.flash = Some(why);
+                return;
+            }
+        };
+        match crate::editor::invocation(&path, None, std::env::var_os("NVIM"), std::env::var_os("EDITOR")) {
+            Ok(inv) => self.launch = Some(inv),
+            Err(msg) => self.ui.flash = Some(msg),
+        }
+    }
+}
+
+/// The live regular file at `rel` in the checkout at `root`, reached without following a
+/// symlink at any component: a symlinked parent directory could lead outside the checkout.
+fn live_file(root: &Path, rel: &Path) -> Result<PathBuf, String> {
+    let mut path = root.to_path_buf();
+    let mut parts = rel.components().peekable();
+    if parts.peek().is_none() {
+        return Err("not a file".into());
+    }
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else { return Err(format!("not a checkout path: {}", rel.display())) };
+        path.push(name);
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| format!("no live file at {}", root.join(rel).display()))?;
+        let last = parts.peek().is_none();
+        if meta.file_type().is_symlink() {
+            return Err(if last {
+                format!("live path is a symlink, not opened: {}", rel.display())
+            } else {
+                let link = path.strip_prefix(root).unwrap_or(&path);
+                format!("live path goes through symlink {}, not opened: {}", link.display(), rel.display())
+            });
+        }
+        if last && !meta.is_file() {
+            return Err(format!("not a regular file: {}", rel.display()));
+        }
+    }
+    Ok(path)
+}

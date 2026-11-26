@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "antty"
-version = "0.2.28"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -93,6 +93,7 @@ dependencies = [
  "serde_json",
  "similar",
  "unicode-width",
+ "uuid",
 ]
 
 [[package]]
@@ -1862,6 +1863,7 @@ dependencies = [
  "atomic",
  "getrandom 0.4.3",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

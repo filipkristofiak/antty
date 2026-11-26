@@ -3,6 +3,7 @@ use std::path::Path;
 
 use crate::footprint;
 use crate::model::{FileEvent, Model, ParticipantId, ParticipantKind, Scope, TouchKind, Ts};
+use crate::projection::ActivityProjection;
 use crate::tree::{self, Row, Tree};
 
 pub enum Subject {
@@ -35,7 +36,8 @@ pub struct Stats {
 pub fn subject_for(model: &Model, tree: &Tree, row: Option<Row>) -> (String, Subject) {
     let Some(row) = row else { return ("all".into(), Subject::All) };
     let mut events = match row {
-        Row::Fold => return ("all".into(), Subject::All),
+        // The context lane is coverage evidence, never file activity.
+        Row::Fold | Row::ContextLane => return ("all".into(), Subject::All),
         Row::Section(name) => {
             let roots = match name {
                 "files" => &tree.files,
@@ -61,10 +63,13 @@ pub fn subject_for(model: &Model, tree: &Tree, row: Option<Row>) -> (String, Sub
     (tree::row_label(model, tree, row), Subject::Events(events))
 }
 
-pub fn compute(model: &Model, subject: &Subject, window: Option<(Ts, Ts)>) -> Stats {
+pub fn compute(model: &Model, projection: &ActivityProjection, subject: &Subject, window: Option<(Ts, Ts)>) -> Stats {
     let mut tally = Tally::default();
-    tally.add(model, subject, window, None);
-    if let Some(bytes) = disk(model, subject, window) {
+    tally.add(model, projection, subject, window, None);
+    // Session logs are session-wide; a scoped selection never prorates them.
+    if projection.is_unrestricted()
+        && let Some(bytes) = disk(model, subject, window)
+    {
         tally.add_disk(bytes);
     }
     tally.finish()
@@ -131,15 +136,24 @@ impl<'a> Tally<'a> {
     /// Add `model`'s stats. `project` identifies the project owning the model's single root,
     /// so models of the same project (its worktrees) share project-relative files and models
     /// of different projects do not; `None` keeps the model's own root index.
-    pub fn add(&mut self, model: &'a Model, subject: &Subject, window: Option<(Ts, Ts)>, project: Option<&'a Path>) {
+    pub fn add(
+        &mut self,
+        model: &'a Model,
+        projection: &ActivityProjection,
+        subject: &Subject,
+        window: Option<(Ts, Ts)>,
+        project: Option<&'a Path>,
+    ) {
         let matches_who = |who: ParticipantId| match subject {
             Subject::All | Subject::Events(_) => true,
             Subject::Session(session) => model.participants[who.0].session == Some(*session),
             Subject::Participant(participant) => who == *participant,
         };
         let contains = |at| window.is_none_or(|(ws, we)| ws <= at && at < we);
-        let event_visible =
-            |e: &FileEvent| window.is_none_or(|(ws, we)| e.start < we && e.end >= ws) && model.event_visible(e);
+        let event_visible = |i: usize| {
+            let e = &model.events[i];
+            window.is_none_or(|(ws, we)| e.start < we && e.end >= ws) && projection.visible(model, i)
+        };
 
         let (tools, read, written) = (&mut self.tools, &mut self.read, &mut self.written);
         let mut count_file = |e: &'a FileEvent| {
@@ -161,7 +175,7 @@ impl<'a> Tally<'a> {
             let mut seen = HashSet::new();
             // Reuse one owned lookup key instead of allocating a String per distinct call ID.
             let mut key = (0, String::new());
-            for e in indices.iter().map(|&idx| &model.events[idx]).filter(|e| event_visible(e)) {
+            for e in indices.iter().filter(|&&idx| event_visible(idx)).map(|&idx| &model.events[idx]) {
                 count_file(e);
                 if let Some(id) = e.tool_call_id.as_deref()
                     && seen.insert((e.who.0, id))
@@ -169,26 +183,30 @@ impl<'a> Tally<'a> {
                     key.0 = e.who.0;
                     key.1.clear();
                     key.1.push_str(id);
-                    if let Some(call) = model.tool_calls.get(&key) {
+                    if projection.call(&key)
+                        && let Some(call) = model.tool_calls.get(&key)
+                    {
                         *tools.entry(&call.tool).or_default() += 1;
                     }
                 }
             }
         } else {
-            for e in model.events.iter().filter(|e| matches_who(e.who) && event_visible(e)) {
-                count_file(e);
+            for (i, e) in model.events.iter().enumerate() {
+                if matches_who(e.who) && event_visible(i) {
+                    count_file(e);
+                }
             }
-            for (&(who, _), call) in &model.tool_calls {
-                let who = ParticipantId(who);
-                if contains(call.start) && matches_who(who) && model.visible(who) {
+            for (key, call) in &model.tool_calls {
+                let who = ParticipantId(key.0);
+                if contains(call.start) && matches_who(who) && model.visible(who) && projection.call(key) {
                     *tools.entry(&call.tool).or_default() += 1;
                 }
             }
         }
 
         if !matches!(subject, Subject::Events(_)) {
-            let secs: i64 = model
-                .spans
+            let secs: i64 = projection
+                .spans(model)
                 .iter()
                 .filter(|s| {
                     matches_who(s.who)
@@ -206,8 +224,10 @@ impl<'a> Tally<'a> {
             let prompts = model
                 .prompts
                 .iter()
-                .filter(|p| {
+                .enumerate()
+                .filter(|&(i, p)| {
                     contains(p.at)
+                        && projection.prompt(i)
                         && model.session_visible(p.session)
                         && !matches!(subject, Subject::Session(s) if *s != p.session)
                 })
@@ -244,6 +264,11 @@ mod tests {
     use crate::tree::FilesView;
     use std::path::{Path, PathBuf};
 
+    /// Stats for the default, unrestricted view.
+    fn compute(model: &Model, subject: &Subject, window: Option<(Ts, Ts)>) -> Stats {
+        super::compute(model, &ActivityProjection::unrestricted(model), subject, window)
+    }
+
     #[test]
     fn stats_respect_subject_window_and_visibility() {
         let time = |sec| Ts::from_timestamp(sec, 0).unwrap();
@@ -272,7 +297,7 @@ mod tests {
         for (who, id, tool, at) in
             [(main, "b1", "bash", 0), (main, "b2", "bash", 1), (main, "r1", "read", 2), (sub, "g1", "grep", 10)]
         {
-            model.record_tool_call(who, id, tool, time(at));
+            model.record_tool_call(who, id, tool, time(at), crate::context::TimeEvidence::Recorded, None);
         }
         let read = FileEvent {
             who: main,
@@ -284,6 +309,12 @@ mod tests {
             end: time(5),
             tool_call_id: Some("r1".into()),
             detail: EventDetail::None,
+            context: Default::default(),
+            time_evidence: crate::context::TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
         };
         let write = FileEvent {
             who: sub,
@@ -301,9 +332,15 @@ mod tests {
             Span { who: sub, start: time(6), end: time(12) },
             Span { who: Model::YOU, start: time(0), end: time(20) },
         ]);
-        model.prompts.extend([Prompt { at: time(5), session: 0 }, Prompt { at: time(20), session: 0 }]);
+        let prompt = |at| Prompt { at, session: 0, time_evidence: crate::context::TimeEvidence::Recorded };
+        model.prompts.extend([prompt(time(5)), prompt(time(20))]);
 
-        let tree = Tree::build(&model, FilesView::Merged);
+        let tree = Tree::build(
+            &model,
+            FilesView::Merged,
+            &ActivityProjection::unrestricted(&model),
+            crate::tree::FilesSource::Working,
+        );
         let (label, session) = subject_for(&model, &tree, Some(Row::Participant(main, 0)));
         assert!(label.starts_with("Session title"));
         let total = Stats {
@@ -359,7 +396,7 @@ mod tests {
                 None,
                 None,
             );
-            model.record_tool_call(who, id, "read", Ts::UNIX_EPOCH);
+            model.record_tool_call(who, id, "read", Ts::UNIX_EPOCH, crate::context::TimeEvidence::Recorded, None);
             model.events.push(FileEvent {
                 who,
                 rel: "src/main.rs".into(),
@@ -370,14 +407,20 @@ mod tests {
                 end: Ts::UNIX_EPOCH,
                 tool_call_id: Some(id.into()),
                 detail: EventDetail::None,
+                context: Default::default(),
+                time_evidence: crate::context::TimeEvidence::Recorded,
+                content: None,
+                observation: None,
+                rename: None,
+                unavailable_author: None,
             });
             model
         };
         let (repo, worktree, other) = (model("/repo", "a"), model("/repo-wt", "b"), model("/other", "c"));
         let mut tally = Tally::default();
-        tally.add(&repo, &Subject::All, None, Some(Path::new("/repo")));
-        tally.add(&worktree, &Subject::All, None, Some(Path::new("/repo")));
-        tally.add(&other, &Subject::All, None, Some(Path::new("/other")));
+        for (model, project) in [(&repo, "/repo"), (&worktree, "/repo"), (&other, "/other")] {
+            tally.add(model, &ActivityProjection::unrestricted(model), &Subject::All, None, Some(Path::new(project)));
+        }
         let stats = tally.finish();
         assert_eq!((stats.calls, stats.files_read), (3, 2));
     }

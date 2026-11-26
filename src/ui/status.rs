@@ -64,9 +64,6 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             right.push_str(",+scripts");
         }
     }
-    if let Some(err) = &app.ui.status_extra {
-        right = format!("{right} · {err}");
-    }
     if let Some(query) = &app.ui.search {
         right = format!("/{query} · {right}");
     }
@@ -84,16 +81,123 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         (false, true) => " · stats:narrow",
         (false, false) => "",
     };
-    let width = width.saturating_sub(stats.chars().count());
+    let room = width.saturating_sub(stats.chars().count());
+    // Notices (damaged journals, failed saves) outrank the static hints, so they keep their width.
+    let notice = match app.ui.status_extra.as_deref() {
+        Some(err) if err.chars().count() + 3 < room => format!(" · {err}"),
+        Some(err) => truncate(err, room),
+        None => String::new(),
+    };
+    let width = room.saturating_sub(notice.chars().count());
     let left = truncate(hints, width);
     let left_len = left.chars().count();
     let right_len = right.chars().count();
-    let mut text = if left_len + right_len + 2 <= width {
+    let mut text = if width == 0 {
+        String::new()
+    } else if left_len + right_len + 2 <= width {
         let pad = width - left_len - right_len;
         format!("{left}{}{right}", " ".repeat(pad))
     } else {
         truncate(&format!("{left}  {right}"), width)
     };
+    text.push_str(&notice);
     text.push_str(stats);
+    f.render_widget(Paragraph::new(text), area);
+}
+
+fn checkout_label(app: &AppRef, c: &antty::context::CheckoutId) -> String {
+    app.model.checkout_root(c).map_or_else(|| c.0.display().to_string(), |i| app.model.roots[i].label.clone())
+}
+
+fn scope_label(app: &AppRef, scope: &antty::projection::ActivityScope) -> String {
+    use antty::projection::ActivityScope;
+    match scope {
+        ActivityScope::All => "all activity".into(),
+        ActivityScope::Checkout(c) => format!("checkout {}", checkout_label(app, c)),
+        ActivityScope::ObservedRef { checkout: c, full_ref } => {
+            format!("{} {}", checkout_label(app, c), full_ref.strip_prefix("refs/heads/").unwrap_or(full_ref))
+        }
+        ActivityScope::Context(id) => {
+            let c = app.model.context_history.contexts.get(id);
+            format!("{} interval #{}", c.map_or_else(|| "?".into(), |c| checkout_label(app, &c.checkout)), id.sequence)
+        }
+        ActivityScope::Unknown => "unknown / uncertain".into(),
+        ActivityScope::Outside(base) => format!("outside {}", scope_label(app, base)),
+    }
+}
+
+/// The tree source. With several checkouts a pin names the checkout it replaces, and the
+/// separate view says which other checkout groups still show (and `e` opens) live files.
+fn source_label(app: &AppRef, oid: bool) -> String {
+    use antty::projection::TreeSource;
+    let TreeSource::Pinned { checkout, label, commit, .. } = &app.spec.source else { return "working".to_owned() };
+    let at = if oid { format!(" @ {}", &commit.as_str()[..7]) } else { String::new() };
+    if app.model.roots.len() < 2 {
+        return format!("{label}{at} [pinned]");
+    }
+    let pinned = checkout_label(app, checkout);
+    let live = match app.ui.files_view {
+        antty::tree::FilesView::Merged => String::new(),
+        antty::tree::FilesView::Separate => match app.model.roots.len() - 1 {
+            1 => {
+                let pinned_root = app.model.checkout_root(checkout);
+                let other = (0..app.model.roots.len()).find(|&i| Some(i) != pinned_root);
+                format!(" · {} live", other.map_or("other", |i| app.model.roots[i].label.as_str()))
+            }
+            n => format!(" · {n} others live"),
+        },
+    };
+    format!("{pinned} {label}{at} [pinned]{live}")
+}
+
+/// Two lines while a non-default scope or source is active: what is selected, then how to
+/// reset it and what it leaves out. Reset text comes first so narrow terminals keep it.
+pub fn render_strip(f: &mut Frame, area: Rect, app: &AppRef) {
+    use antty::projection::ActivityScope;
+    let width = usize::from(area.width);
+    if let Some([first, second]) = super::history::strip_lines(app) {
+        let scope = match &app.spec.activity {
+            ActivityScope::All => String::new(),
+            scope => format!(" · scope {}", scope_label(app, scope)),
+        };
+        let text = vec![
+            ratatui::text::Line::from(truncate(&format!("{first}{scope}"), width))
+                .style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)),
+            ratatui::text::Line::from(truncate(&second, width)),
+        ];
+        f.render_widget(Paragraph::new(text), area);
+        return;
+    }
+    let target = &app.model.roots[app.target.min(app.model.roots.len() - 1)].label;
+    let scope = scope_label(app, &app.spec.activity);
+    // The commit OID is the first thing a narrow terminal gives up.
+    let first = [true, false]
+        .map(|oid| format!("checkout {target} · scope {scope} · tree {}", source_label(app, oid)))
+        .into_iter()
+        .reduce(|full, short| if full.chars().count() <= width { full } else { short })
+        .unwrap_or_default();
+    let p = app.projection;
+    let empty = !p.is_unrestricted() && p.visible_events(app.model).next().is_none() && p.spans(app.model).is_empty();
+    // Known activity the scope leaves out: the selection itself while viewing what is outside it.
+    let known = match &app.spec.activity {
+        ActivityScope::Outside(_) => "selection",
+        ActivityScope::Unknown => "known",
+        _ => "outside",
+    };
+    let mut second = if empty {
+        "No recorded activity in this scope · :scope unknown · :scope all".to_owned()
+    } else {
+        format!(
+            ":scope all · :tree work reset │ hidden: {known} {} · unknown {} · uncertain {}",
+            p.outside, p.unknown, p.uncertain
+        )
+    };
+    if let Some(super::GitOp::Tree { revision, .. }) = app.git_pending {
+        second = format!("resolving {revision}… · {second}");
+    }
+    let text = vec![
+        ratatui::text::Line::from(truncate(&first, width)).style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)),
+        ratatui::text::Line::from(truncate(&second, width)),
+    ];
     f.render_widget(Paragraph::new(text), area);
 }

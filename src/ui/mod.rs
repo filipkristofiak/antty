@@ -1,8 +1,13 @@
 pub mod actions;
+pub mod compare;
+pub mod content;
+pub mod context;
 pub mod detail;
 pub mod diff_view;
 pub mod gantt_pane;
 pub mod help;
+pub mod history;
+pub mod moves;
 pub mod picker;
 pub mod stats;
 pub mod status;
@@ -57,6 +62,13 @@ pub enum Mode {
     Actions,
     Stats,
     Help,
+    /// `:scope` / `:checkout` picker.
+    Context,
+    /// Read-only pinned content viewer.
+    Content,
+    Compare,
+    CompareDetail,
+    Moves,
 }
 
 /// One entry in the Detail pane's event/span list, resolved from the selected row.
@@ -65,6 +77,9 @@ pub enum DetailItem {
     Event(usize),
     Span { who: ParticipantId, start: antty::model::Ts, end: antty::model::Ts },
     Prompt { at: antty::model::Ts },
+    /// A recorded context, transition or gap of the historical checkout (context lane).
+    /// `observed` marks a recorded interval, which owns the instants at its bounds.
+    Coverage { start: antty::model::Ts, end: antty::model::Ts, observed: bool, short: String, long: String },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -72,6 +87,15 @@ pub enum ActionRow {
     Fixed(antty::filter::Action, usize),
     FsDuring(String, usize),
     ScriptsOnly,
+}
+
+/// The Git query a view is waiting for; replies to any other request are ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitOp {
+    /// Resolving `:tree ref <revision>` for the checkout targeted at submission.
+    Tree { revision: String, root: usize },
+    /// Loading pinned content for the read-only viewer, by display path.
+    Content(String),
 }
 
 pub struct UiState {
@@ -121,6 +145,14 @@ pub struct UiState {
     pub actions_checked: HashSet<usize>, // indices into actions_rows
     pub actions_scripts: bool,
     pub actions_cursor: usize,
+
+    pub context_picker: Option<context::ContextPicker>,
+    pub context_back: Mode,
+    pub content: Option<content::ContentView>,
+    pub compare: Option<compare::CompareState>,
+    pub linked_activity: Option<compare::LinkedActivity>,
+    pub git_moves: Vec<antty::moves::MoveLink>,
+    pub moves: Option<moves::MovesView>,
 }
 
 impl UiState {
@@ -156,6 +188,13 @@ impl UiState {
             actions_checked: HashSet::new(),
             actions_scripts: false,
             actions_cursor: 0,
+            context_picker: None,
+            context_back: Mode::Normal,
+            content: None,
+            compare: None,
+            linked_activity: None,
+            git_moves: Vec::new(),
+            moves: None,
         }
     }
 
@@ -172,6 +211,12 @@ pub struct AppRef<'a> {
     pub rows: &'a [Row],
     pub view: &'a View,
     pub ui: &'a UiState,
+    pub projection: &'a antty::projection::ActivityProjection,
+    pub spec: &'a antty::projection::ProjectionSpec,
+    pub git_pending: Option<&'a GitOp>,
+    pub history: Option<&'a history::HistoryState>,
+    /// Checkout that `:scope ref`, `:tree` and `:edit-live` target.
+    pub target: usize,
 }
 
 pub struct LayoutInfo {
@@ -180,6 +225,8 @@ pub struct LayoutInfo {
     pub detail_area: Option<Rect>,
     pub stats_area: Option<Rect>,
     pub status_area: Rect,
+    /// Context/source strip above the status bar, only while a non-default view is active.
+    pub strip_area: Option<Rect>,
     /// visible row-list height shared by the tree and gantt panes.
     pub body_height: u16,
     /// number of timeline columns in the gantt pane.
@@ -197,10 +244,11 @@ pub fn session_budget(body_height: u16) -> usize {
 }
 
 /// Shared layout math so main.rs can size scroll/pan behavior identically to what `draw` renders.
-pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool) -> LayoutInfo {
+/// `strip` reserves two rows for the context/source strip.
+pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool, strip: bool) -> LayoutInfo {
     let outer = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(0), Constraint::Length(1)])
+        .constraints([Constraint::Min(0), Constraint::Length(if strip { 2 } else { 0 }), Constraint::Length(1)])
         .split(root);
 
     let (main_area, detail_area) = if mode == Mode::Detail {
@@ -228,11 +276,12 @@ pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool) -> LayoutInfo {
         gantt_area,
         detail_area,
         stats_area: main.get(2).copied(),
-        status_area: outer[1],
+        status_area: outer[2],
+        strip_area: strip.then_some(outer[1]),
         body_height,
         gantt_width,
         picker_area: centered_rect(60, 60, root),
-        help_area: centered_rect(60, 80, root),
+        help_area: antty::tui::help_rect(root),
     }
 }
 
@@ -240,16 +289,21 @@ pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool) -> LayoutInfo {
 pub fn draw(f: &mut Frame, app: &AppRef) {
     let root = f.area();
     let mode = app.ui.view_mode();
-    let layout = compute_layout(root, mode, app.ui.stats_panel);
+    let layout = compute_layout(root, mode, app.ui.stats_panel, !app.spec.is_default());
 
     if let Some(area) = layout.detail_area {
         detail::render(f, area, app);
     }
-    let touched = antty::tree::touching_participants(app.model, app.tree, app.rows.get(app.ui.selected).copied());
+    let touched = antty::tree::touching_participants(
+        app.model,
+        app.tree,
+        app.projection,
+        app.rows.get(app.ui.selected).copied(),
+    );
     let start = app.ui.scroll.min(app.rows.len());
     let end = (start + usize::from(layout.body_height)).min(app.rows.len());
     let folded = if app.rows[start..end].contains(&Row::Fold) {
-        antty::tree::session_rows(app.model, &app.ui.expand).1
+        antty::tree::session_rows(app.model, app.projection, &app.ui.expand).1
     } else {
         Vec::new()
     };
@@ -261,15 +315,29 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
         stats::render_panel(f, area, comparison);
     }
     status::render(f, layout.status_area, app);
+    if let Some(area) = layout.strip_area {
+        status::render_strip(f, area, app);
+    }
 
     match mode {
         Mode::Picker => picker::render(f, layout.picker_area, app),
         Mode::Actions => actions::render(f, layout.picker_area, app),
         Mode::Stats => stats::render_popup(f, centered_rect(80, 80, root), comparison.as_ref().unwrap()),
-        Mode::Diff => {
+        Mode::Diff | Mode::Content => {
             let area = Rect { height: root.height.saturating_sub(1), ..root };
             f.render_widget(Clear, area);
-            diff_view::render(f, area, app);
+            if mode == Mode::Diff { diff_view::render(f, area, app) } else { content::render(f, area, app) }
+        }
+        Mode::Context => context::render(f, layout.picker_area, app),
+        Mode::Compare | Mode::CompareDetail | Mode::Moves => {
+            let area = Rect { height: root.height.saturating_sub(1), ..root };
+            f.render_widget(Clear, area);
+            match mode {
+                Mode::Compare => compare::render(f, area, app),
+                Mode::CompareDetail => compare::render_pair(f, area, app),
+                Mode::Moves => moves::render(f, area, app),
+                _ => unreachable!(),
+            }
         }
         _ => {}
     }
@@ -295,15 +363,15 @@ mod tests {
     #[test]
     fn stats_panel_reserves_width_only_when_it_fits() {
         let root = Rect::new(0, 0, 200, 50);
-        let normal = compute_layout(root, Mode::Normal, true);
+        let normal = compute_layout(root, Mode::Normal, true, false);
         let panel = normal.stats_area.unwrap();
         assert_eq!(panel.width, 34);
         assert_eq!(panel.x, normal.gantt_area.right());
         assert_eq!(panel.right(), root.right());
-        assert_eq!(normal.gantt_width + panel.width, compute_layout(root, Mode::Normal, false).gantt_width);
-        assert!(compute_layout(Rect::new(0, 0, 100, 50), Mode::Normal, true).stats_area.is_none());
+        assert_eq!(normal.gantt_width + panel.width, compute_layout(root, Mode::Normal, false, false).gantt_width);
+        assert!(compute_layout(Rect::new(0, 0, 100, 50), Mode::Normal, true, false).stats_area.is_none());
 
-        let detail = compute_layout(root, Mode::Detail, true);
+        let detail = compute_layout(root, Mode::Detail, true, false);
         let detail_pane = detail.detail_area.unwrap();
         assert_eq!(detail.stats_area.unwrap().bottom(), detail_pane.y);
         assert_eq!(detail_pane.width, root.width);

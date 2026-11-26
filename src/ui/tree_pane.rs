@@ -10,11 +10,47 @@ use antty::tree::{self, Row};
 use super::{AppRef, TOUCHED_BG, color_for};
 use antty::tui::{HIGHLIGHT_FG, SELECTED_BG, truncate};
 
-fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]) -> (String, Style) {
+/// Row state that must survive truncation: full form, then a compact form for narrow panes.
+const ACTIVITY_ONLY: (&str, &str) = (" · activity only", " · act only");
+/// History without the recorded committed tree: FILES holds only paths evidenced by then.
+const EVIDENCED_ONLY: (&str, &str) = (" · evidenced paths only", " · evidenced only");
+
+/// Fits `text` plus a state `tail` into `width`, cutting the name before the state. The compact
+/// tail is used when the full one would leave fewer than `MIN_NAME` columns of the name.
+fn fit_row(text: &str, lead: usize, tail: Option<(&str, &str)>, width: usize) -> String {
+    const MIN_NAME: usize = 8;
+    let Some((full, compact)) = tail else { return truncate(text, width) };
+    let len = text.chars().count();
+    if len + full.chars().count() <= width {
+        return format!("{text}{full}");
+    }
+    let name = len.saturating_sub(lead).min(MIN_NAME);
+    let tail = if width >= lead + name + full.chars().count() { full } else { compact };
+    let room = width.saturating_sub(tail.chars().count());
+    if room <= lead {
+        return truncate(&format!("{text}{tail}"), width);
+    }
+    format!("{}{tail}", truncate(text, room))
+}
+
+/// Row text, the columns of indent/arrow before the name, an optional state tail, and style.
+type RowText = (String, usize, Option<(&'static str, &'static str)>, Style);
+
+fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]) -> RowText {
     let label = tree::row_label(app.model, app.tree, row);
     let highlighted = app.ui.search.as_deref().is_some_and(|query| search::is_match(&label, query));
+    let mut tail = None;
+    let mut lead = 0;
     let (text, mut style) = match row {
-        Row::Section(_) => (label, Style::default().add_modifier(Modifier::BOLD)),
+        Row::Section(section) => {
+            let no_base = app.history.and_then(|h| h.shown.as_ref())
+                .is_some_and(|shown| shown.committed == antty::history::BaseCoverage::Unavailable);
+            if section == "files" && no_base {
+                tail = Some(EVIDENCED_ONLY);
+            }
+            (label, Style::default().add_modifier(Modifier::BOLD))
+        }
+        Row::ContextLane => ("checkout context".to_string(), Style::default().add_modifier(Modifier::BOLD)),
         Row::Fold => {
             let touched_n = folded.iter().filter(|&&s| touched[app.model.sessions[s].main.0]).count();
             let style = Style::default().fg(Color::DarkGray);
@@ -52,7 +88,7 @@ fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]
                 "  "
             };
             let mut style = Style::default();
-            if node.deleted {
+            if node.removed {
                 style = style.fg(Color::DarkGray);
             }
             let suffix = if !node.present_in.is_empty() && node.present_in.len() < app.model.roots.len() {
@@ -62,13 +98,17 @@ fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]
             } else {
                 String::new()
             };
+            if node.activity_only {
+                tail = Some(ACTIVITY_ONLY);
+            }
+            lead = indent.len() + 2;
             (format!("{indent}{arrow}{label}{suffix}"), style)
         }
     };
     if highlighted {
         style = style.add_modifier(Modifier::UNDERLINED);
     }
-    (text, style)
+    (text, lead, tail, style)
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded: &[usize]) {
@@ -89,7 +129,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded:
             break;
         }
         let row = app.rows[row_idx];
-        let (text, mut style) = row_text_and_style(app, row, touched, folded);
+        let (text, lead, tail, mut style) = row_text_and_style(app, row, touched, folded);
         let is_selected = row_idx == app.ui.selected;
         if is_selected {
             if matches!(style.fg, None | Some(Color::DarkGray)) {
@@ -101,6 +141,20 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded:
             style = style.bg(TOUCHED_BG);
             buf.set_string(inner.x, body_y + r, " ".repeat(width), style);
         }
-        buf.set_string(inner.x, body_y + r, truncate(&text, width), style);
+        buf.set_string(inner.x, body_y + r, fit_row(&text, lead, tail, width), style);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_rows_cut_the_name_before_the_state() {
+        let row = "    scratch.md";
+        assert_eq!(fit_row(row, 4, Some(ACTIVITY_ONLY), 40), "    scratch.md · activity only");
+        assert_eq!(fit_row(row, 4, Some(ACTIVITY_ONLY), 28), "    scratch… · activity only");
+        assert_eq!(fit_row(row, 4, Some(ACTIVITY_ONLY), 24), "    scratch.… · act only");
+        assert_eq!(fit_row(row, 4, None, 10), "    scrat…");
     }
 }

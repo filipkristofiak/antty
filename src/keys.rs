@@ -19,6 +19,7 @@ pub(super) enum WheelPane {
     Diff,
     Help,
     OverlayArrows,
+    Content,
 }
 
 /// Index of the nth section header strictly after/before selection, or the end of the list.
@@ -58,9 +59,12 @@ impl App {
         let pane = match self.ui.mode {
             // One arrow per report: terminals that send three arrows per notch
             // without capture also send three mouse reports with capture.
-            Mode::Picker | Mode::Actions | Mode::Stats => return Some((WheelPane::OverlayArrows, delta.signum())),
+            Mode::Picker | Mode::Actions | Mode::Stats | Mode::Context | Mode::Compare | Mode::CompareDetail | Mode::Moves => {
+                return Some((WheelPane::OverlayArrows, delta.signum()));
+            }
             Mode::Help if layout.help_area.contains(point) => WheelPane::Help,
             Mode::Diff if point.y < layout.status_area.y && point.x < layout.status_area.right() => WheelPane::Diff,
+            Mode::Content if point.y < layout.status_area.y => WheelPane::Content,
             Mode::Detail if layout.detail_area.is_some_and(|area| ui::detail::text_area(area).contains(point)) => {
                 WheelPane::DetailText
             }
@@ -94,24 +98,48 @@ impl App {
                 before != self.ui.scroll
             }
             WheelPane::Diff | WheelPane::DetailText => {
+                let width = self.detail_text_width(pane == WheelPane::Diff);
                 let app = self.as_ref();
                 let max = ui::detail::selected_item(&app)
-                    .map(|item| ui::detail::detail_lines(&app, &item).len().saturating_sub(1))
+                    .map(|item| ui::detail::detail_lines(&app, &item, width).len().saturating_sub(1))
                     .unwrap_or_default()
                     .min(u16::MAX as usize) as u16;
                 let scroll =
                     if pane == WheelPane::Diff { &mut self.ui.diff_scroll } else { &mut self.ui.detail_scroll };
                 step_scroll(scroll, delta, max)
             }
+            WheelPane::Content => {
+                let Some(view) = self.ui.content.as_mut() else { return false };
+                let max = ui::content::lines(view).len().saturating_sub(1).min(u16::MAX as usize) as u16;
+                step_scroll(&mut view.scroll, delta, max)
+            }
             WheelPane::Help => {
-                let page = self.layout.help_area.height.saturating_sub(2);
-                let max = (antty::tui::help_line_count(ui::help::SECTIONS) as u16).saturating_sub(page);
+                let max = antty::tui::help_max_scroll(ui::help::SECTIONS, self.layout.help_area);
                 step_scroll(&mut self.ui.help_scroll, delta, max)
             }
         }
     }
 
+    /// Columns available to Detail text: the right Detail column, or the full-screen Diff interior.
+    fn detail_text_width(&self, full_screen: bool) -> u16 {
+        if full_screen {
+            self.layout.status_area.width.saturating_sub(2)
+        } else {
+            self.layout.detail_area.map_or(0, |area| ui::detail::text_area(area).width)
+        }
+    }
+
+    /// Every key, then the historical instant follows any cursor movement it caused.
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> bool {
+        let before = self.view.cursor;
+        let quit = self.dispatch_key(key);
+        if self.view.cursor != before {
+            self.on_cursor_changed();
+        }
+        quit
+    }
+
+    fn dispatch_key(&mut self, key: KeyEvent) -> bool {
         self.ui.flash = None;
         if self.ui.cmdline.is_some() {
             return self.handle_key_command(key);
@@ -122,6 +150,16 @@ impl App {
             self.suspend = true;
             return false;
         }
+        // Commands are reachable from every reading view, ahead of its own keys.
+        if key.code == KeyCode::Char(':')
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(self.ui.mode, Mode::Normal | Mode::Detail | Mode::Diff | Mode::Content | Mode::Compare | Mode::CompareDetail | Mode::Moves)
+        {
+            self.ui.pending = None;
+            self.ui.count = None;
+            self.ui.cmdline = Some(CmdLine::new(CmdKind::Command));
+            return false;
+        }
         match self.ui.mode {
             Mode::Normal => self.handle_key_normal(key),
             Mode::Detail => self.handle_key_detail(key),
@@ -130,6 +168,11 @@ impl App {
             Mode::Actions => self.handle_key_actions(key),
             Mode::Stats => self.handle_key_stats(key),
             Mode::Help => self.handle_key_help(key),
+            Mode::Context => self.handle_key_context(key),
+            Mode::Content => self.handle_key_content(key),
+            Mode::Compare => self.handle_key_compare(key),
+            Mode::CompareDetail => self.handle_key_pair(key),
+            Mode::Moves => self.handle_key_moves(key),
         }
     }
 
@@ -165,10 +208,10 @@ impl App {
                         if !cmd.is_empty() {
                             cmdline::record(&mut self.ui.command_history, &line.text);
                         }
-                        match cmd {
-                            "q" | "q!" | "qa" | "qa!" | "quit" => return true,
-                            "" => {}
-                            other => self.ui.flash = Some(format!("not an editor command: {other}")),
+                        match cmdline::Command::parse(cmd) {
+                            Ok(command) => return self.execute_command(command),
+                            Err(usage) if !usage.is_empty() => self.ui.flash = Some(usage),
+                            Err(_) => {}
                         }
                     }
                     CmdKind::Search => {
@@ -262,7 +305,6 @@ impl App {
         let n = count.unwrap_or(1);
         let ni = n as i64;
         match key.code {
-            KeyCode::Char(':') => self.ui.cmdline = Some(CmdLine::new(CmdKind::Command)),
             KeyCode::Char('/') => self.ui.cmdline = Some(CmdLine::new(CmdKind::Search)),
             KeyCode::Char('j') | KeyCode::Down => self.move_selected(ni),
             KeyCode::Char('k') | KeyCode::Up => self.move_selected(-ni),
@@ -298,6 +340,9 @@ impl App {
             }
             KeyCode::Char('t') => self.view.anchor_right(chrono::Utc::now(), width),
             KeyCode::Char('f') => self.fit(),
+            KeyCode::Char('c') if self.history.is_some() => {
+                self.ui.flash = Some("linear in history; :history off restores idle breaks".into());
+            }
             KeyCode::Char('c') => self.view.toggle_collapse_gaps(),
             KeyCode::Char(' ') => self.toggle_expand(),
             KeyCode::Char('a') => {
@@ -305,7 +350,7 @@ impl App {
                 self.refresh_rows();
             }
             KeyCode::Enter => self.enter_detail(),
-            KeyCode::Char('e') => self.open_in_editor(self.selected_file_target()),
+            KeyCode::Char('e') => self.open_selected(),
             KeyCode::Char('T') => {
                 self.ui.expand.touched_only = !self.ui.expand.touched_only;
                 self.refresh_rows();
@@ -336,9 +381,74 @@ impl App {
     }
 
     fn handle_key_help(&mut self, key: KeyEvent) -> bool {
-        let page = self.layout.help_area.height.saturating_sub(2);
-        if antty::tui::help_key(key, &mut self.ui.help_scroll, page, ui::help::SECTIONS) {
+        if antty::tui::help_key(key, &mut self.ui.help_scroll, self.layout.help_area, ui::help::SECTIONS) {
             self.ui.mode = self.ui.help_return;
+        }
+        false
+    }
+
+    fn handle_key_context(&mut self, key: KeyEvent) -> bool {
+        let Some(picker) = &self.ui.context_picker else {
+            self.ui.mode = Mode::Normal;
+            return false;
+        };
+        let rows = ui::context::rows(&self.model, picker, &self.spec.activity);
+        let last = rows.len().saturating_sub(1);
+        let selected = picker.selected.min(last);
+        let picker = self.ui.context_picker.as_mut().unwrap();
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => {
+                self.ui.context_picker = None;
+                self.ui.mode = self.ui.context_back;
+            }
+            KeyCode::Char('?') => self.open_help(),
+            KeyCode::Char('j') | KeyCode::Down => picker.selected = (selected + 1).min(last),
+            KeyCode::Char('k') | KeyCode::Up => picker.selected = selected.saturating_sub(1),
+            KeyCode::Char('g') | KeyCode::Home => picker.selected = 0,
+            KeyCode::Char('G') | KeyCode::End => picker.selected = last,
+            KeyCode::Char(' ') => {
+                if let Some(group) = rows.get(selected).and_then(|row| row.group.clone())
+                    && !picker.expanded.remove(&group)
+                {
+                    picker.expanded.insert(group);
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(row) = rows.into_iter().nth(selected) {
+                    self.apply_context_choice(row.entry);
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Read-only pinned content: never launches an editor.
+    fn handle_key_content(&mut self, key: KeyEvent) -> bool {
+        let Some(view) = self.ui.content.as_mut() else {
+            self.ui.mode = Mode::Normal;
+            return false;
+        };
+        let max = ui::content::lines(view).len().saturating_sub(1).min(u16::MAX as usize) as u16;
+        let page = self.layout.body_height.max(2) / 2;
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => {
+                self.ui.mode = view.back;
+                self.ui.content = None;
+            }
+            KeyCode::Char('?') => self.open_help(),
+            KeyCode::Char('j') | KeyCode::Down => view.scroll = view.scroll.saturating_add(1).min(max),
+            KeyCode::Char('k') | KeyCode::Up => view.scroll = view.scroll.saturating_sub(1),
+            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                view.scroll = view.scroll.saturating_add(page).min(max);
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                view.scroll = view.scroll.saturating_sub(page);
+            }
+            KeyCode::Char('g') => view.scroll = 0,
+            KeyCode::Char('G') => view.scroll = max,
+            KeyCode::Char('e') => self.ui.flash = Some("read-only; :edit-live opens the live file".into()),
+            _ => {}
         }
         false
     }
@@ -347,9 +457,14 @@ impl App {
         let app_ref = self.as_ref();
         let n = ui::detail::resolve_items(&app_ref).len();
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => self.ui.mode = Mode::Normal,
+            KeyCode::Char('q') | KeyCode::Esc => {
+                if !self.close_linked_activity() { self.ui.mode = Mode::Normal; }
+            }
             KeyCode::Char('?') => self.open_help(),
-            KeyCode::Char('e') => self.open_in_editor(self.detail_target()),
+            KeyCode::Char('e') => {
+                if self.history.is_some() { self.open_detail_read_only(); }
+                else if !self.readonly_linked() { self.open_in_editor(self.detail_target()); }
+            }
             KeyCode::Char('D') => self.open_in_delta(),
             KeyCode::Enter => {
                 if n > 0 {
@@ -363,15 +478,17 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => self.select_detail(self.ui.detail_selected.saturating_sub(1)),
             KeyCode::Char('g') => self.select_detail(0),
             KeyCode::Char('G') => self.select_detail(n.saturating_sub(1)),
-            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.ui.detail_scroll = self.ui.detail_scroll.saturating_add(10);
-            }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.ui.detail_scroll = self.ui.detail_scroll.saturating_sub(10);
-            }
+            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => self.page_detail_text(true),
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => self.page_detail_text(false),
             _ => {}
         }
         false
+    }
+
+    /// Ctrl-d/u in Detail: half the visible text column, so a page never jumps over lines.
+    fn page_detail_text(&mut self, down: bool) {
+        let page = self.layout.detail_area.map_or(1, |area| (ui::detail::text_area(area).height / 2).max(1));
+        self.apply_wheel(Some((WheelPane::DetailText, if down { i64::from(page) } else { -i64::from(page) })));
     }
 
     /// Full-screen diff view (`Mode::Diff`), opened from Detail with `Enter`.
@@ -380,13 +497,18 @@ impl App {
             self.open_help();
             return false;
         }
+        let width = self.detail_text_width(true);
         let app_ref = self.as_ref();
-        let total =
-            ui::detail::selected_item(&app_ref).map(|it| ui::detail::detail_lines(&app_ref, &it).len()).unwrap_or(0);
+        let total = ui::detail::selected_item(&app_ref)
+            .map(|it| ui::detail::detail_lines(&app_ref, &it, width).len())
+            .unwrap_or(0);
         let page = self.layout.body_height.max(2) / 2;
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.ui.mode = Mode::Detail,
-            KeyCode::Char('e') => self.open_in_editor(self.detail_target()),
+            KeyCode::Char('e') => {
+                if self.history.is_some() { self.open_detail_read_only(); }
+                else if !self.readonly_linked() { self.open_in_editor(self.detail_target()); }
+            }
             KeyCode::Char('D') => self.open_in_delta(),
             KeyCode::Char('j') | KeyCode::Down => self.ui.diff_scroll = self.ui.diff_scroll.saturating_add(1),
             KeyCode::Char('k') | KeyCode::Up => self.ui.diff_scroll = self.ui.diff_scroll.saturating_sub(1),
@@ -489,16 +611,18 @@ mod tests {
     use antty::attrib::Attributor;
     use antty::model::{EventDetail, FileEvent, Model, ParticipantKind, Scope, Session, TouchKind, TouchSource};
     use antty::timeline::View;
-    use antty::tree::{self, FilesView, Tree};
+    use antty::projection::{ActivityProjection, ProjectionSpec};
+    use antty::tree::{self, FilesSource, FilesView, NodeKey, Tree};
     use ratatui::layout::Rect;
 
     fn test_app(root: &std::path::Path, state_dir: &std::path::Path) -> App {
         let mut model = Model::new(vec![root.to_path_buf()]);
         antty::disk::list_now(&mut model);
-        let tree = Tree::build(&model, FilesView::Merged);
+        let projection = ActivityProjection::unrestricted(&model);
+        let tree = Tree::build(&model, FilesView::Merged, &projection, FilesSource::Working);
         let ui = UiState::new(false);
-        let rows = tree::build_rows(&model, &tree, &ui.expand);
-        let layout = ui::compute_layout(Rect::new(0, 0, 200, 50), Mode::Normal, false);
+        let rows = tree::build_rows(&model, &tree, &projection, &ui.expand);
+        let layout = ui::compute_layout(Rect::new(0, 0, 200, 50), Mode::Normal, false, false);
         let now = chrono::Utc::now();
         let mut view = View::new(true);
         view.fit(now - chrono::Duration::hours(1), now, layout.gantt_width as usize);
@@ -509,7 +633,10 @@ mod tests {
             rows,
             view,
             ui,
-            attributor: Attributor::new(state_dir, &[root.to_path_buf()]),
+            attributor: {
+                std::fs::create_dir_all(state_dir).unwrap();
+                Attributor::new()
+            },
             idle_gap: 30,
             layout,
             wheel_view: false,
@@ -519,7 +646,10 @@ mod tests {
             disk_tx: None,
             walk_pending: Default::default(),
             walk_stale: Default::default(),
-            pending_seed: None,
+            observer: None,
+            observer_roots: Vec::new(),
+            pending_observations: Vec::new(),
+            startup_watch_records: Vec::new(),
             needs_rebuild: false,
             state_dir: state_dir.to_path_buf(),
             index_spec: antty::index::Spec {
@@ -529,6 +659,14 @@ mod tests {
                 roots: vec![root.to_path_buf()],
             },
             tx,
+            spec: ProjectionSpec::default(),
+            projection,
+            pinned: None,
+            git_tx: None,
+            git_pending: None,
+            history: None,
+            git_next: 0,
+            target: 0,
         }
     }
 
@@ -868,7 +1006,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mut app = test_app(&root, &state_dir);
         let page = app.layout.help_area.height - 2;
-        let max = antty::tui::help_line_count(ui::help::SECTIONS) as u16 - page;
+        let max = antty::tui::help_max_scroll(ui::help::SECTIONS, app.layout.help_area);
         assert!(max > 0);
 
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -889,10 +1027,10 @@ mod tests {
             assert_eq!(app.ui.help_scroll, expected, "{modifiers:?} {code:?}");
         }
 
-        app.layout = ui::compute_layout(Rect::new(0, 0, 120, 30), app.ui.view_mode(), false);
+        app.layout = ui::compute_layout(Rect::new(0, 0, 120, 30), app.ui.view_mode(), false, false);
         app.handle_key(key(KeyCode::Char('G')));
         assert!(app.ui.help_scroll > max);
-        app.layout = ui::compute_layout(Rect::new(0, 0, 200, 50), app.ui.view_mode(), false);
+        app.layout = ui::compute_layout(Rect::new(0, 0, 200, 50), app.ui.view_mode(), false, false);
         app.handle_key(key(KeyCode::Char('k')));
         assert_eq!(app.ui.help_scroll, max - 1);
 
@@ -932,11 +1070,21 @@ mod tests {
                 end,
                 tool_call_id: None,
                 detail: EventDetail::Diff(format!("@@ -1,1 +{line},1 @@\n-old\n+new")),
+                context: Default::default(),
+                time_evidence: antty::context::TimeEvidence::Recorded,
+                content: None,
+                observation: None,
+                rename: None,
+                unavailable_author: None,
             });
         }
-        app.tree = Tree::build(&app.model, FilesView::Merged);
-        app.rows = tree::build_rows(&app.model, &app.tree, &app.ui.expand);
-        let idx = app.tree.find_by_key("f*:shared.rs").unwrap();
+        app.rebuild();
+        let key = NodeKey::File {
+            owner: tree::FileOwner::Merged,
+            rel: "shared.rs".into(),
+            kind: antty::context::PathKind::Regular,
+        };
+        let idx = app.tree.find_by_key(&key).unwrap();
         app.ui.selected = app.rows.iter().position(|&r| r == Row::Node(idx)).unwrap();
         assert_eq!(app.selected_file_target().unwrap(), (b.join("shared.rs"), Some(7)));
 
@@ -944,6 +1092,742 @@ mod tests {
         antty::disk::list_now(&mut app.model);
         app.rebuild();
         assert_eq!(app.selected_file_target().unwrap(), (a.join("shared.rs"), Some(42)));
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn detail_paging_in_a_short_pane_never_skips_text() {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-detail-page-{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("long.rs"), "").unwrap();
+        let mut app = test_app(&root, &base.join("state"));
+        let now = chrono::Utc::now();
+        let body: String = (0..40).map(|i| format!("+line {i}\n")).collect();
+        app.model.events.push(FileEvent {
+            who: Model::YOU,
+            rel: "long.rs".into(),
+            scope: Scope::Project(0),
+            kind: TouchKind::Write,
+            source: TouchSource::Tool("edit".into()),
+            start: now,
+            end: now,
+            tool_call_id: None,
+            detail: EventDetail::Diff(format!("@@ -0,0 +1,40 @@\n{body}")),
+            context: Default::default(),
+            time_evidence: antty::context::TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
+        });
+        app.rebuild();
+        let key = NodeKey::File {
+            owner: tree::FileOwner::Checkout(antty::context::CheckoutId(app.model.roots[0].path.clone())),
+            rel: "long.rs".into(),
+            kind: antty::context::PathKind::Regular,
+        };
+        let idx = app.tree.find_by_key(&key).unwrap();
+        app.ui.selected = app.rows.iter().position(|&r| r == Row::Node(idx)).unwrap();
+        app.ui.mode = Mode::Detail;
+        app.layout = ui::compute_layout(Rect::new(0, 0, 80, 24), Mode::Detail, false, false);
+        let text = ui::detail::text_area(app.layout.detail_area.unwrap());
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+
+        app.handle_key(ctrl('d'));
+        assert!(app.ui.detail_scroll > 0 && app.ui.detail_scroll < text.height, "a page overlaps the previous view");
+        for _ in 0..40 {
+            app.handle_key(ctrl('d'));
+        }
+        let app_ref = app.as_ref();
+        let item = ui::detail::selected_item(&app_ref).unwrap();
+        let lines = ui::detail::detail_lines(&app_ref, &item, text.width).len();
+        assert_eq!(usize::from(app.ui.detail_scroll), lines - 1, "paging stops at the last line");
+        for _ in 0..40 {
+            app.handle_key(ctrl('u'));
+        }
+        assert_eq!(app.ui.detail_scroll, 0);
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    // ---------------------------------------------------------------------------
+    // :scope / :tree / :edit-live
+    // ---------------------------------------------------------------------------
+
+    use antty::context::{CheckoutContext, CheckoutId, ContextId, EventContext, HeadState, ObservationBatch, TimeEvidence};
+    use antty::projection::{ActivityScope, TreeSource};
+
+    fn ts(secs: i64) -> antty::model::Ts {
+        antty::model::Ts::from_timestamp(1_767_225_600 + secs, 0).unwrap()
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// One checkout recorded on main (0–10 s) then feature (20–30 s), with a write in each
+    /// and one outside recorded coverage.
+    fn context_app(name: &str) -> (App, std::path::PathBuf) {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-context-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for file in ["main.rs", "feat.rs", "shared.rs"] {
+            std::fs::write(root.join(file), "x\n").unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let mut app = test_app(&root, &base.join("state"));
+        let checkout = CheckoutId(root.clone());
+        let mut batch = ObservationBatch::new(checkout.clone(), 1);
+        for (sequence, name, first, last) in [(1, "main", 0, 10), (2, "feature", 20, 30)] {
+            batch.contexts.push(CheckoutContext {
+                id: ContextId { observer: uuid::Uuid::from_u128(7), sequence },
+                checkout: checkout.clone(),
+                head: HeadState::Symbolic { full_ref: format!("refs/heads/{name}"), commit: None },
+                first_observed: ts(first),
+                last_observed: ts(last),
+            });
+        }
+        app.model.install_observation(&batch);
+        for (file, start) in [("main.rs", 1), ("feat.rs", 21), ("shared.rs", 50)] {
+            app.model.push_event(FileEvent {
+                who: Model::YOU,
+                rel: file.into(),
+                scope: Scope::Project(0),
+                kind: TouchKind::Write,
+                source: TouchSource::Tool("write".into()),
+                start: ts(start),
+                end: ts(start + 1),
+                tool_call_id: None,
+                detail: EventDetail::None,
+                context: EventContext::Unknown,
+                time_evidence: TimeEvidence::Recorded,
+                content: None,
+                observation: None,
+                rename: None,
+                unavailable_author: None,
+            });
+        }
+        app.rebuild();
+        app.update_layout(Rect::new(0, 0, 80, 24));
+        (app, base)
+    }
+
+    fn command(app: &mut App, text: &str) -> bool {
+        let press = |app: &mut App, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        press(app, KeyCode::Char(':'));
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
+        press(app, KeyCode::Enter)
+    }
+
+    fn screen(app: &App) -> String {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
+        let buffer = terminal.backend().buffer();
+        buffer.content().chunks(80).map(|row| row.iter().map(|c| c.symbol()).collect::<String>() + "\n").collect()
+    }
+
+    fn select_file(app: &mut App, rel: &str) {
+        let idx = app
+            .tree
+            .nodes
+            .iter()
+            .position(|n| matches!(&n.key, NodeKey::File { rel: r, .. } if r == std::path::Path::new(rel)))
+            .unwrap();
+        app.ui.selected = app.rows.iter().position(|&r| r == Row::Node(idx)).unwrap();
+    }
+
+    fn node_events(app: &App, rel: &str) -> Vec<usize> {
+        let node = app.tree.nodes.iter().find(|n| matches!(&n.key, NodeKey::File { rel: r, .. } if r == std::path::Path::new(rel)));
+        node.map(|n| n.events.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn context_scope_applies_to_every_view_and_resets() {
+        let (mut app, base) = context_app("scope");
+        assert!(!command(&mut app, "scope ref feature"));
+        let checkout = CheckoutId(app.model.roots[0].path.clone());
+        assert_eq!(
+            app.spec.activity,
+            ActivityScope::ObservedRef { checkout, full_ref: "refs/heads/feature".into() }
+        );
+        assert_eq!(node_events(&app, "feat.rs"), vec![1]);
+        assert!(node_events(&app, "main.rs").is_empty(), "the path stays in the working shape without its activity");
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Enter));
+        assert!(ui::detail::resolve_items(&app.as_ref()).is_empty());
+        app.handle_key(key(KeyCode::Char('q')));
+        select_file(&mut app, "feat.rs");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(ui::detail::resolve_items(&app.as_ref()).len(), 1);
+        app.handle_key(key(KeyCode::Char('q')));
+
+        let shown = screen(&app);
+        assert!(shown.contains("scope repo feature"), "{shown}");
+        assert!(shown.contains(":scope all · :tree work reset"), "{shown}");
+        assert!(shown.contains("hidden: outside 1 · unknown 1"), "{shown}");
+        app.handle_key(key(KeyCode::Char('w')));
+        assert!(matches!(app.spec.activity, ActivityScope::ObservedRef { .. }), "w never changes the scope");
+
+        command(&mut app, "scope all");
+        assert!(app.spec.is_default());
+        assert!(!screen(&app).contains(":scope all"), "the strip is only shown while a view is narrowed");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    fn history_at(app: &mut App, secs: i64) {
+        command(app, &format!("history at {}", ts(secs).to_rfc3339()));
+    }
+
+    #[test]
+    fn history_cuts_activity_at_the_instant_and_restores_everything_on_off() {
+        let (mut app, base) = context_app("history-enter");
+        if !app.view.collapse_gaps() {
+            app.view.toggle_collapse_gaps();
+        }
+        select_file(&mut app, "main.rs");
+        history_at(&mut app, 5);
+        assert_eq!(app.spec.history.as_ref().map(|h| h.at), Some(ts(5)));
+        assert_eq!(app.rows[0], Row::ContextLane);
+        assert!(!app.view.collapse_gaps(), "history uses a linear axis");
+        assert_eq!(node_events(&app, "main.rs").len(), 1);
+        assert!(node_events(&app, "feat.rs").is_empty(), "activity after the instant is not shown yet");
+        let shown = screen(&app);
+        assert!(shown.contains("read-only") && shown.contains(":history off"), "{shown}");
+        assert!(shown.contains("Committed tree exact"), "an unborn recorded HEAD is an exact empty tree: {shown}");
+        app.handle_key(key(KeyCode::Char('c')));
+        assert!(app.ui.flash.as_deref().unwrap().starts_with("linear in history"));
+        app.handle_key(key(KeyCode::Char('l')));
+        assert_eq!(app.spec.history.as_ref().unwrap().at, app.view.cursor, "h/l move the instant");
+        history_at(&mut app, 5);
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(app.spec.history.as_ref().unwrap().at, ts(5), "Detail selection never moves the instant");
+        app.handle_key(key(KeyCode::Char('e')));
+        assert!(app.launch.is_none(), "historical content never launches an editor");
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('q')));
+        command(&mut app, "history at yesterday");
+        assert_eq!(app.ui.flash.as_deref(), Some(antty::cmdline::HISTORY_USAGE));
+        assert_eq!(app.spec.history.as_ref().unwrap().at, ts(5));
+        command(&mut app, "history off");
+        assert!(app.spec.is_default());
+        assert!(app.view.collapse_gaps(), "the previous gap-collapse choice comes back");
+        assert_ne!(app.rows[0], Row::ContextLane);
+        assert!(matches!(app.selected_row(), Some(Row::Node(i)) if app.tree.nodes[i].name == "main.rs"));
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn history_applies_only_the_reply_for_the_requested_instant() {
+        use antty::git::{ContentRef, GitAnswer, GitRequest, TreeEntry};
+        let (mut app, base) = context_app("history-tree");
+        let oid = |c: char| antty::context::Oid::parse(&c.to_string().repeat(40)).unwrap();
+        for context in app.model.context_history.contexts.values_mut() {
+            let HeadState::Symbolic { full_ref, commit } = &mut context.head else { continue };
+            *commit = Some(oid(if full_ref.ends_with("main") { 'a' } else { 'b' }));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        let tree = |rel: &str, commit| {
+            let entry = TreeEntry { rel: rel.into(), kind: antty::context::PathKind::Regular, mode: 0o100644,
+                content: ContentRef::GitBlob { repo: base.clone(), oid: oid('c') } };
+            Ok(GitAnswer::Tree { label: "x".into(), commit, tree: oid('d'), entries: std::sync::Arc::new(vec![entry]) })
+        };
+        let request = |rx: &std::sync::mpsc::Receiver<GitRequest>| match rx.try_recv().unwrap() {
+            GitRequest::LoadHistoricalTree { request_id, commit, .. } => (request_id, commit),
+            _ => panic!("historical tree request expected"),
+        };
+        history_at(&mut app, 5);
+        let (first, commit) = request(&rx);
+        assert_eq!(commit, oid('a'), "the HEAD recorded at the instant, not a branch name");
+        assert!(screen(&app).contains("Loading tree at"));
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('e')));
+        assert!(app.ui.flash.as_deref().unwrap().starts_with("loading tree"), "no content against a stale shape");
+        command(&mut app, "edit-live");
+        assert!(app.launch.is_none(), "no live editor for a selection from a tree being replaced");
+        assert!(app.ui.flash.as_deref().unwrap().starts_with("loading tree"));
+        history_at(&mut app, 25);
+        let (second, commit) = request(&rx);
+        assert_eq!(commit, oid('b'));
+        assert!(!app.handle_git_result(first, tree("stale.rs", oid('a'))), "a superseded instant's reply is ignored");
+        assert!(app.handle_git_result(second, tree("feature-tree.rs", oid('b'))));
+        assert!(app.tree.nodes.iter().any(|n| n.name == "feature-tree.rs"));
+        assert!(!app.tree.nodes.iter().any(|n| n.name == "stale.rs"));
+        assert!(screen(&app).contains("Committed tree exact"));
+        history_at(&mut app, 5);
+        let (third, _) = request(&rx);
+        assert!(app.handle_git_result(third, Err("committed tree aaaaaaa unavailable".into())));
+        assert!(screen(&app).contains("Committed tree unavailable"));
+        history_at(&mut app, 25);
+        assert!(rx.try_recv().is_err(), "a loaded tree is reused while scrubbing");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn history_selection_survives_entering_before_the_tree_loads() {
+        use antty::git::{ContentRef, GitAnswer, GitRequest, TreeEntry};
+        let (mut app, base) = context_app("history-cold");
+        let oid = antty::context::Oid::parse(&"a".repeat(40)).unwrap();
+        for context in app.model.context_history.contexts.values_mut() {
+            if let HeadState::Symbolic { commit, .. } = &mut context.head {
+                *commit = Some(oid.clone());
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        select_file(&mut app, "main.rs");
+        history_at(&mut app, 5);
+        let GitRequest::LoadHistoricalTree { request_id, .. } = rx.try_recv().unwrap() else { panic!("tree request expected") };
+        assert!(!matches!(app.selected_row(), Some(Row::Node(i)) if app.tree.nodes[i].name == "main.rs"), "nothing to select yet");
+        let entry = TreeEntry { rel: "main.rs".into(), kind: antty::context::PathKind::Regular, mode: 0o100644,
+            content: ContentRef::GitBlob { repo: base.clone(), oid: oid.clone() } };
+        let tree = GitAnswer::Tree { label: "a".into(), commit: oid.clone(), tree: oid.clone(), entries: std::sync::Arc::new(vec![entry]) };
+        assert!(app.handle_git_result(request_id, Ok(tree)));
+        assert!(matches!(app.selected_row(), Some(Row::Node(i)) if app.tree.nodes[i].name == "main.rs"),
+            "the selection returns once the requested tree is shown");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn history_selection_follows_a_unique_move_but_not_a_divergent_one() {
+        let (mut app, base) = context_app("history-moves");
+        let source = app.model.events[0].clone();
+        let moved = |to: &str, start: i64| FileEvent {
+            start: ts(start), end: ts(start + 1),
+            detail: EventDetail::Moved { to: antty::moves::FileTarget::project(0, to) }, ..source.clone()
+        };
+        app.model.push_event(moved("renamed.rs", 5));
+        app.rebuild();
+        history_at(&mut app, 3);
+        select_file(&mut app, "main.rs");
+        history_at(&mut app, 8);
+        assert!(matches!(app.selected_row(), Some(Row::Node(i)) if app.tree.nodes[i].name == "renamed.rs"));
+        command(&mut app, "history off");
+        app.model.push_event(moved("other.rs", 6));
+        app.rebuild();
+        history_at(&mut app, 3);
+        select_file(&mut app, "main.rs");
+        history_at(&mut app, 8);
+        assert_eq!(app.selected_row(), Some(Row::Section("files")), "a divergent move is never guessed");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn history_withholds_watcher_bytes_until_their_capture() {
+        use antty::context::{AttributionEvidence, ContentFacts, ContentState, ObservationEvidence};
+        let (mut app, base) = context_app("history-capture");
+        // Notified at 3, its bytes read at 6.
+        app.model.push_event(FileEvent {
+            who: Model::YOU, rel: "main.rs".into(), scope: Scope::Project(0), kind: TouchKind::Write,
+            source: TouchSource::Watcher, start: ts(3), end: ts(3), tool_call_id: None,
+            detail: EventDetail::Fs { change: antty::model::FsChange::Modified, diff: None },
+            context: EventContext::Observed(ContextId { observer: uuid::Uuid::from_u128(7), sequence: 1 }),
+            time_evidence: TimeEvidence::Recorded,
+            content: Some(ContentFacts { before: Some(ContentState::Text("x\n".into())), after: ContentState::Text("late-bytes\n".into()) }),
+            observation: Some(ObservationEvidence {
+                observer: uuid::Uuid::from_u128(9), seq: 1, received_at: ts(3), captured_at: Some(ts(6)),
+                attribution: AttributionEvidence::Unattributed,
+            }),
+            rename: None, unavailable_author: None,
+        });
+        app.rebuild();
+        let content = |app: &App| ui::content::lines(app.ui.content.as_ref().unwrap()).iter().map(|l| l.to_string()).collect::<String>();
+        history_at(&mut app, 4);
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('e')));
+        assert_eq!(content(&app), "Content not captured", "the change is known at 3, its bytes only at 6");
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Enter));
+        let app_ref = app.as_ref();
+        let item = ui::detail::selected_item(&app_ref).unwrap();
+        let text: String = ui::detail::detail_lines(&app_ref, &item, 60).iter().map(|l| l.to_string() + "\n").collect();
+        assert!(text.contains("Content captured after") && !text.contains("late-bytes"), "{text}");
+        app.handle_key(key(KeyCode::Char('D')));
+        assert!(app.launch.is_none(), "no patch of bytes read after the instant");
+        app.handle_key(key(KeyCode::Char('q')));
+        history_at(&mut app, 6);
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('e')));
+        assert_eq!(content(&app), "late-bytes");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn history_retarget_and_live_edits_stay_on_the_historical_checkout() {
+        use antty::git::{ContentRef, GitAnswer, GitRequest, TreeEntry};
+        let base = std::env::temp_dir().join(format!("antty-keys-test-history-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (repo, side) = (base.join("repo"), base.join("side"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&side).unwrap();
+        std::fs::write(repo.join("shared.rs"), "live in repo only\n").unwrap();
+        let (repo, side) = (repo.canonicalize().unwrap(), side.canonicalize().unwrap());
+        let mut app = test_app(&repo, &base.join("state"));
+        app.model = Model::new(vec![repo.clone(), side.clone()]);
+        antty::disk::list_now(&mut app.model);
+        let oid = |c: char| antty::context::Oid::parse(&c.to_string().repeat(40)).unwrap();
+        for (i, (root, c)) in [(&repo, 'a'), (&side, 'b')].into_iter().enumerate() {
+            let mut batch = ObservationBatch::new(CheckoutId(root.clone()), 1);
+            batch.contexts.push(CheckoutContext {
+                id: ContextId { observer: uuid::Uuid::from_u128(7), sequence: i as u64 + 1 },
+                checkout: CheckoutId(root.clone()),
+                head: HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: Some(oid(c)) },
+                first_observed: ts(0),
+                last_observed: ts(10),
+            });
+            app.model.install_observation(&batch);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        app.rebuild();
+        app.update_layout(Rect::new(0, 0, 80, 24));
+        let request = |rx: &std::sync::mpsc::Receiver<GitRequest>| match rx.try_recv().unwrap() {
+            GitRequest::LoadHistoricalTree { request_id, .. } => request_id,
+            _ => panic!("historical tree request expected"),
+        };
+        let tree = |rel: &str, c| {
+            let entry = TreeEntry { rel: rel.into(), kind: antty::context::PathKind::Regular, mode: 0o100644,
+                content: ContentRef::GitBlob { repo: base.clone(), oid: oid('c') } };
+            Ok(GitAnswer::Tree { label: "x".into(), commit: oid(c), tree: oid('d'), entries: std::sync::Arc::new(vec![entry]) })
+        };
+        history_at(&mut app, 5);
+        assert!(app.handle_git_result(request(&rx), tree("repo-only.rs", 'a')));
+        assert!(app.tree.nodes.iter().any(|n| n.name == "repo-only.rs"));
+        app.retarget_history(1);
+        let pending = request(&rx);
+        assert!(!app.tree.nodes.iter().any(|n| n.name == "repo-only.rs"), "repo's shape never stands in for side's");
+        assert!(screen(&app).contains("Loading tree at"));
+        assert!(app.handle_git_result(pending, tree("shared.rs", 'b')));
+        select_file(&mut app, "shared.rs");
+        command(&mut app, "edit-live");
+        assert!(app.launch.is_none(), "side has no live shared.rs; repo's is not its counterpart");
+        assert!(app.ui.flash.as_deref().unwrap().starts_with("no live file at "));
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn context_scope_change_refits_only_when_its_activity_is_off_screen() {
+        let (mut app, base) = context_app("refit");
+        let width = usize::from(app.layout.gantt_width);
+        app.view.anchor_right(ts(100_000), width);
+        command(&mut app, "scope ref main");
+        assert!(app.view.activity_in_view(width), "a scope whose activity is off-screen is fitted");
+        let origin = app.view.origin;
+        command(&mut app, "scope ref feature");
+        assert_eq!(app.view.origin, origin, "a window that already shows the scope is kept");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn context_picker_marks_and_opens_on_the_applied_scope() {
+        let (mut app, base) = context_app("picker");
+        command(&mut app, "scope ref feature");
+        command(&mut app, "scope");
+        let shown = screen(&app);
+        assert_eq!(shown.matches("· applied").count(), 1, "{shown}");
+        assert!(shown.contains("refs/heads/feature · applied"), "{shown}");
+        assert!(shown.contains("Space expand · q cancel "), "the footer fits at 80 columns: {shown}");
+        app.handle_key(key(KeyCode::Enter));
+        assert!(
+            matches!(&app.spec.activity, ActivityScope::ObservedRef { full_ref, .. } if full_ref == "refs/heads/feature"),
+            "the cursor opens on the applied scope, so Enter keeps it"
+        );
+        command(&mut app, "checkout");
+        assert!(screen(&app).contains("repo · current target"));
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn context_rejected_commands_leave_the_view_unchanged() {
+        let (mut app, base) = context_app("rejected");
+        command(&mut app, "scope ref nope");
+        assert!(app.ui.flash.as_deref().unwrap().starts_with("no recorded activity on refs/heads/nope"));
+        command(&mut app, "tree");
+        assert_eq!(app.ui.flash.as_deref(), Some(antty::cmdline::TREE_USAGE));
+        command(&mut app, "scope outside");
+        assert!(app.spec.is_default(), "outside needs a scope to exclude");
+
+        command(&mut app, "scope ref main");
+        command(&mut app, "scope outside");
+        assert_eq!(node_events(&app, "feat.rs"), vec![1]);
+        assert!(node_events(&app, "main.rs").is_empty() && node_events(&app, "shared.rs").is_empty());
+        command(&mut app, "scope unknown");
+        assert_eq!(node_events(&app, "shared.rs"), vec![2]);
+
+        select_file(&mut app, "shared.rs");
+        app.handle_key(key(KeyCode::Enter));
+        assert!(command(&mut app, "q"), ":q still quits from Detail");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn context_only_the_latest_tree_reply_applies_and_pinned_e_is_read_only() {
+        use antty::git::{ContentRef, GitAnswer, GitRequest, TreeEntry};
+        let (mut app, base) = context_app("tree");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        let tree = |label: &str| {
+            let oid = antty::context::Oid::parse(&"a".repeat(40)).unwrap();
+            let blob = ContentRef::GitBlob { repo: base.clone(), oid: oid.clone() };
+            let entry = TreeEntry { rel: "main.rs".into(), kind: antty::context::PathKind::Regular, mode: 0o100644, content: blob };
+            GitAnswer::Tree { label: label.into(), commit: oid.clone(), tree: oid, entries: std::sync::Arc::new(vec![entry]) }
+        };
+        command(&mut app, "tree ref main");
+        command(&mut app, "tree ref feature");
+        let ids: Vec<u64> = rx
+            .try_iter()
+            .map(|r| match r {
+                GitRequest::ResolveTree { request_id, .. } => request_id,
+                _ => panic!("unexpected Git request"),
+            })
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert!(!app.handle_git_result(ids[0], Ok(tree("main"))), "a superseded reply is ignored");
+        assert_eq!(app.spec.source, TreeSource::Working);
+        assert!(app.handle_git_result(ids[1], Ok(tree("feature"))));
+        assert!(matches!(&app.spec.source, TreeSource::Pinned { label, .. } if label == "feature"));
+        assert!(screen(&app).contains("tree feature @ aaaaaaa [pinned]"));
+        assert!(node_events(&app, "feat.rs").len() == 1, "pinning the shape never filters activity");
+
+        command(&mut app, "tree ref bad");
+        let id = match rx.try_recv().unwrap() {
+            GitRequest::ResolveTree { request_id, .. } => request_id,
+            _ => panic!("unexpected Git request"),
+        };
+        app.handle_git_result(id, Err("unknown revision: bad".into()));
+        assert_eq!(app.ui.flash.as_deref(), Some("unknown revision: bad; tree unchanged"));
+        assert!(matches!(&app.spec.source, TreeSource::Pinned { label, .. } if label == "feature"));
+
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('e')));
+        assert_eq!(app.ui.mode, Mode::Content);
+        assert!(matches!(rx.try_recv().unwrap(), GitRequest::LoadContent { .. }));
+        app.handle_key(key(KeyCode::Char('e')));
+        assert!(app.launch.is_none(), "pinned content never launches an editor");
+        assert_eq!(app.ui.flash.as_deref(), Some("read-only; :edit-live opens the live file"));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.ui.mode, Mode::Normal);
+
+        select_file(&mut app, "feat.rs");
+        app.handle_key(key(KeyCode::Char('e')));
+        assert!(app.ui.flash.as_deref().unwrap().starts_with("not in the pinned tree (feature)"));
+        assert!(app.launch.is_none());
+        command(&mut app, "tree work");
+        assert!(app.spec.is_default());
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn compare_discards_superseded_and_closed_requests() {
+        use antty::git::GitRequest;
+        let (mut app, base) = context_app("compare-late");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        let initial = (app.ui.selected, app.view.origin, app.view.cursor, app.spec.clone());
+        command(&mut app, "compare main work");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.ui.mode, Mode::Compare);
+        assert!(screen(&app).contains("Resolving endpoints"));
+        command(&mut app, "compare ref:feature work");
+        let take = || match rx.try_recv().unwrap() {
+            GitRequest::Compare { request_id, .. } => request_id,
+            _ => panic!("comparison request expected"),
+        };
+        let (old, current) = (take(), take());
+        assert!(!app.handle_git_result(old, Err("stale failure".into())));
+        assert!(!screen(&app).contains("stale failure"));
+        app.handle_key(key(KeyCode::Char('?')));
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.ui.mode, Mode::Compare);
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.ui.mode, Mode::Normal);
+        assert!(!app.handle_git_result(current, Err("late failure".into())));
+        assert_eq!((app.ui.selected, app.view.origin, app.view.cursor, app.spec.clone()), initial);
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn compare_linked_activity_survives_compaction_and_keeps_gantt_position() {
+        use antty::compare::{CompareResult, ComparisonEndpoint, DriftKind, PathRelation};
+        use antty::git::{ContentRef, GitAnswer, GitRequest, TreeEntry};
+        let (mut app, base) = context_app("compare-activity");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        let checkout = CheckoutId(app.model.roots[0].path.clone());
+        let oid = antty::context::Oid::parse(&"a".repeat(40)).unwrap();
+        let endpoint = |label: &str| ComparisonEndpoint::Commit {
+            checkout: checkout.clone(), label: label.into(), commit: oid.clone(), tree: oid.clone(),
+        };
+        let entry = |rel: &str| TreeEntry {
+            rel: rel.into(), kind: antty::context::PathKind::Regular, mode: 0o100644,
+            content: ContentRef::GitBlob { repo: base.clone(), oid: oid.clone() },
+        };
+        let result = CompareResult {
+            a: endpoint("main"), b: endpoint("feature"), unchanged: 0,
+            relations: vec![PathRelation {
+                a: Some(entry("main.rs")), b: Some(entry("feat.rs")), changes: vec![DriftKind::RenameCandidate { similarity: 100 }],
+            }],
+            captures: [None, None], trees: [None, None],
+        };
+        select_file(&mut app, "shared.rs");
+        let initial = (app.ui.selected, app.view.cursor);
+        command(&mut app, "compare main feature");
+        let GitRequest::Compare { request_id, .. } = rx.try_recv().unwrap() else { panic!("comparison request expected") };
+        assert!(app.handle_git_result(request_id, Ok(GitAnswer::Comparison(std::sync::Arc::new(result)))));
+        let shown = screen(&app);
+        assert!(shown.contains("main.rs → feat.rs") && shown.contains("q back"), "{shown}");
+        assert!(!shown.contains("RECORDED ACTIVITY"), "secondary column omitted at 80 columns");
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::InspectPair { request_id: pair_id, .. } = rx.try_recv().unwrap() else { panic!("pair request expected") };
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(app.ui.mode, Mode::CompareDetail, "pair actions wait for content");
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(!app.handle_git_result(pair_id, Err("late pair".into())));
+        app.handle_key(key(KeyCode::Char('a')));
+        let shown = screen(&app);
+        assert!(shown.contains("Recorded activity · main.rs → feat.rs"), "the relation stays named: {shown}");
+        assert!(shown.contains("[A] main @ aaaaaaa · [B] feature @ aaaaaaa · [other] unmatched context"), "{shown}");
+        assert_eq!(ui::detail::resolve_items(&app.as_ref()).len(), 2);
+        app.handle_key(key(KeyCode::Char('e')));
+        assert!(app.launch.is_none());
+        let feat = app.model.events[1].clone();
+        app.model.clear_participant_data(Model::YOU);
+        let mut shifted = feat;
+        shifted.rel = "main.rs".into();
+        app.model.push_event(shifted);
+        app.rebuild();
+        let Some(ui::DetailItem::Event(i)) = ui::detail::selected_item(&app.as_ref()) else { panic!("rebound activity expected") };
+        assert_eq!(app.model.events[i].rel, std::path::Path::new("main.rs"));
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.ui.mode, Mode::Normal);
+        assert_eq!((app.ui.selected, app.view.cursor), initial);
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn compare_moves_require_an_explicit_edge_and_keep_the_active_scope() {
+        let (mut app, base) = context_app("move-menu");
+        let from = app.model.events[0].clone();
+        let sources = [("feat.rs", app.model.events[1].clone()), ("shared.rs", app.model.events[2].clone())];
+        for (path, source) in sources {
+            let target = antty::moves::FileTarget::project(0, path);
+            app.model.push_event(FileEvent {
+                start: source.start, end: source.end, detail: EventDetail::Moved { to: target }, ..from.clone()
+            });
+        }
+        app.rebuild();
+        select_file(&mut app, "main.rs");
+        command(&mut app, "scope ref feature");
+        command(&mut app, "followmoves");
+        assert_eq!(app.ui.mode, Mode::Moves);
+        assert!(screen(&app).contains("outside scope"));
+        app.handle_key(key(KeyCode::Enter));
+        let end = &app.ui.moves.as_ref().unwrap().chain.end().rel;
+        assert_eq!(end.as_path(), std::path::Path::new("feat.rs"));
+        let shown = screen(&app);
+        assert!(shown.contains("Recorded history on this chain"));
+        assert!(shown.contains("repo:main.rs ─recorded move→ repo:feat.rs"), "the breadcrumb keeps the followed evidence: {shown}");
+        app.handle_key(key(KeyCode::Backspace));
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.ui.flash.as_deref().unwrap().contains("outside the active scope"));
+        command(&mut app, "scope");
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.ui.mode, Mode::Moves);
+        assert!(matches!(app.spec.activity, ActivityScope::ObservedRef { .. }));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.ui.mode, Mode::Normal);
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn compare_moves_and_detail_never_name_an_uncertain_watcher_author() {
+        use antty::context::{AttributionEvidence, ObservationEvidence};
+        let (mut app, base) = context_app("uncertain-author");
+        let uncertain = FileEvent {
+            source: TouchSource::Watcher,
+            context: EventContext::Uncertain,
+            observation: Some(ObservationEvidence {
+                observer: uuid::Uuid::from_u128(7),
+                seq: 9,
+                received_at: ts(15),
+                captured_at: None,
+                attribution: AttributionEvidence::TransitionUncertain,
+            }),
+            start: ts(15),
+            end: ts(15),
+            ..app.model.events[0].clone()
+        };
+        app.model.push_event(uncertain);
+        app.rebuild();
+        select_file(&mut app, "main.rs");
+        command(&mut app, "followmoves");
+        let shown = screen(&app);
+        assert!(shown.contains("fs  author uncertain  repo/main.rs") || shown.contains("fs  author uncertain  main.rs"), "{shown}");
+        assert!(!shown.contains("fs  you"), "a transition-uncertain observation never reads as your edit: {shown}");
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Enter));
+        let shown = screen(&app);
+        assert!(shown.contains("author uncertain  fs"), "{shown}");
+        assert!(shown.contains("you  write"), "recorded tool activity keeps its participant: {shown}");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn context_edit_live_refuses_symlinks_and_missing_files() {
+        let (mut app, base) = context_app("edit-live");
+        let root = app.model.roots[0].path.clone();
+        std::os::unix::fs::symlink(root.join("main.rs"), root.join("link.rs")).unwrap();
+        antty::disk::list_now(&mut app.model);
+        app.rebuild();
+        select_file(&mut app, "link.rs");
+        command(&mut app, "edit-live");
+        assert_eq!(app.ui.flash.as_deref(), Some("live path is a symlink, not opened: link.rs"));
+        std::fs::remove_file(root.join("shared.rs")).unwrap();
+        select_file(&mut app, "shared.rs");
+        command(&mut app, "edit-live");
+        assert!(app.ui.flash.as_deref().unwrap().starts_with("no live file at "));
+
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("auth.rs"), "x\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("ext")).unwrap();
+        let event = FileEvent { rel: "ext/auth.rs".into(), ..app.model.events[0].clone() };
+        app.model.push_event(event);
+        app.rebuild();
+        app.handle_key(key(KeyCode::Char('z')));
+        app.handle_key(key(KeyCode::Char('R')));
+        select_file(&mut app, "ext/auth.rs");
+        command(&mut app, "edit-live");
+        assert_eq!(
+            app.ui.flash.as_deref(),
+            Some("live path goes through symlink ext, not opened: ext/auth.rs"),
+            "a symlinked parent directory could lead outside the checkout"
+        );
+        assert!(app.launch.is_none());
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

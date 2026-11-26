@@ -611,7 +611,8 @@ impl App {
             let project = &self.projects[project];
             let info = &project.sessions[session];
             if let Some(model) = self.models.get(&info.file) {
-                tally.add(model, &Subject::All, window, Some(&project.key.path));
+                let all = antty::projection::ActivityProjection::unrestricted(model);
+                tally.add(model, &all, &Subject::All, window, Some(&project.key.path));
             }
             if let Some(bytes) = info.disk
                 && window.is_none_or(|(ws, we)| overlaps(info.bars(), ws, we))
@@ -923,8 +924,7 @@ impl App {
                 before != self.scroll
             }
             WheelPane::Help => {
-                let page = self.layout.help.height.saturating_sub(2);
-                let max = (antty::tui::help_line_count(crate::ui::HELP) as u16).saturating_sub(page);
+                let max = antty::tui::help_max_scroll(crate::ui::HELP, self.layout.help);
                 let Some(scroll) = &mut self.help else { return false };
                 let next = (i64::from((*scroll).min(max)) + delta).clamp(0, i64::from(max)) as u16;
                 next != std::mem::replace(scroll, next)
@@ -1036,8 +1036,7 @@ impl App {
             return self.handle_key_command(key);
         }
         if let Some(scroll) = &mut self.help {
-            let page = self.layout.help.height.saturating_sub(2);
-            if antty::tui::help_key(key, scroll, page, crate::ui::HELP) {
+            if antty::tui::help_key(key, scroll, self.layout.help, crate::ui::HELP) {
                 self.help = None;
                 if key.code == KeyCode::Esc {
                     self.search = None;
@@ -1391,7 +1390,7 @@ mod tests {
             let session = &app.projects[p].sessions[s];
             let mut model = Model::new(vec![session.cwd.clone()]);
             let who = model.get_or_create_participant(&session.file, ParticipantKind::Main, "main".into(), None, None);
-            model.record_tool_call(who, id, tool, at);
+            model.record_tool_call(who, id, tool, at, antty::context::TimeEvidence::Recorded, None);
             model.events.push(FileEvent {
                 who,
                 rel: "src/main.rs".into(),
@@ -1402,6 +1401,12 @@ mod tests {
                 end: at,
                 tool_call_id: Some(id.into()),
                 detail: EventDetail::None,
+                context: Default::default(),
+                time_evidence: antty::context::TimeEvidence::Recorded,
+                content: None,
+                observation: None,
+                rename: None,
+                unavailable_author: None,
             });
             app.models.insert(session.file.clone(), Arc::new(model));
         }

@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Borders};
 
-use antty::model::{Model, ParticipantId, ParticipantKind, TouchKind, Ts};
+use antty::model::{Model, ParticipantId, ParticipantKind, Span, TouchKind, Ts};
 use antty::timeline::Column;
 use antty::tree::Row;
 
@@ -35,6 +35,7 @@ fn glyph_for_row(
 ) -> (char, Option<Color>) {
     match row {
         Row::Section(_) => (' ', None),
+        Row::ContextLane => super::history::lane_glyph(app, bs, be),
         Row::Fold => {
             let mut hits = fold.iter().filter(|(_, lane)| lane.iter().any(|&(s, e)| s < be && e >= bs));
             let Some((main, _)) = hits.next() else { return fold_glyph(0, None) };
@@ -78,18 +79,22 @@ fn glyph_for_participant(
         return (' ', None);
     }
     if pid == Model::YOU {
-        let has_prompt =
-            app.model.prompts.iter().any(|p| p.at >= bs && p.at < be && app.model.session_visible(p.session));
+        let has_prompt = app.model.prompts.iter().enumerate().any(|(i, p)| {
+            p.at >= bs && p.at < be && app.projection.prompt(i) && app.model.session_visible(p.session)
+        });
         if has_prompt {
             return ('●', Some(palette_color(0)));
         }
-        let has_event = app.model.events.iter().any(|e| e.who == Model::YOU && e.start < be && e.end >= bs);
+        let has_event = app.model.events.iter().enumerate().any(|(i, e)| {
+            e.who == Model::YOU && e.start < be && e.end >= bs && app.projection.contains(i)
+        });
         if has_event {
             return ('█', Some(palette_color(0)));
         }
         return (' ', None);
     }
-    let own = app.model.spans.iter().any(|s| s.who == pid && s.start < be && s.end >= bs);
+    let spans = app.projection.spans(app.model);
+    let own = spans.iter().any(|s| s.who == pid && s.start < be && s.end >= bs);
     if own {
         return ('█', Some(color_for(app.model, pid)));
     }
@@ -98,7 +103,7 @@ fn glyph_for_participant(
         && let Some(sidx) = p.session
         && !app.ui.expand.expanded_sessions.contains(&sidx)
     {
-        let child_hit = app.model.spans.iter().any(|s| {
+        let child_hit = spans.iter().any(|s| {
             s.who != pid && s.start < be && s.end >= bs && app.model.participants[s.who.0].session == Some(sidx)
         });
         if child_hit {
@@ -113,10 +118,10 @@ fn glyph_for_node(app: &AppRef, idx: usize, bs: Ts, be: Ts) -> (char, Option<Col
     let mut last_write: Option<(Ts, ParticipantId)> = None;
     let mut last_read: Option<(Ts, ParticipantId)> = None;
     for &ei in &node.events {
-        let e = &app.model.events[ei];
-        if !app.model.event_visible(e) {
+        if !app.projection.visible(app.model, ei) {
             continue;
         }
+        let e = &app.model.events[ei];
         if e.start < be && e.end >= bs {
             match e.kind {
                 TouchKind::Write => {
@@ -141,7 +146,7 @@ fn glyph_for_node(app: &AppRef, idx: usize, bs: Ts, be: Ts) -> (char, Option<Col
     (' ', None)
 }
 
-fn fold_lanes(model: &Model, folded: &[usize], lanes: Option<&[Vec<(Ts, Ts)>]>) -> Vec<FoldLane> {
+fn fold_lanes(model: &Model, spans: &[Span], folded: &[usize], lanes: Option<&[Vec<(Ts, Ts)>]>) -> Vec<FoldLane> {
     if folded.is_empty() {
         return Vec::new();
     }
@@ -159,7 +164,7 @@ fn fold_lanes(model: &Model, folded: &[usize], lanes: Option<&[Vec<(Ts, Ts)>]>) 
             }
         }
     } else {
-        for s in &model.spans {
+        for s in spans {
             if let Some(i) = model.participants[s.who.0].session.and_then(|s| index[s]) {
                 fold[i].1.push((s.start, s.end));
             }
@@ -177,12 +182,12 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
     let buf = f.buffer_mut();
     let lanes = app.model.action_filter.as_ref().map(|_| {
         let mut lanes = vec![Vec::new(); app.model.participants.len()];
-        for e in app.model.events.iter().filter(|e| app.model.event_visible(e)) {
+        for (_, e) in app.projection.visible_events(app.model) {
             lanes[e.who.0].push((e.start, e.end));
         }
         lanes
     });
-    let fold = fold_lanes(app.model, folded, lanes.as_deref());
+    let fold = fold_lanes(app.model, app.projection.spans(app.model), folded, lanes.as_deref());
 
     for r in 0..area.height {
         let row_idx = app.ui.scroll + r as usize;

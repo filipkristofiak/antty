@@ -93,16 +93,19 @@ fn numbered_hunks(diff: &str) -> Option<String> {
 /// Unified diff with `---`/`+++` headers for `e`, for delta's stdin.
 pub fn event_patch(model: &Model, e: &FileEvent) -> Result<String, &'static str> {
     let hunks = match &e.detail {
-        EventDetail::Written { content } => {
-            let prev = model.snapshot_before_with_ts(e.scope, &e.rel, e.start).map_or("", |(_, s)| s);
-            snapshot::unified(prev, content)
-        }
         EventDetail::Fs { diff: Some(d), .. } => d.clone(),
+        EventDetail::Written { .. } | EventDetail::Fs { diff: None, .. } | EventDetail::Removed => {
+            if matches!(e.detail, EventDetail::Removed) && e.content.is_none() {
+                return Err("no diff for this event");
+            }
+            let prev = model.event_before(e).and_then(|s| s.patch_text())
+                .ok_or("baseline unavailable in this context")?;
+            let after = e.after_text().ok_or("result content unavailable in this context")?;
+            snapshot::unified(prev, after)
+        }
         EventDetail::Diff(d) if d.lines().any(|line| line.starts_with("@@")) => d.clone(),
         EventDetail::Diff(d) => numbered_hunks(d).ok_or("no unified diff for this event")?,
-        EventDetail::Fs { diff: None, .. }
-        | EventDetail::Moved { .. }
-        | EventDetail::Removed
+        EventDetail::Moved { .. }
         | EventDetail::Search { .. }
         | EventDetail::None => return Err("no diff for this event"),
     };
@@ -143,6 +146,12 @@ mod tests {
             end: start + chrono::Duration::seconds(1),
             tool_call_id: None,
             detail,
+            context: Default::default(),
+            time_evidence: antty::context::TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
         }
     }
 
@@ -207,10 +216,15 @@ mod tests {
     }
 
     #[test]
-    fn written_file_without_prior_snapshot_is_an_addition() {
+    fn baseline_requires_evidence_for_the_old_side() {
+        use antty::context::{ContentFacts, ContentState};
         let model = Model::new(vec![PathBuf::from("/tmp/x")]);
-        let e = event(EventDetail::Written { content: "x\n".into() });
+        let mut e = event(EventDetail::Written { content: "x\n".into() });
+        assert_eq!(event_patch(&model, &e), Err("baseline unavailable in this context"));
+        assert_eq!(crate::editor::event_line(&model, &e), None);
+        e.content = Some(ContentFacts { before: Some(ContentState::Absent), after: ContentState::Text("x\n".into()) });
         assert!(event_patch(&model, &e).unwrap().contains("+x"));
+        assert_eq!(crate::editor::event_line(&model, &e), Some(1));
     }
 
     #[test]
@@ -221,7 +235,7 @@ mod tests {
         assert_eq!(event_patch(&model, &event(EventDetail::Removed)), Err("no diff for this event"));
         assert_eq!(
             event_patch(&model, &event(EventDetail::Fs { change: FsChange::Modified, diff: None })),
-            Err("no diff for this event")
+            Err("baseline unavailable in this context")
         );
         assert_eq!(event_patch(&model, &event(EventDetail::Diff(String::new()))), Err("no changes to show"));
         assert_eq!(

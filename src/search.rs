@@ -1,4 +1,5 @@
 use crate::model::Model;
+use crate::projection::ActivityProjection;
 use crate::tree::{self, ExpandState, Row, Tree};
 
 pub fn is_match(label: &str, query: &str) -> bool {
@@ -13,7 +14,7 @@ pub fn is_match(label: &str, query: &str) -> bool {
 }
 
 /// Row order with every session and directory open, respecting session and touched-only filters.
-pub fn full_rows(model: &Model, tree: &Tree, touched_only: bool) -> Vec<Row> {
+pub fn full_rows(model: &Model, tree: &Tree, projection: &ActivityProjection, touched_only: bool) -> Vec<Row> {
     let state = ExpandState {
         all_open: true,
         expanded_sessions: (0..model.sessions.len()).collect(),
@@ -21,7 +22,7 @@ pub fn full_rows(model: &Model, tree: &Tree, touched_only: bool) -> Vec<Row> {
         auto_follow: false,
         ..Default::default()
     };
-    tree::build_rows(model, tree, &state)
+    tree::build_rows(model, tree, projection, &state)
 }
 
 /// Pick the next matching full-row index, wrapping when no match remains in the direction.

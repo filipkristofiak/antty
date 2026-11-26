@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::model::{EventDetail, FileEvent, Model, ParticipantId, Scope, TouchKind, TouchSource, Ts};
-use crate::parse::{locate, session_cell_name};
+use crate::context::ContentFacts;
+use crate::model::{EventDetail, Model, Scope, TouchKind, TouchSource};
+use crate::parse::{TranscriptOp, full_text, locate, session_cell_name, write_detail};
 
 #[derive(Default)]
 pub(crate) struct Command {
@@ -481,29 +482,28 @@ fn walk(script: &str, state: &mut State, depth: usize) {
 }
 
 pub(crate) struct ShellCall<'a> {
-    pub(crate) id: &'a str,
+    pub(crate) operation: TranscriptOp<'a>,
     pub(crate) script: &'a str,
     pub(crate) cwd: &'a Path,
     pub(crate) label: &'a str,
     pub(crate) assigns: &'a [(String, String)],
-    pub(crate) start: Ts,
-    pub(crate) end: Ts,
 }
 
-pub(crate) fn push_shell(model: &mut Model, who: ParticipantId, call: ShellCall<'_>) {
+pub(crate) fn push_shell(model: &mut Model, call: ShellCall<'_>) {
+    let who = call.operation.who;
     let mut inline = 0;
     for effect in effects(call.script, call.cwd, call.assigns) {
-        let (source, scope, rel, detail) = match effect {
+        let (source, scope, rel, detail, content) = match effect {
             Effect::Write { target, cwd, content, append } => {
                 let Some((scope @ (Scope::Project(_) | Scope::External | Scope::Session(_)), rel)) =
                     locate(model, who, &target, &cwd)
                 else {
                     continue;
                 };
-                let detail = match (content, append) {
+                let (detail, facts) = match (content, append) {
                     (Some(content), false) => {
-                        model.record_snapshot(scope, &rel, call.end, content.clone());
-                        EventDetail::Written { content }
+                        let after = full_text(Some(&content));
+                        (write_detail(&after, None), Some(ContentFacts { before: None, after }))
                     }
                     (Some(content), true) => {
                         let mut diff = String::with_capacity(content.len());
@@ -514,11 +514,11 @@ pub(crate) fn push_shell(model: &mut Model, who: ParticipantId, call: ShellCall<
                             diff.push('+');
                             diff.push_str(line);
                         }
-                        EventDetail::Diff(diff)
+                        (EventDetail::Diff(diff), None)
                     }
-                    (None, _) => EventDetail::None,
+                    (None, _) => (EventDetail::None, None),
                 };
-                ("shell", scope, rel, detail)
+                ("shell", scope, rel, detail, facts)
             }
             Effect::Inline { ext, body } => {
                 let Some(s) = model.participants[who.0].session else { continue };
@@ -534,21 +534,14 @@ pub(crate) fn push_shell(model: &mut Model, who: ParticipantId, call: ShellCall<
                     .file
                     .with_extension("")
                     .join("shell")
-                    .join(session_cell_name(label, ext, call.start));
-                ("inline", Scope::Session(s), rel, EventDetail::Written { content: body })
+                    .join(session_cell_name(label, ext, call.operation.start));
+                let after = full_text(Some(&body));
+                ("inline", Scope::Session(s), rel, write_detail(&after, None), Some(ContentFacts { before: None, after }))
             }
         };
-        model.events.push(FileEvent {
-            who,
-            rel,
-            scope,
-            kind: TouchKind::Write,
-            source: TouchSource::Tool(source.into()),
-            start: call.start,
-            end: call.end,
-            tool_call_id: Some(call.id.into()),
-            detail,
-        });
+        let mut event = call.operation.event(rel, scope, TouchKind::Write, TouchSource::Tool(source.into()), detail);
+        event.content = content;
+        model.push_event(event);
     }
 }
 

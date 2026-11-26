@@ -14,8 +14,8 @@ antty [OPTIONS]
 | `--omp-dir <OMP_DIR>` | Root directory of omp's session jsonl files (default: `~/.omp/agent/sessions`). |
 | `--claude-dir <CLAUDE_DIR>` | Claude Code projects directory holding its session jsonl files (default: `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`). |
 | `--codex-dir <CODEX_DIR>` | Codex sessions directory holding rollout jsonl files (default: `$CODEX_HOME/sessions`, else `~/.codex/sessions`). |
-| `--state-dir <STATE_DIR>` | Directory used to persist watcher-observed filesystem changes and the binary session index (default: `$XDG_STATE_HOME/antty`, else `~/.local/state/antty`). |
-| `--no-watch` | Disable the live filesystem watcher; FILES is listed once at startup. |
+| `--state-dir <STATE_DIR>` | Directory used to persist recorded checkout evidence and watcher-observed changes (`contexts/`) and the binary session index (default: `$XDG_STATE_HOME/antty`, else `~/.local/state/antty`). |
+| `--no-watch` | Disable the live filesystem watcher and checkout recording; FILES is listed once at startup. Previously recorded history is still shown, but no new interval is recorded. |
 | `--no-mouse` | Disable mouse capture so the terminal handles wheel input and text selection. |
 | `--no-collapse-gaps` | Keep the timeline linear instead of collapsing idle stretches into `~` breaks. |
 | `--idle-gap <IDLE_GAP>` | Idle gap (seconds) used to merge raw activity intervals into spans. Default: 30. |
@@ -32,8 +32,12 @@ The first frame appears while sessions are indexed in the background; the status
 `indexing N/M`, and keys remain available. The binary index under `<state-dir>/index/`
 lets subsequent launches resume at complete-line log offsets. Changed settings, removed or
 overlapping new worktrees, and deleted, truncated or rewritten log tails trigger a cold load.
-Content baselines for watcher diffs are seeded only for `--project`; in other worktrees,
-the first observed change has no diff unless a tool already recorded the file's contents.
+While watching, antty records each checkout's observed Git state (branch/ref, HEAD, staged
+entries) as intervals and captures file contents at startup and after each change or switch.
+A diff uses an earlier version only from the same checkout and interval. Activity
+recorded before observation began, across a branch switch, or with an incomplete timestamp
+has an unknown or uncertain context, and Detail shows `Baseline unavailable in this context`
+instead of comparing it with an unrelated branch's content.
 
 ## Screen layout
 
@@ -95,6 +99,15 @@ and apply. The filter is not saved between launches.
 Detail and full-screen Diff show the command/code behind watcher events attributed to
 a tool-call window, and JSON arguments for MCP calls. The watcher state log retains
 up to 4 KiB of command text (plus a truncation marker); live transcripts take precedence.
+
+For project files, Detail and full-screen Diff also show the checkout, the observed ref and
+full HEAD (or `Context: Unknown` / `Context uncertain`), the capture time for watcher
+changes, and whether the author was established. A watcher change whose author is uncertain
+(Git transition, possible duplicate) or unavailable is listed as `author uncertain` /
+`author unavailable` in Detail, Diff and move history, never under a participant's name.
+Full checkout paths and context and observation IDs follow the change. `D` and `e`'s line
+jump refuse a change whose earlier version is unknown rather than showing the whole file as
+added.
 
 Inferred MOUNTS events are labelled `inferred` and show the shell command that named
 the target. A host-only target has a `$` leaf. Remote effects are not observed:
@@ -170,6 +183,7 @@ terminal still move the selection.
 | --- | --- |
 | `Enter` | open Detail for the selected row |
 | `Enter (Detail)` | full-screen diff of selected event |
+| `Ctrl-d/Ctrl-u (Detail)` | scroll the event text half a pane |
 | `e` | open file in `$EDITOR`, or the parent Neovim when `$NVIM` is set (file rows, Detail, Diff) |
 | `D` | diff of selected event in delta (Detail, Diff); needs delta on PATH |
 
@@ -179,6 +193,86 @@ terminal still move the selection.
 | --- | --- |
 | `s` | session picker |
 | `F` | action filter: show only chosen actions; script-files toggle |
+
+### Branches & tree source
+
+| Key | Action |
+| --- | --- |
+| `:scope` | choose recorded activity: checkout, branch, interval, outside, unknown |
+| `:scope all \| unknown \| outside` | all activity / unknown or uncertain context / the rest |
+| `:scope ref <branch>` | activity recorded on that branch of the target checkout |
+| `:checkout` | choose the target checkout for :scope ref and :tree |
+| `:tree ref <revision>` | FILES shape from a committed tree; activity stays as scoped |
+| `:tree work` | FILES shape from the working tree again |
+| `e (pinned tree)` | read-only committed content; never opens an editor |
+| `:edit-live` | open the live file of the selected row or viewer (no line jump) |
+| `Space/Enter (:scope)` | expand a checkout or branch / apply |
+
+Activity scope and tree source are independent. `:scope` narrows which recorded activity the
+tree, Gantt, Detail, search and stats show; it is the branch where activity was observed, not
+commit reachability, so merging a branch never relabels its activity. `:tree ref` changes only
+the FILES shape: paths with activity but absent from that tree are labelled `activity only`
+(`act only` in a narrow tree pane), not removed. The picker marks the applied scope
+(`· applied`, or `· current target` for `:checkout`) and opens on it. While either is narrowed,
+two lines above the status bar show the target checkout,
+scope and tree, how to reset (`:scope all`, `:tree work`), and how much activity is hidden:
+known activity outside the scope (the selection itself under `:scope outside`), and activity
+with an unknown or uncertain context. With several checkouts the tree names the checkout it
+pins; in the separate view (`w`) the other checkout groups stay live and `e` opens their files
+in the editor. The scoped Gantt is re-fitted when none of its activity is on screen.
+Session-log sizes are omitted from stats while scoped. `w` still only switches merged/separate
+worktrees.
+
+### Compare & moves
+
+| Key | Action |
+| --- | --- |
+| `:compare <A> <B>` | pinned drift in the target checkout; each side ref:<revision> or work (bounded capture) |
+| `Enter (Compare)` | inspect both typed variants and the immutable patch; h/l side, Tab text/patch, D delta |
+| `a (Compare)` | recorded activity on the selected paths: A, B or other (unmatched context) |
+| `:followmoves` | move links of the selected file: tool moves, paired renames, Git candidates |
+| `Enter/Backspace (moves)` | follow the chosen link / undo the last edge; Tab history |
+
+`:compare` resolves both refs once, before any disk read, and pins their commit IDs; `work`
+is a bounded observed capture of the target checkout (tracked and non-ignored untracked
+paths, symlinks never followed, at most 1 MiB per file and 64 MiB in total). The capture is
+refused if HEAD, the index or the file manifest changed while it was read. Moving a ref or
+editing the disk afterwards never changes an open comparison; run `:compare` again to refresh.
+Rows keep both typed variants (`file → dir`, mode, content, only A/B); `rename?` is Git's
+similarity guess between commits, or a unique exact-byte match for a capture, never identity.
+This compares two endpoints; it does not detect merge conflicts. Recorded activity counts as A
+or B only when it happened under a recorded context whose HEAD was that commit (or inside the
+capture's own interval); everything else on those paths is `other`. Linked activity (`a`) is
+titled with its relation and lists the pinned endpoints `[A]`/`[B]` it was matched against.
+Move links are followed one chosen edge at a time; the breadcrumb names each edge's evidence
+(`recorded move`, `paired rename` or a Git similarity candidate), histories are never merged,
+and links outside the active scope are labelled rather than followed.
+
+### History
+
+| Key | Action |
+| --- | --- |
+| `:history` | the target checkout's recorded state at the cursor time; h/l move the instant |
+| `:history at <RFC3339>` | the recorded state at an exact instant, e.g. 2026-01-01T10:14:00Z |
+| `:history off` | back to the live view, previous tree source and idle breaks |
+| `e (history)` | read-only recorded content at the instant (tree, Detail, Diff) |
+| `Enter (context lane)` | recorded intervals, transitions and gaps of the checkout |
+
+`:history` shows one checkout as recorded at the cursor time: the committed tree of the HEAD
+that was observed then (never the latest commit dated before it, never today's disk), plus the
+uncommitted changes recorded in that same interval up to the instant. The strip says
+`Committed tree exact` or `unavailable` and `Uncommitted overlay partial` or `unknown`: watching
+never proves the dirty state complete. Without the committed tree (inside a checkout switch, an
+unrecorded stretch, or a missing object) FILES says `evidenced paths only`. A watched change
+counts from its notification, but its bytes only from the time they were read. Activity after
+the instant is hidden, and other checkouts' files are not listed; `h`/`l` (and other cursor
+motions) move the instant on a linear axis (`c` is off until `:history off`), while Detail
+navigation never moves it. A `checkout context` lane shows recorded intervals (`━`) and switches
+or gaps (`░`); Enter on it opens on the one containing the instant. Content is read-only, even
+for `e` in Detail and Diff; `:edit-live` opens the historical checkout's live file explicitly.
+A selection that disappears follows one unique recorded move in the scrub direction, else its
+nearest surviving directory. `:checkout` switches the checkout without leaving history; `:tree`
+leaves it.
 
 ### Stats
 

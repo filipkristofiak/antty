@@ -28,7 +28,7 @@ Type@1ms `unset TMUX; D=$(mktemp -d "${TMPDIR:-/tmp}/antty-git-demo.XXXXXX") || 
 Enter
 Type@1ms `test -x "$PWD/target/release/antty" && ANTTY_HANDOFF_DIR="$D" rustup run stable cargo test --locked --test git_branches handoff_fixture -- --ignored --exact || exit 1`
 Enter
-Type@1ms `caption=$(printf '1/4  Find a file: /auth.rs  \342\206\222  Enter finds the row  \342\206\222  Enter opens Detail'); t new-session -d -s demo "$PWD/target/release/antty" --project "$D/repo" --omp-dir "$D/omp" --claude-dir "$D/claude" --codex-dir "$D/codex" --state-dir "$D/state" --no-watch \; set-option -g status-style 'fg=#cdd6f4,bg=#313244' \; set-option -g 'status-format[0]' "$caption" && t attach-session -t demo || exit 1`
+Type@1ms `caption='1/4  :context follows the selection  ·  /auth.rs finds the file  ·  Enter opens Detail'; t new-session -d -s demo "$PWD/target/release/antty" --project "$D/repo" --omp-dir "$D/omp" --claude-dir "$D/claude" --codex-dir "$D/codex" --state-dir "$D/state" --no-watch \; set-option -g status-style 'fg=#cdd6f4,bg=#313244' \; set-option -g 'status-format[0]' "$caption" && t attach-session -t demo || exit 1`
 Enter
 Wait+Screen@20s /Extract auth/
 Sleep 500ms
@@ -36,9 +36,14 @@ Show
 
 # 1. Evidence: search and Detail are two separate Enter presses.
 Sleep 2s
+Type ":context"
+Enter
+Wait+Screen@20s /Select a file for context/
+Sleep 1s
 Type "/auth.rs"
 Sleep 900ms
 Enter
+Wait+Screen@20s /Recent observations/
 Sleep 1.8s
 Enter
 Wait+Screen@20s /09:30:00  you  fs modified/
@@ -50,13 +55,14 @@ Enter
 Sleep 300ms
 Show
 Type "G"
-Wait+Screen@20s /Context unknown/
+Wait+Screen@20s /Unknown checkout context/
 Sleep 2.4s
 Type "k"
-Wait+Screen@20s /\+main-edited/
+Wait+Screen@20s /Observed main/
 Sleep 2.6s
 Type "k"
-Wait+Screen@20s /Baseline unavailable in this context/
+Wait+Screen@20s /10:21:04 file contents read/
+Wait+Screen@20s /No reliable baseline/
 Sleep 2.8s
 Type "q"
 
@@ -96,7 +102,7 @@ Sleep 450ms
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '3/4  Compare two commits: a rename percentage is a guess  ·  Enter inspects, a shows activity'`
+Type@1ms `set-option -g 'status-format[0]' '3/4  Git similarity is a candidate  ·  Recorded activity is separate evidence'`
 Enter
 Sleep 300ms
 Show
@@ -108,7 +114,9 @@ Sleep 2s
 Type@200ms "gjjjj"
 Sleep 500ms
 Enter
-Wait+Screen@20s /rename\? 100% · No text changes/
+Wait+Screen@20s /Git similarity 100%/
+Wait+Screen@20s /Recorded tool move/
+Wait+Screen@20s /No text changes/
 Sleep 2.5s
 Type "a"
 Wait+Screen@20s /\[A\] 10:13:59 write/
@@ -147,7 +155,7 @@ Show
 Type ":history at 2026-01-01T10:14:00Z"
 Sleep 650ms
 Enter
-Wait+Screen@20s /Committed tree exact/
+Wait+Screen@20s /Committed tree: exact/
 Sleep 2.5s
 Type "/auth.rs"
 Sleep 650ms
@@ -155,6 +163,7 @@ Enter
 Sleep 650ms
 Type "e"
 Wait+Screen@20s /main-edited/
+Wait+Screen@20s /Recorded bytes · available/
 Sleep 2.5s
 Type "q"
 Sleep 350ms
@@ -168,7 +177,7 @@ Show
 Type ":history at 2026-01-01T10:20:30Z"
 Sleep 650ms
 Enter
-Wait+Screen@20s /Committed tree unavailable/
+Wait+Screen@20s /Committed tree: unavailable/
 Sleep 2.6s
 Type "?"
 Wait+Screen@20s /coverage gap · blank/

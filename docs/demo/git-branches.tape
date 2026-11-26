@@ -1,0 +1,197 @@
+# Re-record from the Git-branches worktree root with MesloLGS Nerd Font Mono installed:
+#   rustup run stable cargo build --release --locked
+#   rustup run stable cargo test --locked --test git_branches --no-run
+#   vhs validate docs/demo/git-branches.tape
+#   TMPDIR=/tmp vhs docs/demo/git-branches.tape
+# The short TMPDIR keeps checkout paths on one line in Detail.
+# Reject any render with a timed-out screen wait ("Pattern not found" in VHS output).
+Output docs/demo/git-branches.gif
+Require tmux
+Require rustup
+
+Set Shell "bash"
+Set FontFamily "MesloLGS Nerd Font Mono"
+Set FontSize 14
+Set Width 1280
+Set Height 760
+Set Padding 12
+Set Theme "Catppuccin Mocha"
+Set TypingSpeed 65ms
+Set Framerate 12
+Set CursorBlink false
+Env TZ "UTC"
+Env NO_COLOR ""
+
+# The EXIT trap owns only this fresh fixture and its isolated tmux server.
+Hide
+Type@1ms `unset TMUX; D=$(mktemp -d "${TMPDIR:-/tmp}/antty-git-demo.XXXXXX") || exit 1; t() { tmux -S "$D/tmux.sock" -f /dev/null "$@"; }; trap 't kill-server 2>/dev/null || :; rm -rf "$D"' EXIT`
+Enter
+Type@1ms `test -x "$PWD/target/release/antty" && ANTTY_HANDOFF_DIR="$D" rustup run stable cargo test --locked --test git_branches handoff_fixture -- --ignored --exact || exit 1`
+Enter
+Type@1ms `caption=$(printf '1/4  Find a file: /auth.rs  \342\206\222  Enter finds the row  \342\206\222  Enter opens Detail'); t new-session -d -s demo "$PWD/target/release/antty" --project "$D/repo" --omp-dir "$D/omp" --claude-dir "$D/claude" --codex-dir "$D/codex" --state-dir "$D/state" --no-watch \; set-option -g status-style 'fg=#cdd6f4,bg=#313244' \; set-option -g 'status-format[0]' "$caption" && t attach-session -t demo || exit 1`
+Enter
+Wait+Screen@20s /Extract auth/
+Sleep 500ms
+Show
+
+# 1. Evidence: search and Detail are two separate Enter presses.
+Sleep 2s
+Type "/auth.rs"
+Sleep 900ms
+Enter
+Sleep 1.8s
+Enter
+Wait+Screen@20s /09:30:00  you  fs modified/
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '1/4  G goes to the oldest event · k moves newer · a switch can leave no reliable baseline'`
+Enter
+Sleep 300ms
+Show
+Type "G"
+Wait+Screen@20s /Context unknown/
+Sleep 2.4s
+Type "k"
+Wait+Screen@20s /\+main-edited/
+Sleep 2.6s
+Type "k"
+Wait+Screen@20s /Baseline unavailable in this context/
+Sleep 2.8s
+Type "q"
+
+# 2. A path can have scoped activity without being in the pinned tree.
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '2/4  Scope filters events; tree picks the files to display  ·  Search /index.rs'`
+Enter
+Sleep 300ms
+Show
+Type ":scope ref feat/auth"
+Sleep 600ms
+Enter
+Wait+Screen@20s /scope repo feat.auth/
+Sleep 600ms
+Type ":tree ref main"
+Sleep 600ms
+Enter
+Wait+Screen@20s /\[pinned\]/
+Sleep 1.8s
+Type "/index.rs"
+Sleep 650ms
+Enter
+Wait+Screen@20s /index\.rs · (activity|act) only/
+Sleep 2.6s
+Type ":scope all"
+Sleep 450ms
+Enter
+Sleep 350ms
+Type ":tree work"
+Sleep 450ms
+Enter
+Sleep 450ms
+
+# 3. The fixture has five comparison rows; the rename candidate is fifth.
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '3/4  Compare two commits: a rename percentage is a guess  ·  Enter inspects, a shows activity'`
+Enter
+Sleep 300ms
+Show
+Type ":compare ref:main ref:feat/auth"
+Sleep 650ms
+Enter
+Wait+Screen@20s /rename\? 100%/
+Sleep 2s
+Type@200ms "gjjjj"
+Sleep 500ms
+Enter
+Wait+Screen@20s /rename\? 100% · No text changes/
+Sleep 2.5s
+Type "a"
+Wait+Screen@20s /\[A\] 10:13:59 write/
+Sleep 2.5s
+Type@275ms "qqq"
+Sleep 400ms
+Type "/auth.rs"
+Sleep 650ms
+Enter
+Sleep 650ms
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '3/4  Move links: recorded tool move vs Git candidate  ·  Tab focuses history'`
+Enter
+Sleep 300ms
+Show
+Type ":followmoves"
+Sleep 650ms
+Enter
+Wait+Screen@20s /Git similarity 100% candidate/
+Sleep 2.4s
+Tab
+Wait+Screen@20s /scroll history · Tab links/
+Sleep 2s
+Type "q"
+
+# 4. Read the recorded bytes, then visit an uncertain checkout interval.
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '4/4  Look back at 10:14 UTC  ·  e reads recorded content, not the live file'`
+Enter
+Sleep 300ms
+Show
+Type ":history at 2026-01-01T10:14:00Z"
+Sleep 650ms
+Enter
+Wait+Screen@20s /Committed tree exact/
+Sleep 2.5s
+Type "/auth.rs"
+Sleep 650ms
+Enter
+Sleep 650ms
+Type "e"
+Wait+Screen@20s /main-edited/
+Sleep 2.5s
+Type "q"
+Sleep 350ms
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '4/4  During the switch the tree is unavailable  ·  ? opens the history legend'`
+Enter
+Sleep 300ms
+Show
+Type ":history at 2026-01-01T10:20:30Z"
+Sleep 650ms
+Enter
+Wait+Screen@20s /Committed tree unavailable/
+Sleep 2.6s
+Type "?"
+Wait+Screen@20s /coverage gap · blank/
+Sleep 2.5s
+Type "q"
+Sleep 350ms
+Type ":history off"
+Sleep 650ms
+Enter
+Wait+Screen@20s /history off: live view restored/
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '4/4  History off  ·  Back to the live timeline'`
+Enter
+Sleep 300ms
+Show
+Sleep 2.3s
+
+Hide
+Type ":q"
+Enter
+Sleep 500ms
+Type@1ms "exit"
+Enter
+Sleep 300ms

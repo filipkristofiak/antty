@@ -9,6 +9,7 @@ plus `formi`, an overview of every project with agent sessions.
 - Per-file activity rows, merged across Git worktrees
 - Filesystem-watcher attribution of changes to tool calls, with diffs
 - Tool-call stats and an action filter (edits, evals, web, MCP, …)
+- [Watch the Git features](docs/usage.md#watch-the-git-features): scope, compare, move links, and recorded history (feature build)
 
 ## formi
 

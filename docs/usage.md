@@ -196,6 +196,19 @@ For checkout paths, both `e` and `:edit-live` refuse symlinks, including symlink
 | `s` | session picker |
 | `F` | action filter: show only chosen actions; script-files toggle |
 
+### Watch the Git features
+
+This tour follows `auth.rs` through a checkout switch and a move using the Git-branches feature build, not the older tagged Quick start release.
+
+![Animated antty walkthrough: search for auth.rs, inspect checkout evidence, compare branches and revisit recorded history](demo/git-branches.gif)
+
+[Open the animation at full size](demo/git-branches.gif) · [VHS source](demo/git-branches.tape)
+
+1. **Evidence.** Type `/auth.rs` **inside antty**: the first Enter finds the row; the second opens Detail. The tour shows an unknown checkout context, a confirmed `main` write, and a switch with no reliable baseline.
+2. **Activity and tree.** Scope to `feat/auth` and pin `main`'s tree. `index.rs` is marked `activity only`: it had activity on the feature branch but is absent from `main`'s tree.
+3. **Comparison and moves.** `rename? 100%` is Git's similarity guess, not proof of identity. The comparison links A/B activity, and move links show the recorded tool move separately from the Git candidate.
+4. **History.** At 10:14 UTC, the committed tree is exact, the overlay is partial, and `e` shows the recorded `main-edited` content read-only. During the switch the tree is unavailable; `:history off` returns to the live timeline.
+
 ### Branches & tree source
 
 | Key | Action |

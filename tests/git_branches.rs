@@ -623,8 +623,8 @@ fn write_handoff_fixture(dir: &Path) -> serde_json::Value {
             repo.display(), dir.join("omp").display(), dir.join("claude").display(), dir.join("codex").display(), state.display()
         ),
         "phase1_checks": [
-            "/src/auth.rs Enter: the 10:14 write shows -main-baseline +main-edited, observed ref refs/heads/main",
-            "/packages/auth/index.rs Enter: the 10:27 write shows -feature-baseline +feature-edited",
+            "/auth.rs, Enter to find the row, then Enter to open Detail: the 10:14 write shows -main-baseline +main-edited, observed ref refs/heads/main",
+            "/index.rs, Enter to find the row, then Enter to open Detail: the 10:27 write shows -feature-baseline +feature-edited",
             "src/auth.rs 10:20:30 fs modified: Context uncertain: checkout state changed or was unobserved during this operation; Baseline unavailable in this context; D refuses",
             "src/auth.rs 09:30 fs event: Context unknown: no recorded context for this operation; legacy diff shown",
         ],

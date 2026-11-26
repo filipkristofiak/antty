@@ -35,13 +35,15 @@ pub const SECTIONS: antty::tui::HelpSections = &[
     (
         "Tree",
         &[
-            ("Space/za", "toggle dir/session; on a file: collapse its dir"),
-            ("zo/zc", "open/close; zc on a file or closed dir: its parent"),
+            ("Space/za", "toggle dir/session or branch overflow; on a file: collapse its dir"),
+            ("zo/zc", "open/close dir/session or branch overflow; zc on a file or closed dir: its parent"),
             ("zO/zC", "open/close recursively"),
             ("zM/zR", "collapse/expand all dirs"),
             ("a", "auto-expand the focused session's files on/off"),
             ("T", "touched-only"),
             ("p", "fold older sessions into one row on/off; Enter on the fold row shows all"),
+            ("b", "branch lanes on/off; Enter on +N more opens the rest"),
+            ("activity marks", "█ write · r read · ░ switching · ▒ gap · ? unassigned · ≋ mixed · ⎇ worktree start"),
             ("w", "worktrees: merged/separate FILES view"),
         ],
     ),
@@ -94,7 +96,7 @@ pub const SECTIONS: antty::tui::HelpSections = &[
             ("0/$, t (history)", "move the instant like the cursor; $ and t go to now"),
             ("e (history)", "read-only recorded content at the instant (tree, Detail, Diff)"),
             ("Enter (context lane)", "recorded intervals, transitions and gaps of the checkout"),
-            ("context lane", "━ recorded interval (one colour each) · ░ checkout changing or coverage gap · blank: nothing recorded; bounds, not exact switch times"),
+            ("context lane", "━ recorded · ░ checkout-state transition · ▒ gap · ≋ mixed · blank: nothing recorded; bounds, not exact switch times"),
         ],
     ),
     (

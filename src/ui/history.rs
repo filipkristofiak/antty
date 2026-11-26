@@ -2,15 +2,18 @@
 
 use std::sync::Arc;
 
+use antty::branches::{branch_switch, local_branch};
 use antty::context::{CheckoutId, EventContext, HeadState, Oid};
 use antty::git::TreeEntry;
 use antty::history::{BaseCoverage, HistoricalProjection, HistoricalSpec, OverlayCoverage};
 use antty::model::{Model, Ts};
 use antty::projection::TreeSource;
+use antty::timeline::Column;
 use antty::tree::NodeKey;
 use ratatui::style::Color;
 
 use super::AppRef;
+use super::compare::safe;
 
 /// The committed tree for the requested instant.
 #[derive(Debug, Clone)]
@@ -65,15 +68,28 @@ fn head_text(model: &Model, context: EventContext) -> String {
     match context {
         EventContext::Observed(id) => match model.context_history.contexts.get(&id).map(|c| &c.head) {
             Some(HeadState::Symbolic { full_ref, commit: Some(c) }) => {
-                format!("observed {} · HEAD {}", full_ref.strip_prefix("refs/heads/").unwrap_or(full_ref), &c.as_str()[..7])
+                format!("observed {} · HEAD {}", display_ref(full_ref), &c.as_str()[..7])
             }
-            Some(HeadState::Symbolic { full_ref, commit: None }) => format!("observed {full_ref} · unborn HEAD"),
+            Some(HeadState::Symbolic { full_ref, commit: None }) => format!("observed {} · unborn HEAD", display_ref(full_ref)),
             Some(HeadState::Detached(c)) => format!("observed detached HEAD {}", &c.as_str()[..7]),
             Some(HeadState::NonGit) => "not a Git checkout".into(),
             None => "context unavailable".into(),
         },
         EventContext::Uncertain => "context uncertain (checkout changing)".into(),
         EventContext::Unknown => "no recorded context".into(),
+    }
+}
+
+pub(super) fn display_ref(full_ref: &str) -> String {
+    safe(full_ref.strip_prefix("refs/heads/").filter(|short| !short.is_empty()).unwrap_or(full_ref))
+}
+
+pub(super) fn interval(start: Ts, end: Ts) -> String {
+    let (a, b) = (start.with_timezone(&chrono::Local), end.with_timezone(&chrono::Local));
+    if a.date_naive() == b.date_naive() {
+        format!("{}–{}", a.format("%H:%M:%S"), b.format("%H:%M:%S"))
+    } else {
+        format!("{}–{}", a.format("%Y-%m-%d %H:%M:%S"), b.format("%Y-%m-%d %H:%M:%S"))
     }
 }
 
@@ -123,7 +139,8 @@ pub struct CoverageItem {
 
 /// Recorded intervals, transitions and gaps of the historical checkout, oldest first.
 pub fn coverage(model: &Model, checkout: &CheckoutId) -> Vec<CoverageItem> {
-    let here = |c: &CheckoutId| model.checkout_root(c) == model.checkout_root(checkout);
+    let root = model.checkout_root(checkout);
+    let here = |c: &CheckoutId| root.is_some() && model.checkout_root(c) == root;
     let mut items: Vec<CoverageItem> = model.context_history.contexts.values().filter(|c| here(&c.checkout))
         .map(|c| {
             let head = head_text(model, EventContext::Observed(c.id));
@@ -143,8 +160,14 @@ pub fn coverage(model: &Model, checkout: &CheckoutId) -> Vec<CoverageItem> {
             end: t.latest,
             observed: false,
             short: "checkout changing".into(),
-            long: format!("checkout changing · switch happened between {} and {} (bounds, not an exact time)",
-                hms(t.earliest), hms(t.latest)),
+            long: if branch_switch(model, t).is_some() {
+                let (a, b) = if t.earliest.with_timezone(&chrono::Local).date_naive() == t.latest.with_timezone(&chrono::Local).date_naive() {
+                    (hms(t.earliest), hms(t.latest))
+                } else { (stamp(t.earliest), stamp(t.latest)) };
+                format!("checkout changing · switch happened between {a} and {b} (bounds, not an exact time)")
+            } else {
+                format!("checkout-state transition · {} (bounds, not an exact time)", interval(t.earliest, t.latest))
+            },
             transition: Some(index),
         }));
     items.extend(model.context_history.gaps.iter().filter(|g| here(&g.checkout))
@@ -160,18 +183,42 @@ pub fn coverage(model: &Model, checkout: &CheckoutId) -> Vec<CoverageItem> {
     items
 }
 
-/// One context-lane cell: observed intervals as `━` (one hue per interval), transitions and
-/// gaps as `░`, nothing where no observation was recorded. Monochrome keeps the glyphs.
-pub fn lane_glyph(app: &AppRef, bs: Ts, be: Ts) -> (char, Option<Color>) {
-    let Some(spec) = app.spec.history.as_ref() else { return (' ', None) };
+/// Project intervals onto the time columns once. Observed keys are compared by
+/// raw name, not hue; gap and transition overlays have explicit precedence.
+pub(super) fn lane_cells(app: &AppRef, checkout: &CheckoutId, columns: &[Column]) -> Vec<(char, Option<Color>)> {
+    let mut marks = vec![(' ', None); columns.len()];
+    let Some(root) = app.model.checkout_root(checkout) else { return marks };
     let history = &app.model.context_history;
-    let here = |c: &CheckoutId| app.model.checkout_root(c) == app.model.checkout_root(&spec.checkout);
-    if history.transitions.iter().any(|t| here(&t.checkout) && t.earliest < be && t.latest > bs)
-        || history.gaps.iter().any(|g| here(&g.checkout) && g.start < be && g.end.is_none_or(|e| e > bs))
-    {
-        return ('░', Some(Color::DarkGray));
+    let here = |c: &CheckoutId| app.model.checkout_root(c) == Some(root);
+    let times: Vec<_> = columns.iter().enumerate().filter_map(|(col, column)| match *column {
+        Column::Time { start, end } => Some((col, start, end)),
+        _ => None,
+    }).collect();
+    let hits = |first, last: Option<Ts>, inclusive| {
+        let from = times.partition_point(|&(_, _, end)| end <= first);
+        let to = times.partition_point(|&(_, start, _)| last.is_none_or(|last| start < last || (inclusive && start == last)));
+        times[from..from.max(to)].iter().map(|&(col, _, _)| col)
+    };
+    let root_key = (app.ui.files_view == antty::tree::FilesView::Separate).then_some(root);
+    let mut keys = vec![None; columns.len()];
+    for c in history.contexts.values().filter(|c| here(&c.checkout) && c.first_observed <= c.last_observed) {
+        let name = local_branch(c);
+        let hue = name.map(|name| super::gantt_pane::branch_color(app.model, name, root_key));
+        for col in hits(c.first_observed, Some(c.last_observed), true) {
+            if marks[col].0 == ' ' {
+                keys[col] = name;
+                marks[col] = ('━', hue.or(Some(Color::DarkGray)));
+            } else if keys[col] != name {
+                marks[col] = ('≋', Some(Color::DarkGray));
+            }
+        }
     }
-    history.contexts.values()
-        .find(|c| here(&c.checkout) && c.first_observed < be && c.last_observed >= bs)
-        .map_or((' ', None), |c| ('━', Some(super::palette_color(c.id.sequence as usize))))
+    for t in history.transitions.iter().filter(|t| here(&t.checkout) && t.earliest < t.latest) {
+        if !antty::branches::valid_transition(app.model, t) { continue; }
+        for col in hits(t.earliest, Some(t.latest), false) { marks[col] = ('░', Some(Color::DarkGray)); }
+    }
+    for g in history.gaps.iter().filter(|g| here(&g.checkout) && g.end.is_none_or(|end| g.start < end)) {
+        for col in hits(g.start, g.end, false) { marks[col] = ('▒', Some(Color::DarkGray)); }
+    }
+    marks
 }

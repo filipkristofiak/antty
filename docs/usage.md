@@ -43,6 +43,10 @@ instead of comparing it with an unrelated branch's content.
 
 Left pane, top to bottom:
 
+- `BRANCHES` — recorded work by observed local branch, plus one `? Unassigned` lane.
+  `b` toggles the band; Enter on `+N more` opens lanes beyond the first six named lanes.
+  The merged view groups by branch name; `w` qualifies names by checkout. Enter on a lane
+  lists its recorded events. These are observations, not commits or merges.
 - `PARTICIPANTS` — you, plus each session (and its subagents), most recently active first.
   Up to 12 sessions show as rows (fewer on short terminals to leave room for 10 FILES rows).
   Sessions active in the last 2 hours always show. Older ones fold into one `⋯ N older` row
@@ -54,6 +58,10 @@ Left pane, top to bottom:
 - `MCP` — tool calls grouped by server, then tool
 
 Right pane: the Gantt timeline, aligned with the left-pane rows.
+Activity marks: `█` write, `r` read, `░` switching, `▒` gap, `?` unassigned,
+`≋` mixed, `⎇` worktree start. In merged FILES, `work ⎇ repo,side` describes the
+checkouts with visible activity; the separate `⎇ side` suffix describes presence on disk.
+With lanes off, file bars use participant colours and still show `r` for reads.
 `i` adds a stats panel on the far right (hidden below 110 columns).
 Runs of six or more columns idle across all visible sessions collapse into three display columns (` ~ `) by default, with the marker centered between two blank columns. The header shows `~<duration>` when it fits; closely spaced breaks retain a bare `~` rather than a truncated duration. Press `c` to toggle collapsing without moving the time cursor.
 
@@ -168,13 +176,14 @@ terminal still move the selection.
 
 | Key | Action |
 | --- | --- |
-| `Space/za` | toggle dir/session; on a file: collapse its dir |
-| `zo/zc` | open/close; zc on a file or closed dir: its parent |
+| `Space/za` | toggle dir/session or branch overflow; on a file: collapse its dir |
+| `zo/zc` | open/close dir/session or branch overflow; zc on a file or closed dir: its parent |
 | `zO/zC` | open/close recursively |
 | `zM/zR` | collapse/expand all dirs |
 | `a` | auto-expand the focused session's files on/off |
 | `T` | touched-only |
 | `p` | fold older sessions into one row on/off; Enter on the fold row shows all |
+| `b` | branch lanes on/off; Enter on `+N more` opens the rest |
 | `w` | worktrees: merged/separate FILES view |
 
 ### Detail & diffs
@@ -302,9 +311,9 @@ unrecorded stretch, or a missing object) FILES says `evidenced paths only`. A wa
 counts from its notification, but its bytes only from the time they were read. Activity after
 the instant is hidden, and other checkouts' files are not listed; `h`/`l` (and other cursor
 motions) move the instant on a linear axis (`c` is off until `:history off`), while Detail
-navigation never moves it. The checkout-context lane shows recorded intervals (`━`, one colour
-each), switches or gaps (`░`), and blanks where nothing was recorded. It shows bounds, not exact
-switch times. Enter on it opens on the interval containing the instant. Content is read-only,
+navigation never moves it. The checkout-context lane shows recorded coverage (`━`), checkout-state
+transitions (`░`), gaps (`▒`), mixed coverage (`≋`), and blanks where nothing was recorded.
+It shows bounds, not exact switch times. Enter on it opens on the interval containing the instant. Content is read-only,
 even for `e` in Detail and Diff; `:edit-live` opens the historical checkout's live file explicitly.
 A selection that disappears follows one unique recorded move in the scrub direction, else its
 nearest surviving directory. `:checkout` switches the checkout without leaving history; `:tree`

@@ -46,7 +46,7 @@ Enter
 Wait+Screen@20s /Recent observations/
 Sleep 1.8s
 Enter
-Wait+Screen@20s /09:30:00  you  fs modified/
+Wait+Screen@20s /09:30:00  \? unknown  you  fs modified/
 Hide
 Ctrl+b
 Type ":"
@@ -180,7 +180,7 @@ Enter
 Wait+Screen@20s /Committed tree: unavailable/
 Sleep 2.6s
 Type "?"
-Wait+Screen@20s /coverage gap · blank/
+Wait+Screen@20s /gap · ≋ mixed/
 Sleep 2.5s
 Type "q"
 Sleep 350ms

@@ -1,6 +1,7 @@
 //! Session discovery, ingestion and the core model behind the antty TUI.
 
 pub mod attrib;
+pub mod branches;
 mod claude;
 pub mod cmdline;
 mod codex;

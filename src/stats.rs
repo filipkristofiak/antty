@@ -37,7 +37,7 @@ pub fn subject_for(model: &Model, tree: &Tree, row: Option<Row>) -> (String, Sub
     let Some(row) = row else { return ("all".into(), Subject::All) };
     let mut events = match row {
         // The context lane is coverage evidence, never file activity.
-        Row::Fold | Row::ContextLane => return ("all".into(), Subject::All),
+        Row::Fold | Row::ContextLane | Row::Branch(_) | Row::BranchFold => return ("all".into(), Subject::All),
         Row::Section(name) => {
             let roots = match name {
                 "files" => &tree.files,

@@ -135,7 +135,7 @@ pub fn rows(model: &Model, picker: &ContextPicker, current: &ActivityScope) -> V
                 label: format!(
                     "{}{}",
                     if open { "▾ " } else { "▸ " },
-                    full_ref.as_deref().unwrap_or("detached or non-Git HEAD")
+                    full_ref.as_deref().map_or_else(|| "detached or non-Git HEAD".into(), super::history::display_ref)
                 ),
                 count: Some(members.iter().map(|c| count(&c.id)).sum()),
                 group: Some(group),

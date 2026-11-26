@@ -459,6 +459,7 @@ impl Model {
             && let Some(root) = self.roots.iter_mut().find(|root| root.path == canonical)
         {
             root.aliases.push(cwd.to_path_buf());
+            self.revision += 1;
         }
     }
 

@@ -1,10 +1,11 @@
 use std::path::Path;
 use std::os::unix::ffi::OsStrExt;
 
-use antty::context::{CheckoutContext, CheckoutTransition, CoverageGap, EventContext, HeadState, TimeEvidence, TransitionReason};
+use antty::branches::{BoundsEvidence, branch_switch, classify_bounds, local_branch, recorded_event};
+use antty::context::{EventContext, HeadState, TimeEvidence};
 use antty::git::ContentRef;
 use antty::history::{BaseCoverage, OverlayCoverage};
-use antty::model::{FileEvent, Model, Scope, Ts};
+use antty::model::{Model, Scope, Ts};
 use antty::tree::{NodeKey, Row};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -52,7 +53,7 @@ fn checkout(model: &Model, root: usize) -> String {
 
 fn head(model: &Model, id: Option<antty::context::ContextId>) -> String {
     match id.and_then(|id| model.context_history.contexts.get(&id)).map(|c| &c.head) {
-        Some(HeadState::Symbolic { full_ref, .. }) => safe(full_ref.strip_prefix("refs/heads/").unwrap_or(full_ref)),
+        Some(HeadState::Symbolic { full_ref, .. }) => super::history::display_ref(full_ref),
         Some(HeadState::Detached(oid)) => format!("detached {}", &oid.as_str()[..7]),
         Some(HeadState::NonGit) => "non-Git".into(),
         None => "unknown ref".into(),
@@ -128,11 +129,9 @@ fn live(app: &AppRef, width: usize) -> Vec<String> {
     if earlier > 0 { lines.push(format!("{earlier} earlier observations")); }
     for &(at, i) in &recent.indices {
         let e = &app.model.events[i];
-        let mark = match e.context { EventContext::Observed(_) => '━', EventContext::Uncertain => '░', EventContext::Unknown => '·' };
-        lines.push(format!("{mark} {} {}", clock(at, latest), safe(&super::detail::event_kind_label(e))));
-        if recent.multiple && let Scope::Project(root) = e.scope {
-            lines.push(format!("  {}", checkout(app.model, root)));
-        }
+        let branch = super::detail::event_branch(app, i);
+        lines.push(format!("{}  {branch}  {}  {}", clock(at, latest),
+            safe(&super::detail::author_label(app.model, e)), safe(&super::detail::event_kind_label(e))));
     }
     lines.push("Enter  inspect events".into());
     lines
@@ -157,64 +156,6 @@ fn recent(app: &AppRef, key: (u64, usize)) -> Recent {
         }
     }
     recent
-}
-
-pub(super) enum BoundsEvidence<'a> {
-    Observed(&'a CheckoutContext),
-    Gap(&'a CoverageGap),
-    Switch(&'a CheckoutTransition),
-    Ambiguous,
-    Unknown,
-}
-
-pub(super) fn recorded_event(e: &FileEvent) -> Option<(usize, EventContext, (Ts, Ts))> {
-    let (Scope::Project(root), TimeEvidence::Recorded) = (e.scope, e.time_evidence) else { return None };
-    let range = e.observation.as_ref().map_or((e.start, e.end), |o| (o.received_at, o.received_at));
-    Some((root, e.context, range))
-}
-
-pub(super) fn classify_bounds(model: &Model, root: usize, context: EventContext, range: (Ts, Ts)) -> BoundsEvidence<'_> {
-    let (start, end) = range;
-    let journal = &model.context_history;
-    let here = |checkout: &_| model.checkout_root(checkout) == Some(root);
-    let overlaps = |first, last: Option<Ts>| end > first && last.is_none_or(|last| first < last && start < last);
-    if let EventContext::Observed(id) = context
-        && let Some(c) = journal.contexts.get(&id).filter(|c| here(&c.checkout))
-    {
-        return BoundsEvidence::Observed(c);
-    }
-    if let Some(gap) = journal.gaps.iter().find(|g| here(&g.checkout) && overlaps(g.start, g.end)) {
-        return BoundsEvidence::Gap(gap);
-    }
-    if context == EventContext::Uncertain {
-        let mut matching = journal.transitions.iter().filter(|t| here(&t.checkout) && overlaps(t.earliest, Some(t.latest)));
-        if let Some(t) = matching.next()
-            && matching.next().is_none()
-            && t.reason == TransitionReason::HeadChanged
-            && [t.from, t.to].into_iter().all(|id| id.and_then(|id| journal.contexts.get(&id)).is_some_and(|c| here(&c.checkout)))
-        {
-            return BoundsEvidence::Switch(t);
-        }
-        return BoundsEvidence::Ambiguous;
-    }
-    BoundsEvidence::Unknown
-}
-
-fn local_branch(context: &CheckoutContext) -> Option<&str> {
-    let HeadState::Symbolic { full_ref, .. } = &context.head else { return None };
-    full_ref.strip_prefix("refs/heads/").filter(|name| !name.is_empty())
-}
-
-pub(super) fn branch_switch<'a>(model: &'a Model, t: &CheckoutTransition) -> Option<(&'a str, &'a str)> {
-    if t.reason != TransitionReason::HeadChanged { return None; }
-    let root = model.checkout_root(&t.checkout)?;
-    let endpoint = |id| {
-        let context = model.context_history.contexts.get(&id)?;
-        (model.checkout_root(&context.checkout) == Some(root)).then_some(context)
-    };
-    let from = local_branch(endpoint(t.from?)?)?;
-    let to = local_branch(endpoint(t.to?)?)?;
-    (from != to).then_some((from, to))
 }
 
 fn branch_name(name: &str, bold: bool) -> Span<'static> {
@@ -255,12 +196,14 @@ fn bounds_lines(model: &Model, evidence: BoundsEvidence<'_>, (start, end): (Ts, 
             ];
             rows.sort_by_key(|(at, _, _)| *at);
             let mut lines = Vec::new();
-            if heading { lines.push("░ Uncertain switch interval".into()); }
+            if heading {
+                lines.push(if branch_switch(model, t).is_some() { "░ Uncertain switch interval" } else { "? Uncertain checkout-state interval" }.into());
+            }
             lines.extend(rows.into_iter().map(|(at, label, glyph)| format!("{glyph} {} {label}", clock(at, end))));
             lines
         }
         BoundsEvidence::Ambiguous => vec!["░ Ambiguous checkout context".into(), mark],
-        BoundsEvidence::Unknown => vec!["Unknown checkout context".into(), mark],
+        BoundsEvidence::Unknown | BoundsEvidence::NotApplicable => vec!["Unknown checkout context".into(), mark],
     }
 }
 
@@ -272,8 +215,8 @@ fn event_evidence(app: &AppRef, i: usize) -> EventEvidence {
     let lines = &mut result.rows;
     lines.push(stamp(callback));
     let marker = if e.observation.is_some() { "change reported" } else { "operation" };
-    if let Some((root, context, range)) = recorded_event(e) {
-        let evidence = classify_bounds(app.model, root, context, range);
+    if let Some((_, context, range)) = recorded_event(e) {
+        let evidence = app.branches.evidence(app.model, i);
         let mut keep_heading = true;
         if let BoundsEvidence::Observed(c) = evidence
             && let Some(name) = local_branch(c)

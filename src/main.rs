@@ -100,6 +100,7 @@ fn nth_activity(times: &[Ts], cursor: Ts, forward: bool, n: usize) -> Option<Ts>
 
 struct App {
     model: Model,
+    branches: antty::branches::BranchIndex,
     tree: Tree,
     rows: Vec<Row>,
     view: View,
@@ -120,6 +121,9 @@ struct App {
     pending_observations: Vec<ObservationBatch>,
     startup_watch_records: Vec<WatchRecord>,
     needs_rebuild: bool,
+    branch_hint_shown: bool,
+    /// A live observer batch has been applied; the branch-lane hint waits for one.
+    observations_applied: bool,
     state_dir: std::path::PathBuf,
     index_spec: index::Spec,
     tx: mpsc::SyncSender<Msg>,
@@ -142,6 +146,7 @@ impl App {
     fn rebuild(&mut self) {
         self.needs_rebuild = false;
         let row = self.selected_row();
+        let branch_key = self.selected_branch_key(row);
         // A `Row::Node` index is only stable within the current tree; capture its `key` (stable
         // across a rebuild, unlike the index `Tree::build` reassigns) so the selection can be
         // relocated by identity afterward. Participant/Section rows need no such translation.
@@ -153,6 +158,8 @@ impl App {
         self.sync_history();
         self.model.recolor();
         self.rebuild_projection();
+        self.branches.refresh(&self.model);
+        self.maybe_branch_hint();
         self.tree = self.build_tree();
         self.ui.invalidate_context();
         self.view.set_activity(timeline::visible_activity(&self.model, &self.projection));
@@ -176,6 +183,7 @@ impl App {
                 }
                 relocated
             }
+            Some(Row::Branch(_)) => self.relocate_branch(branch_key.as_ref()),
             Some(Row::Node(_)) => node_key.as_ref().and_then(|k| self.tree.find_by_key(k)).map(Row::Node),
             other => other,
         };
@@ -209,7 +217,49 @@ impl App {
             (Some(root), Some(entries)) => FilesSource::Pinned { root, entries },
             _ => FilesSource::Working,
         };
-        Tree::build(&self.model, self.ui.files_view, &self.projection, source)
+        let mut tree = Tree::build(&self.model, self.ui.files_view, &self.projection, source);
+        tree.branches = antty::branches::BranchBand::build(&self.model, &self.branches, &self.projection, self.ui.files_view, &tree.nodes);
+        tree
+    }
+
+    fn selected_branch_key(&self, row: Option<Row>) -> Option<antty::branches::LaneKey> {
+        let Some(Row::Branch(i)) = row else { return None };
+        self.tree.branches.lanes.get(i).map(|lane| lane.key.clone())
+    }
+
+    fn relocate_branch(&self, key: Option<&antty::branches::LaneKey>) -> Option<Row> {
+        Some(key.and_then(|key| self.tree.branches.equivalent(key, self.target))
+            .map_or(Row::Section("branches"), Row::Branch))
+    }
+
+    fn maybe_branch_hint(&mut self) {
+        // A live observer's first batch can land after loading settles; wait for it.
+        if !self.branch_hint_shown && self.ui.loading.is_none() && self.ui.expand.show_branches
+            && (self.observer.is_none() || self.observations_applied)
+            && !self.branches.has_mapped_git(&self.model)
+            && self.ui.status_extra.is_none() && self.ui.flash.is_none()
+            && self.projection.visible_events(&self.model).any(|(_, e)| matches!(e.scope, model::Scope::Project(_)))
+        {
+            self.branch_hint_shown = true;
+            self.ui.flash = Some("branch lanes need recorded checkout context".into());
+        }
+    }
+
+    fn toggle_branch_lanes(&mut self) {
+        self.ui.expand.show_branches = !self.ui.expand.show_branches;
+        self.finish_row_update(self.selected_row());
+        self.maybe_branch_hint();
+    }
+
+    fn set_branch_overflow(&mut self, open: bool) {
+        if self.tree.branches.named_count() <= antty::branches::LANE_LIMIT { return; }
+        let row = if open && self.selected_row() == Some(Row::BranchFold) {
+            Some(Row::Branch(antty::branches::LANE_LIMIT))
+        } else {
+            self.selected_row()
+        };
+        self.ui.expand.all_branches = open;
+        self.finish_row_update(row);
     }
 
     fn toggle_files_view(&mut self) {
@@ -218,6 +268,7 @@ impl App {
             return;
         }
         let other = self.selected_row();
+        let branch_key = self.selected_branch_key(other);
         let key = match other {
             Some(Row::Node(idx)) => Some(self.tree.nodes[idx].key.clone()),
             _ => None,
@@ -231,6 +282,8 @@ impl App {
         self.ui.expand.refresh_auto_open(&self.model, &self.tree, &self.projection);
         if let Some(idx) = key.as_ref().and_then(|k| tree::equivalent_node(&self.model, &self.tree, k)) {
             self.reveal(Row::Node(idx));
+        } else if branch_key.is_some() {
+            self.finish_row_update(self.relocate_branch(branch_key.as_ref()));
         } else {
             self.finish_row_update(if key.is_some() { None } else { other });
         }
@@ -270,6 +323,13 @@ impl App {
         if self.history.is_some() {
             self.rows.insert(0, Row::ContextLane);
         }
+        let row = match row {
+            Some(r @ (Row::Branch(_) | Row::BranchFold | Row::Section("branches"))) if !self.rows.contains(&r) => {
+                [Row::BranchFold, Row::Section("branches"), Row::Section("participants")]
+                    .into_iter().find(|r| self.rows.contains(r))
+            }
+            _ => row,
+        };
         if let Some(r) = row
             && let Some(pos) = self.rows.iter().position(|x| *x == r)
         {
@@ -364,6 +424,7 @@ impl App {
     fn as_ref(&self) -> AppRef<'_> {
         AppRef {
             model: &self.model,
+            branches: &self.branches,
             tree: &self.tree,
             rows: &self.rows,
             view: &self.view,
@@ -483,6 +544,7 @@ impl App {
     /// Open the ancestors needed to show a match in its current forest.
     fn reveal(&mut self, row: Row) {
         match row {
+            Row::Branch(_) => self.ui.expand.all_branches = true,
             Row::Node(idx) => {
                 let mut top = idx;
                 while let Some(parent) = self.tree.nodes[top].parent {
@@ -510,7 +572,7 @@ impl App {
     }
 
     fn search_step(&mut self, query: &str, forward: bool, n: usize) -> bool {
-        let full = search::full_rows(&self.model, &self.tree, &self.projection, self.ui.expand.touched_only);
+        let full = search::full_rows(&self.model, &self.tree, &self.projection, &self.ui.expand);
         let matches: Vec<usize> = full
             .iter()
             .enumerate()
@@ -567,6 +629,8 @@ impl App {
                 }
             }
             Some(Row::Fold) => return self.show_folded_sessions(),
+            Some(Row::BranchFold) => return self.set_branch_overflow(true),
+            Some(Row::Section("branches")) => return self.set_branch_overflow(!self.ui.expand.all_branches),
             _ => {}
         }
         self.refresh_rows();
@@ -574,6 +638,9 @@ impl App {
 
     fn fold(&mut self, open: bool, recursive: bool) {
         let Some(row) = self.selected_row() else { return };
+        if matches!(row, Row::BranchFold | Row::Section("branches")) {
+            return self.set_branch_overflow(open);
+        }
         if row == Row::Fold {
             if open {
                 self.show_folded_sessions();
@@ -590,6 +657,10 @@ impl App {
     }
 
     fn enter_detail(&mut self) {
+        if self.selected_row() == Some(Row::BranchFold) {
+            self.set_branch_overflow(true);
+            return;
+        }
         if self.selected_row() == Some(Row::Fold) {
             self.show_folded_sessions();
             return;
@@ -758,7 +829,9 @@ impl App {
             Row::Participant(pid, _) => {
                 self.projection.spans(&self.model).iter().filter(|s| s.who == pid).map(|s| s.start).collect()
             }
-            Row::Section(_) | Row::Fold | Row::ContextLane => Vec::new(),
+            Row::Branch(i) if self.projection.revision == self.model.revision =>
+                self.tree.branches.lanes[i].events.iter().map(|&i| self.model.events[i].start).collect(),
+            Row::Section(_) | Row::Fold | Row::BranchFold | Row::Branch(_) | Row::ContextLane => Vec::new(),
         };
         times.sort();
         times.dedup();
@@ -781,9 +854,8 @@ impl App {
 
     fn apply_observation(&mut self, batch: ObservationBatch) {
         self.model.install_observation(&batch);
-        if self.layout.context_area.is_some() {
-            self.needs_rebuild = true;
-        }
+        self.observations_applied = true;
+        self.needs_rebuild = true;
         if !batch.transitions.is_empty()
             && let Some(root) = self.model.checkout_root(&batch.checkout)
         {
@@ -944,7 +1016,8 @@ impl App {
                         std::mem::take(&mut self.observer_roots), self.state_dir.clone(), self.tx.clone(),
                     ));
                 }
-                self.ui.evidence_notice.is_some()
+                self.needs_rebuild = true;
+                true
             }
             Msg::Progress { done, total } => {
                 let previous = self.ui.loading.map_or(0, |(done, _)| done);
@@ -961,6 +1034,7 @@ impl App {
                 let session_roots = std::mem::take(&mut self.model.session_roots);
                 model.adopt_observations_from(&mut self.model);
                 self.model = *model;
+                self.branches = Default::default();
                 self.model.disk = disk;
                 self.model.footprints = footprints;
                 self.model.session_roots = session_roots;
@@ -1085,6 +1159,7 @@ fn main() -> anyhow::Result<()> {
     let session_budget = ui::session_budget(layout.body_height);
     let mut app = App {
         model,
+        branches: Default::default(),
         tree,
         rows: Vec::new(),
         view: View::new(!args.no_collapse_gaps),
@@ -1104,6 +1179,8 @@ fn main() -> anyhow::Result<()> {
         pending_observations: Vec::new(),
         startup_watch_records: Vec::new(),
         needs_rebuild: false,
+        branch_hint_shown: false,
+        observations_applied: false,
         state_dir: args.state_dir,
         index_spec,
         tx,

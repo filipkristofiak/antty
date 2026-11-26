@@ -51,6 +51,8 @@ fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]
             (label, Style::default().add_modifier(Modifier::BOLD))
         }
         Row::ContextLane => ("checkout context".to_string(), Style::default().add_modifier(Modifier::BOLD)),
+        Row::Branch(i) => (label, Style::default().fg(super::gantt_pane::lane_color(app, i).unwrap_or(Color::Reset))),
+        Row::BranchFold => (label, Style::default().fg(Color::DarkGray)),
         Row::Fold => {
             let touched_n = folded.iter().filter(|&&s| touched[app.model.sessions[s].main.0]).count();
             let style = Style::default().fg(Color::DarkGray);
@@ -98,11 +100,15 @@ fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]
             } else {
                 String::new()
             };
+            let work = if app.ui.expand.show_branches && let Some(roots) = app.tree.branches.activity_roots.get(&idx) {
+                let labels = roots.iter().map(|&i| super::compare::safe(&app.model.roots[i].label)).collect::<Vec<_>>().join(",");
+                format!(" · work ⎇ {labels}")
+            } else { String::new() };
             if node.activity_only {
                 tail = Some(ACTIVITY_ONLY);
             }
             lead = indent.len() + 2;
-            (format!("{indent}{arrow}{label}{suffix}"), style)
+            (format!("{indent}{arrow}{label}{suffix}{work}"), style)
         }
     };
     if highlighted {

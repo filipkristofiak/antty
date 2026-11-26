@@ -14,11 +14,13 @@ pub fn is_match(label: &str, query: &str) -> bool {
 }
 
 /// Row order with every session and directory open, respecting session and touched-only filters.
-pub fn full_rows(model: &Model, tree: &Tree, projection: &ActivityProjection, touched_only: bool) -> Vec<Row> {
+pub fn full_rows(model: &Model, tree: &Tree, projection: &ActivityProjection, current: &ExpandState) -> Vec<Row> {
     let state = ExpandState {
         all_open: true,
         expanded_sessions: (0..model.sessions.len()).collect(),
-        touched_only,
+        touched_only: current.touched_only,
+        show_branches: current.show_branches,
+        all_branches: true,
         auto_follow: false,
         ..Default::default()
     };

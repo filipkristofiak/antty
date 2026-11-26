@@ -266,9 +266,7 @@ impl ContextHistory {
         }
         // An endpoint may itself be a stable observation, but the interior of a
         // gap is not. For a nonzero operation, touching both sides crosses it.
-        let in_gap = |first: Ts, last: Option<Ts>| {
-            end > first && last.is_none_or(|last| start < last && last > first)
-        };
+        let in_gap = |first, last| crate::branches::overlaps((start, end), first, last);
         if self.gaps.iter().any(|g| checkout(&g.checkout) && in_gap(g.start, g.end))
             || self.transitions.iter().any(|t| {
                 checkout(&t.checkout) && in_gap(t.earliest, Some(t.latest))

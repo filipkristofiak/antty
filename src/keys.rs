@@ -364,6 +364,7 @@ impl App {
                 self.refresh_rows();
             }
             KeyCode::Char('p') => self.toggle_session_fold(),
+            KeyCode::Char('b') => self.toggle_branch_lanes(),
             KeyCode::Char('w') => self.toggle_files_view(),
             KeyCode::Char('s') => self.open_picker(),
             KeyCode::Char('F') => self.open_actions(),
@@ -637,6 +638,7 @@ mod tests {
         let (tx, _) = std::sync::mpsc::sync_channel(16);
         App {
             model,
+            branches: Default::default(),
             tree,
             rows,
             view,
@@ -659,6 +661,8 @@ mod tests {
             pending_observations: Vec::new(),
             startup_watch_records: Vec::new(),
             needs_rebuild: false,
+            branch_hint_shown: false,
+            observations_applied: false,
             state_dir: state_dir.to_path_buf(),
             index_spec: antty::index::Spec {
                 path: antty::index::path_for(state_dir, root),
@@ -1338,6 +1342,230 @@ mod tests {
     }
 
     #[test]
+    fn branch_lanes_render_activity_not_coverage() {
+        use antty::context::{AttributionEvidence, CheckoutTransition, CoverageGap, ObservationEvidence, TransitionReason};
+        use ratatui::style::Color;
+        let (mut app, base) = context_app("branch-cells");
+        let checkout = CheckoutId(app.model.roots[0].path.clone());
+        let id = |sequence| ContextId { observer: uuid::Uuid::from_u128(7), sequence };
+        let mut batch = ObservationBatch::new(checkout.clone(), 2);
+        let mut context = app.model.context_history.contexts[&id(2)].clone();
+        context.id = id(3);
+        context.first_observed = ts(40);
+        context.last_observed = ts(48);
+        batch.contexts.push(context);
+        for (from, to, earliest, latest) in [(1, 2, 10, 20), (2, 3, 30, 40)] {
+            batch.transitions.push(CheckoutTransition {
+                checkout: checkout.clone(), from: Some(id(from)), to: Some(id(to)),
+                earliest: ts(earliest), latest: ts(latest), reason: TransitionReason::HeadChanged,
+            });
+        }
+        batch.gaps.push(CoverageGap { checkout, start: ts(52), end: Some(ts(58)), reason: "paused".into() });
+        app.apply_observation(batch);
+        for (at, kind, callback) in [(1, TouchKind::Write, false), (15, TouchKind::Write, true),
+            (21, TouchKind::Write, false), (35, TouchKind::Write, true), (45, TouchKind::Read, false),
+            (55, TouchKind::Write, true)]
+        {
+            let mut event = app.model.events[0].clone();
+            event.rel = "src/auth.rs".into();
+            event.start = ts(at);
+            event.end = ts(at);
+            event.kind = kind;
+            if callback {
+                event.source = TouchSource::Watcher;
+                event.context = EventContext::Uncertain;
+                event.observation = Some(ObservationEvidence {
+                    observer: id(1).observer, seq: at as u64, received_at: ts(at), captured_at: Some(ts(95)),
+                    attribution: AttributionEvidence::TransitionUncertain,
+                });
+            }
+            app.model.push_event(event);
+        }
+        let mut web = app.model.events[0].clone();
+        web.rel = "https://example.org".into();
+        web.scope = Scope::WebFetch;
+        web.kind = TouchKind::Read;
+        app.model.push_event(web);
+        let web_event = app.model.events.len() - 1;
+        app.model.events[web_event].context = EventContext::Observed(id(1));
+        app.rebuild();
+        assert!(app.rows.iter().position(|r| *r == Row::Section("branches")).unwrap()
+            < app.rows.iter().position(|r| *r == Row::Section("participants")).unwrap());
+        let file = app.tree.nodes.iter().position(|n| n.name == "auth.rs").unwrap();
+        app.reveal(Row::Node(file));
+        let size = Rect::new(0, 0, 150, 32);
+        app.update_layout(size);
+        app.view = View::new(false);
+        app.view.origin = ts(0);
+        app.view.cursor = ts(70);
+        let draw = |app: &App| {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.width, size.height)).unwrap();
+            t.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
+            t.backend().buffer().clone()
+        };
+        let x = app.layout.gantt_area.x + 1;
+        let y = |app: &App| app.layout.gantt_area.y + 3 + (app.ui.selected - app.ui.scroll) as u16;
+        let buffer = draw(&app);
+        let row = y(&app);
+        let marks = |buffer: &ratatui::buffer::Buffer, row| -> String {
+            (0..6).map(|i| buffer[(x + i, row)].symbol()).collect()
+        };
+        assert_eq!(marks(&buffer, row), "█░█?r▒");
+        assert_eq!(buffer[(x + 2, row)].fg, buffer[(x + 4, row)].fg, "same branch across context IDs");
+        assert_ne!(buffer[(x, row)].fg, buffer[(x + 2, row)].fg);
+        let web = app.rows.iter().position(|&row| matches!(row, Row::Node(i) if app.tree.web.contains(&i))).unwrap();
+        assert_eq!(buffer[(x, 3 + (web - app.ui.scroll) as u16)].symbol(), "░", "non-file encodings stay unchanged");
+        let text: String = ui::detail::detail_lines(&app.as_ref(), &ui::DetailItem::Event(web_event), 120)
+            .iter().map(|line| line.to_string() + "\n").collect();
+        assert!(text.contains("Observed ref: main"), "non-project events keep their recorded context: {text}");
+        app.ui.no_color = true;
+        let mono = draw(&app);
+        assert_eq!(marks(&mono, row), "█░█?r▒");
+        assert_eq!(mono[(x + 2, row)].fg, Color::Reset);
+        app.handle_key(key(KeyCode::Char('b')));
+        assert_eq!(app.selected_row(), Some(Row::Node(file)));
+        assert!(!app.rows.contains(&Row::Section("branches")));
+        assert_eq!(marks(&draw(&app), y(&app)), "████r█");
+        app.handle_key(key(KeyCode::Char('b')));
+        app.view.zoom_out();
+        app.view.zoom_out();
+        app.view.origin = ts(0);
+        assert_eq!(draw(&app)[(x, y(&app))].symbol(), "≋");
+        let main = app.tree.branches.lanes.iter().position(|lane| lane.key.label(&app.model) == "━ main").unwrap();
+        app.reveal(Row::Branch(main));
+        app.handle_key(key(KeyCode::Enter));
+        let items = ui::detail::resolve_items(&app.as_ref());
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|item| matches!(item, ui::DetailItem::Event(i) if [0, 3].contains(i))));
+        assert!(matches!(antty::stats::subject_for(&app.model, &app.tree, app.selected_row()).1, antty::stats::Subject::All));
+        app.model.revision += 1;
+        assert!(ui::detail::resolve_items(&app.as_ref()).is_empty(), "stale lane IDs are not resolved");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn branch_lanes_group_worktrees_and_reveal_overflow_by_key() {
+        let (mut app, base) = context_app("branch-worktrees");
+        let side = base.join("side");
+        app.model.roots.push(antty::model::ProjectRoot { label: "side".into(), path: side.clone(), aliases: Vec::new() });
+        std::fs::create_dir(&side).unwrap();
+        antty::disk::list_now(&mut app.model);
+        let checkout = CheckoutId(side);
+        let mut batch = ObservationBatch::new(checkout.clone(), 1);
+        for i in 0..9 {
+            let name = if i == 0 { "main".into() } else { format!("side-{i}") };
+            let first = if i == 0 { 0 } else { 100 + i * 20 };
+            let last = if i == 0 { 79 } else { first + 9 };
+            batch.contexts.push(CheckoutContext {
+                id: ContextId { observer: uuid::Uuid::from_u128(8), sequence: i as u64 },
+                checkout: checkout.clone(), head: HeadState::Symbolic { full_ref: format!("refs/heads/{name}"), commit: None },
+                first_observed: ts(first), last_observed: ts(last),
+            });
+        }
+        app.apply_observation(batch);
+        for (start, end) in [(1, 1), (61, 75)].into_iter().chain((1..9).map(|i| (101 + i * 20, 101 + i * 20))) {
+            let mut event = app.model.events[0].clone();
+            event.scope = Scope::Project(1);
+            event.start = ts(start);
+            event.end = ts(end);
+            app.model.push_event(event);
+        }
+        let mut unknown = app.model.events[0].clone();
+        unknown.rel = "side-only.rs".into();
+        unknown.scope = Scope::Project(1);
+        unknown.start = ts(90);
+        unknown.end = ts(90);
+        app.model.push_event(unknown);
+        let unknown = app.model.events.len() - 1;
+        app.rebuild();
+        let text: String = ui::detail::detail_lines(&app.as_ref(), &ui::DetailItem::Event(unknown), 120)
+            .iter().map(|line| line.to_string()).collect();
+        assert!(text.contains("? unknown ⎇side"), "unassigned work keeps its checkout: {text}");
+        assert_eq!(app.tree.branches.named_count(), 10);
+        assert!(app.rows.contains(&Row::BranchFold));
+        assert!(app.rows.contains(&Row::Branch(10)), "Unassigned stays visible");
+        app.land_on(Some(Row::BranchFold));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.selected_row(), Some(Row::Branch(6)));
+        app.land_on(Some(Row::Section("branches")));
+        app.fold(false, false);
+        assert!(app.rows.contains(&Row::BranchFold));
+        let sessions_folded = app.ui.fold_sessions;
+        assert!(app.search_step("side-8", true, 1));
+        assert_eq!(app.ui.fold_sessions, sessions_folded);
+        let branch = app.selected_branch_key(app.selected_row());
+        app.rebuild();
+        assert_eq!(app.selected_branch_key(app.selected_row()), branch);
+
+        select_file(&mut app, "main.rs");
+        let size = Rect::new(0, 0, 150, 40);
+        app.update_layout(size);
+        app.view = View::new(false);
+        app.view.origin = ts(0);
+        let draw = |app: &App| {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.width, size.height)).unwrap();
+            t.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
+            t.backend().buffer().clone()
+        };
+        let x = app.layout.gantt_area.x + 1;
+        let y = (app.ui.selected - app.ui.scroll) as u16 + 3;
+        let merged = draw(&app);
+        assert_eq!(merged[(x, y)].symbol(), "≋", "same named lane, different roots");
+        assert_eq!(merged[(x + 6, y)].symbol(), "⎇");
+        assert_eq!(merged[(x + 7, y)].symbol(), "█");
+        assert!(screen_at_size(&app, 150, 40).contains("main.rs ⎇ repo · work ⎇ repo,side"));
+        app.view.origin = ts(70);
+        assert_eq!(draw(&app)[(x, y)].symbol(), "█", "panning does not invent a segment start");
+
+        app.reveal(Row::Branch(1));
+        app.target = 1;
+        app.toggle_files_view();
+        let selected = app.selected_row().unwrap();
+        assert_eq!(tree::row_label(&app.model, &app.tree, selected), "━ side:main");
+        app.toggle_files_view();
+        assert_eq!(tree::row_label(&app.model, &app.tree, app.selected_row().unwrap()), "━ main");
+        app.target = 0;
+        command(&mut app, "scope ref feature");
+        assert_eq!(app.tree.branches.hidden, 10);
+        assert_eq!(app.projection.outside, 11, "events and distinct hidden lanes are different counts");
+        assert_eq!(app.selected_row(), Some(Row::Section("branches")));
+        app.spec.activity = ActivityScope::Context(ContextId { observer: uuid::Uuid::nil(), sequence: 99 });
+        app.rebuild();
+        assert!(app.tree.branches.lanes.is_empty());
+        assert_eq!(app.tree.branches.hidden, 11);
+        assert_eq!(app.selected_row(), Some(Row::Section("participants")));
+        assert!(screen_at_size(&app, 150, 40).contains("lanes 11"));
+        assert!(!app.branch_hint_shown, "empty scope is not missing evidence");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn branch_hint_waits_for_loading_and_does_not_replace_errors() {
+        let (mut app, base) = context_app("branch-hint");
+        app.model.context_history = Default::default();
+        app.model.revision += 1;
+        app.ui.loading = Some((0, 1));
+        app.rebuild();
+        assert!(!app.rows.contains(&Row::Section("branches")));
+        assert!(app.ui.flash.is_none());
+        app.ui.loading = None;
+        app.ui.status_extra = Some("loading error".into());
+        app.rebuild();
+        assert_eq!(app.ui.status_extra.as_deref(), Some("loading error"));
+        assert!(app.ui.flash.is_none());
+        app.ui.status_extra = None;
+        app.rebuild();
+        assert_eq!(app.ui.flash.as_deref(), Some("branch lanes need recorded checkout context"));
+        app.ui.flash = None;
+        app.rebuild();
+        assert!(app.ui.flash.is_none());
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn context_detail_follows_selected_observation() {
         use antty::context::{AttributionEvidence, CheckoutTransition, CoverageGap, ObservationEvidence, Oid, TransitionReason};
         use antty::tui::SELECTED_BG;
@@ -1446,6 +1674,7 @@ mod tests {
             full_ref: "refs/heads/main".into(), commit: Oid::parse(&"a".repeat(40)),
         };
         app.model.revision += 1;
+        app.rebuild();
         let same_ref = draw(&mut app);
         assert!(!text(&same_ref, body).contains("Branch switch"));
         assert!(text(&same_ref, context).contains("main first seen"));
@@ -1454,6 +1683,7 @@ mod tests {
         app.model.context_history.contexts.get_mut(&id(2).unwrap()).unwrap().head =
             HeadState::Symbolic { full_ref: format!("refs/heads/{long}"), commit: None };
         app.model.revision += 1;
+        app.rebuild();
         let wrapped = draw(&mut app);
         let glyphs: Vec<_> = (body.y..body.bottom()).flat_map(|y| (body.x..body.right()).map(move |x| (x, y)))
             .filter(|&pos| wrapped[pos].symbol() == "界").collect();
@@ -1484,6 +1714,7 @@ mod tests {
         let mut gap = ObservationBatch::new(checkout.clone(), 2);
         gap.gaps.push(CoverageGap { checkout, start: ts(12), end: Some(ts(18)), reason: "observer paused".into() });
         app.model.install_observation(&gap);
+        app.rebuild();
         select_file(&mut app, "main.rs");
         app.handle_key(key(KeyCode::Enter));
         app.ui.detail_selected = 0;
@@ -1534,7 +1765,7 @@ mod tests {
         let shown = screen_at(&app, 140);
         let start = ts(50).with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S");
         let end = ts(51).with_timezone(&chrono::Local).format("%H:%M:%S");
-        assert!(shown.contains(&format!("{start} → {end}  you  write  shared.rs")), "{shown}");
+        assert!(shown.contains(&format!("{start} → {end}  ? unknown  you  write  shared.rs")), "{shown}");
         assert!(shown.contains("Context unknown: no recorded context for this operation"), "{shown}");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
@@ -1593,7 +1824,7 @@ mod tests {
         assert!(node_events(&app, "feat.rs").is_empty(), "activity after the instant is not shown yet");
         let shown = screen(&app);
         let at = ts(5).with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S %:z");
-        assert!(shown.contains(&format!("repo @ {at} · read-only · observed refs/heads/main")), "{shown}");
+        assert!(shown.contains(&format!("repo @ {at} · read-only · observed main")), "{shown}");
         assert!(shown.contains(":history off"), "{shown}");
         assert!(shown.contains("Committed tree exact"), "an unborn recorded HEAD is an exact empty tree: {shown}");
         app.handle_key(key(KeyCode::Char('c')));
@@ -1845,7 +2076,7 @@ mod tests {
         command(&mut app, "scope");
         let shown = screen(&app);
         assert_eq!(shown.matches("· applied").count(), 1, "{shown}");
-        assert!(shown.contains("refs/heads/feature · applied"), "{shown}");
+        assert!(shown.contains("feature · applied"), "{shown}");
         assert!(shown.contains("Space expand · q cancel "), "the footer fits at 80 columns: {shown}");
         app.handle_key(key(KeyCode::Enter));
         assert!(
@@ -1994,7 +2225,11 @@ mod tests {
             captures: [None, None], trees: [None, None],
         };
         select_file(&mut app, "shared.rs");
-        let initial = (app.ui.selected, app.view.cursor);
+        let Some(Row::Node(i)) = app.selected_row() else { panic!("file selection expected") };
+        // The test's own data mutation below (clearing participant data) shrinks the
+        // BRANCHES band from three lanes to one, so the row *index* legitimately moves; the
+        // selected file and the cursor are what must survive the Compare round trip.
+        let initial = (app.tree.nodes[i].key.clone(), app.view.cursor);
         command(&mut app, "compare main feature");
         let GitRequest::Compare { request_id, .. } = rx.try_recv().unwrap() else { panic!("comparison request expected") };
         assert!(app.handle_git_result(request_id, Ok(GitAnswer::Comparison(std::sync::Arc::new(result)))));
@@ -2025,7 +2260,8 @@ mod tests {
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('q')));
         assert_eq!(app.ui.mode, Mode::Normal);
-        assert_eq!((app.ui.selected, app.view.cursor), initial);
+        let Some(Row::Node(i)) = app.selected_row() else { panic!("file selection expected") };
+        assert_eq!((&app.tree.nodes[i].key, app.view.cursor), (&initial.0, initial.1));
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

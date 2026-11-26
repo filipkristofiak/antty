@@ -13,7 +13,8 @@ use antty::context::{AttributionEvidence, ContentState, ContentUnavailable, Even
 use antty::model::{EventDetail, FileEvent, FsChange, Model, ParticipantKind, Scope, TouchSource, Ts};
 use antty::tree::Row;
 
-use super::context_panel::{BoundsEvidence, branch_switch, classify_bounds, recorded_event, switch_line};
+use antty::branches::{BoundsEvidence, branch_switch};
+use super::context_panel::switch_line;
 use super::{AppRef, DetailItem};
 use antty::tui::{HIGHLIGHT_FG, SELECTED_BG};
 
@@ -145,7 +146,9 @@ pub fn resolve_items(app: &AppRef) -> Vec<DetailItem> {
                 .collect(),
             None => Vec::new(),
         },
-        Row::Section(_) | Row::Fold => Vec::new(),
+        Row::Branch(i) if app.projection.revision == app.model.revision => app.tree.branches.lanes[i].events.iter()
+            .map(|&i| (app.model.events[i].end, DetailItem::Event(i))).collect(),
+        Row::Section(_) | Row::Fold | Row::BranchFold | Row::Branch(_) => Vec::new(),
     };
     items.sort_by_key(|a| std::cmp::Reverse(a.0));
     items.into_iter().map(|(_, it)| it).collect()
@@ -190,12 +193,29 @@ fn coverage_switch(model: &Model, transition: Option<usize>) -> Option<Line<'sta
     branch_switch(model, model.context_history.transitions.get(transition?)?).map(switch_line)
 }
 
+pub(super) fn event_branch(app: &AppRef, i: usize) -> Cow<'static, str> {
+    let e = &app.model.events[i];
+    let Scope::Project(root) = e.scope else { return Cow::Borrowed("") };
+    let evidence = app.branches.evidence(app.model, i);
+    let name = match evidence {
+        BoundsEvidence::Observed(c) if let Some(branch) = antty::branches::local_branch(c) => super::compare::safe(branch),
+        evidence => {
+            let reason = antty::branches::unassigned(app.model, evidence).text();
+            if root == 0 { return Cow::Borrowed(reason); }
+            reason.to_owned()
+        }
+    };
+    Cow::Owned(if root == 0 { name } else {
+        format!("{name} ⎇{}", super::compare::safe(&app.model.roots[root].label))
+    })
+}
+
 fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
     let selection = if selected { Style::default().fg(HIGHLIGHT_FG) } else { Style::default() };
-    if let DetailItem::Coverage { start, transition, .. } = item
+    if let DetailItem::Coverage { start, end, transition, .. } = item
         && let Some(mut line) = coverage_switch(app.model, *transition)
     {
-        line.spans.insert(0, TSpan::raw(format!("{}  ", local(*start).format("%H:%M:%S"))));
+        line.spans.insert(0, TSpan::raw(format!("{}  ", super::history::interval(*start, *end))));
         return line.style(selection);
     }
     let plain = match item {
@@ -213,7 +233,9 @@ fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
                 };
                 format!("[{label}] {} {} {}", local(e.start).format("%H:%M:%S"), event_kind_label(e), super::compare::safe(&target))
             } else {
-                format!("{}  {}  {}  {target}", local(e.start).format("%H:%M:%S"),
+                let branch = event_branch(app, *idx);
+                let separator = if branch.is_empty() { "" } else { "  " };
+                format!("{}  {branch}{separator}{}  {}  {target}", local(e.start).format("%H:%M:%S"),
                     author_label(app.model, e), event_kind_label(e))
             }
         }
@@ -221,7 +243,10 @@ fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
             format!("{}  {}  active", local(*start).format("%H:%M:%S"), app.model.participants[who.0].label)
         }
         DetailItem::Prompt { at, .. } => format!("{}  you  prompt", local(*at).format("%H:%M:%S")),
-        DetailItem::Coverage { start, short, .. } => format!("{}  {short}", local(*start).format("%H:%M:%S")),
+        DetailItem::Coverage { start, end, short, transition, .. } => {
+            let time = if transition.is_some() { super::history::interval(*start, *end) } else { super::history::hms(*start) };
+            format!("{time}  {short}")
+        }
     };
     Line::from(plain).style(if selected { selection.add_modifier(Modifier::BOLD) } else { selection })
 }
@@ -333,7 +358,9 @@ fn strong_line(lines: &mut Vec<Line<'static>>, text: &str, width: u16) {
     lines.extend(wrapped.into_iter().map(Stylize::bold));
 }
 
-fn context_lines(app: &AppRef, e: &FileEvent, lines: &mut Vec<Line<'static>>, foot: &mut Vec<Line<'static>>, width: u16) {
+fn context_lines(app: &AppRef, i: usize, lines: &mut Vec<Line<'static>>, foot: &mut Vec<Line<'static>>, width: u16) {
+    let e = &app.model.events[i];
+    let evidence = app.branches.evidence(app.model, i);
     let context = match e.context {
         EventContext::Observed(id) => app.model.context_history.contexts.get(&id),
         _ => None,
@@ -349,7 +376,8 @@ fn context_lines(app: &AppRef, e: &FileEvent, lines: &mut Vec<Line<'static>>, fo
     if let Some(c) = context {
         let head = match &c.head {
             HeadState::Symbolic { full_ref, commit } => {
-                evidence_line(lines, &format!("Observed ref: {}", safe_label(full_ref)), width);
+                let label = if app.ui.linked_activity.is_some() { safe_label(full_ref) } else { super::history::display_ref(full_ref) };
+                evidence_line(lines, &format!("Observed ref: {label}"), width);
                 if commit.is_none() {
                     lines.push(Line::from("HEAD: unborn"));
                 }
@@ -369,8 +397,7 @@ fn context_lines(app: &AppRef, e: &FileEvent, lines: &mut Vec<Line<'static>>, fo
         }
         evidence_line(foot, &format!("Context: {} / #{}", c.id.observer, c.id.sequence), width);
     } else if e.context == EventContext::Uncertain {
-        if let Some((root, context, range)) = recorded_event(e)
-            && let BoundsEvidence::Switch(t) = classify_bounds(app.model, root, context, range)
+        if let BoundsEvidence::Switch(t) = evidence
             && let Some(names) = branch_switch(app.model, t)
         {
             wrap_evidence(lines, switch_line(names), width);
@@ -418,15 +445,22 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
             let start_hms = start.format("%H:%M:%S").to_string();
             let end_hms = local(e.end).format("%H:%M:%S").to_string();
             let completion = if start_hms == end_hms { String::new() } else { format!(" → {end_hms}") };
-            let mut lines = vec![Line::from(format!(
-                "{}{completion}  {}  {}  {}",
-                start.format("%Y-%m-%d %H:%M:%S"),
-                author_label(app.model, e),
-                event_kind_label(e),
-                display_target(app.model, e)
-            ))];
+            let branch = if app.ui.linked_activity.is_some() { Cow::Borrowed("") } else { event_branch(app, *idx) };
+            let separator = if branch.is_empty() { "" } else { "  " };
+            let at = format!("{}{completion}", start.format("%Y-%m-%d %H:%M:%S"));
+            let author = author_label(app.model, e);
+            let action = event_kind_label(e);
+            let event = format!("{author}  {action}  {}", display_target(app.model, e));
+            use unicode_width::UnicodeWidthStr;
+            let headline_width = at.width() + branch.width() + author.width() + action.width() + 6;
+            let mut lines = if !branch.is_empty() && headline_width > usize::from(width)
+            {
+                vec![Line::from(format!("{at}  {branch}")), Line::from(event)]
+            } else {
+                vec![Line::from(format!("{at}  {branch}{separator}{event}"))]
+            };
             let mut evidence_tail = Vec::new();
-            context_lines(app, e, &mut lines, &mut evidence_tail, width);
+            context_lines(app, *idx, &mut lines, &mut evidence_tail, width);
             let call = e.tool_call_id.as_deref().and_then(|id| app.model.call(e.who, id));
             let title = match (&e.source, call) {
                 (TouchSource::Window(tool), Some(_)) => Some(format!("during {tool} call:")),

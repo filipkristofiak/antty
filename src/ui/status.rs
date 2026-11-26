@@ -163,6 +163,8 @@ fn source_label(app: &AppRef, oid: bool) -> String {
 pub fn render_strip(f: &mut Frame, area: Rect, app: &AppRef) {
     use antty::projection::ActivityScope;
     let width = usize::from(area.width);
+    let hidden_lanes = app.tree.branches.hidden;
+    let lanes = if hidden_lanes == 0 { String::new() } else { format!(" · lanes {hidden_lanes}") };
     if let Some([first, second]) = super::history::strip_lines(app) {
         let scope = match &app.spec.activity {
             ActivityScope::All => String::new(),
@@ -171,7 +173,7 @@ pub fn render_strip(f: &mut Frame, area: Rect, app: &AppRef) {
         let text = vec![
             ratatui::text::Line::from(truncate(&format!("{first}{scope}"), width))
                 .style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)),
-            ratatui::text::Line::from(truncate(&second, width)),
+            ratatui::text::Line::from(truncate(&format!("{second}{lanes}"), width)),
         ];
         f.render_widget(Paragraph::new(text), area);
         return;
@@ -200,6 +202,7 @@ pub fn render_strip(f: &mut Frame, area: Rect, app: &AppRef) {
             p.outside, p.unknown, p.uncertain
         )
     };
+    second.push_str(&lanes);
     if let Some(super::GitOp::Tree { revision, .. }) = app.git_pending {
         second = format!("resolving {revision}… · {second}");
     }

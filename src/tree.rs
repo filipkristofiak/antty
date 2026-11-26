@@ -53,6 +53,7 @@ pub struct Node {
 }
 
 pub struct Tree {
+    pub branches: crate::branches::BranchBand,
     pub nodes: Vec<Node>,
     /// FILES forest roots: file entries (merged or single-root), or one wrapper per checkout.
     pub files: Vec<usize>,
@@ -511,7 +512,7 @@ impl Tree {
             session_files.insert(s, roots);
         }
 
-        Tree { nodes, files, mounts, web, mcp, session_files }
+        Tree { nodes, files, mounts, web, mcp, session_files, branches: Default::default() }
     }
 
     /// Index of the node with this `key`. Keys are stable across a `Tree::build` (derived from
@@ -560,6 +561,8 @@ pub enum Row {
     Section(&'static str),
     /// Older sessions folded out of PARTICIPANTS; one strip row.
     Fold,
+    Branch(usize),
+    BranchFold,
     Participant(ParticipantId, usize),
     Node(usize),
     /// The historical checkout's recorded contexts, transitions and gaps; not an edit row.
@@ -571,6 +574,11 @@ pub fn row_label(model: &Model, tree: &Tree, row: Row) -> String {
     match row {
         Row::Section(name) => name.to_uppercase(),
         Row::Fold => "older sessions".to_string(),
+        Row::BranchFold => {
+            let hidden = tree.branches.named_count() - crate::branches::LANE_LIMIT;
+            format!("+{hidden} more")
+        }
+        Row::Branch(i) => tree.branches.lanes[i].key.label(model),
         Row::ContextLane => "CHECKOUT CONTEXT".to_string(),
         Row::Participant(pid, _) => {
             let p = &model.participants[pid.0];
@@ -602,6 +610,8 @@ pub struct SessionFold {
 }
 
 pub struct ExpandState {
+    pub show_branches: bool,
+    pub all_branches: bool,
     /// explicit user toggles, keyed by `Node.key`; always wins over `auto_open`/`all_open`.
     pub dir_overrides: HashMap<NodeKey, bool>,
     /// default for dirs without an override: false (neotree: everything collapsed) until `zR`.
@@ -628,6 +638,8 @@ pub struct ExpandState {
 impl Default for ExpandState {
     fn default() -> Self {
         ExpandState {
+            show_branches: true,
+            all_branches: false,
             dir_overrides: HashMap::new(),
             all_open: false,
             expanded_sessions: HashSet::new(),
@@ -898,6 +910,16 @@ pub fn build_rows(model: &Model, tree: &Tree, projection: &ActivityProjection, s
     let mut rows = Vec::new();
     let active = active_participants(model, projection);
     let shown = |pid: usize| active.as_ref().is_none_or(|a| a[pid]);
+
+    if state.show_branches && !tree.branches.lanes.is_empty() {
+        use crate::branches::LANE_LIMIT;
+        rows.push(Row::Section("branches"));
+        let named = tree.branches.named_count();
+        let shown = if state.all_branches { named } else { named.min(LANE_LIMIT) };
+        rows.extend((0..shown).map(Row::Branch));
+        if shown < named { rows.push(Row::BranchFold); }
+        if named < tree.branches.lanes.len() { rows.push(Row::Branch(named)); }
+    }
 
     rows.push(Row::Section("participants"));
     rows.push(Row::Participant(Model::YOU, 0));

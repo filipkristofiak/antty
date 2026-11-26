@@ -3,9 +3,10 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Borders};
 
-use antty::model::{Model, ParticipantId, ParticipantKind, Span, TouchKind, Ts};
+use antty::branches::{LaneKey, Unassigned, unassigned};
+use antty::model::{Model, ParticipantId, ParticipantKind, Scope, Span, TouchKind, Ts};
 use antty::timeline::Column;
-use antty::tree::Row;
+use antty::tree::{FileOwner, FilesView, NodeKey, Row};
 
 use super::{AppRef, TOUCHED_BG, color_for, palette_color};
 use antty::tui::{CURSOR_BG, SELECTED_BG, fold_glyph};
@@ -34,8 +35,7 @@ fn glyph_for_row(
     fold: &[FoldLane],
 ) -> (char, Option<Color>) {
     match row {
-        Row::Section(_) => (' ', None),
-        Row::ContextLane => super::history::lane_glyph(app, bs, be),
+        Row::Section(_) | Row::BranchFold | Row::Branch(_) | Row::ContextLane => (' ', None),
         Row::Fold => {
             let mut hits = fold.iter().filter(|(_, lane)| lane.iter().any(|&(s, e)| s < be && e >= bs));
             let Some((main, _)) = hits.next() else { return fold_glyph(0, None) };
@@ -116,7 +116,7 @@ fn glyph_for_participant(
 fn glyph_for_node(app: &AppRef, idx: usize, bs: Ts, be: Ts) -> (char, Option<Color>) {
     let node = &app.tree.nodes[idx];
     let mut last_write: Option<(Ts, ParticipantId)> = None;
-    let mut last_read: Option<(Ts, ParticipantId)> = None;
+    let mut last_read: Option<&antty::model::FileEvent> = None;
     for &ei in &node.events {
         if !app.projection.visible(app.model, ei) {
             continue;
@@ -130,8 +130,8 @@ fn glyph_for_node(app: &AppRef, idx: usize, bs: Ts, be: Ts) -> (char, Option<Col
                     }
                 }
                 TouchKind::Read => {
-                    if last_read.map(|(t, _)| e.end > t).unwrap_or(true) {
-                        last_read = Some((e.end, e.who));
+                    if last_read.is_none_or(|last| e.end > last.end) {
+                        last_read = Some(e);
                     }
                 }
             }
@@ -140,10 +140,76 @@ fn glyph_for_node(app: &AppRef, idx: usize, bs: Ts, be: Ts) -> (char, Option<Col
     if let Some((_, who)) = last_write {
         return ('█', Some(color_for(app.model, who)));
     }
-    if let Some((_, who)) = last_read {
-        return ('░', Some(color_for(app.model, who)));
+    if let Some(e) = last_read {
+        let glyph = if matches!(e.scope, Scope::WebSearch | Scope::WebFetch | Scope::Mcp) { '░' } else { 'r' };
+        return (glyph, Some(color_for(app.model, e.who)));
     }
     (' ', None)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BranchCell {
+    Empty,
+    Named { lane: usize, root: usize, write: bool },
+    Unassigned { root: usize, reason: Unassigned },
+    Mixed,
+}
+
+impl BranchCell {
+    fn segment(self, merged: bool) -> Option<(usize, usize)> {
+        match self {
+            Self::Named { lane, root, .. } if merged && root != 0 => Some((lane, root)),
+            _ => None,
+        }
+    }
+
+    fn glyph(self, colors: &[Option<Color>]) -> (char, Option<Color>) {
+        match self {
+            Self::Empty => (' ', None),
+            Self::Named { lane, write, .. } => (if write { '█' } else { 'r' }, colors[lane]),
+            Self::Unassigned { reason, .. } => (match reason {
+                Unassigned::Gap => '▒',
+                Unassigned::Switching => '░',
+                _ => '?',
+            }, Some(Color::DarkGray)),
+            Self::Mixed => ('≋', Some(Color::DarkGray)),
+        }
+    }
+}
+
+fn branch_cell(app: &AppRef, members: &[usize], bs: Ts, be: Ts) -> BranchCell {
+    let band = &app.tree.branches;
+    let mut cell = BranchCell::Empty;
+    let merged = app.ui.files_view == FilesView::Merged;
+    for &i in members {
+        let e = &app.model.events[i];
+        if e.start >= be || e.end < bs { continue; }
+        let (Some(lane), Scope::Project(root)) = (band.lane_of(i), e.scope) else { continue };
+        let next = match band.lanes[lane].key {
+            LaneKey::Named { .. } => BranchCell::Named { lane, root, write: e.kind == TouchKind::Write },
+            LaneKey::Unassigned => BranchCell::Unassigned { root, reason: unassigned(app.model, app.branches.evidence(app.model, i)) },
+        };
+        cell = match (cell, next) {
+            (BranchCell::Empty, next) => next,
+            (BranchCell::Named { lane: a, root: r, write: x }, BranchCell::Named { lane: b, root: s, write: y })
+                if a == b && r == s => BranchCell::Named { lane: a, root: r, write: x || y },
+            (BranchCell::Unassigned { root: r, reason: a }, BranchCell::Unassigned { root: s, reason: b })
+                if a == b && (!merged || r == s) => cell,
+            _ => return BranchCell::Mixed,
+        };
+    }
+    cell
+}
+
+pub(super) fn branch_color(model: &Model, name: &str, root: Option<usize>) -> Color {
+    palette_color((antty::branches::palette_hash(model, name, root) % super::PALETTE.len() as u64) as usize)
+}
+
+pub(super) fn lane_color(app: &AppRef, lane: usize) -> Option<Color> {
+    match &app.tree.branches.lanes[lane].key {
+        LaneKey::Named { name, root } => Some(branch_color(app.model, name, *root)),
+        LaneKey::Unassigned => Some(Color::DarkGray),
+    }
 }
 
 fn fold_lanes(model: &Model, spans: &[Span], folded: &[usize], lanes: Option<&[Vec<(Ts, Ts)>]>) -> Vec<FoldLane> {
@@ -188,6 +254,15 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
         lanes
     });
     let fold = fold_lanes(app.model, app.projection.spans(app.model), folded, lanes.as_deref());
+    let branch_band = app.ui.expand.show_branches && !app.tree.branches.lanes.is_empty()
+        && app.projection.revision == app.model.revision;
+    let colors: Vec<_> = if branch_band {
+        (0..app.tree.branches.lanes.len()).map(|i| lane_color(app, i)).collect()
+    } else {
+        Vec::new()
+    };
+    let history = app.spec.history.as_ref().map(|spec| super::history::lane_cells(app, &spec.checkout, &cols));
+    let merged = app.ui.files_view == FilesView::Merged;
 
     for r in 0..area.height {
         let row_idx = app.ui.scroll + r as usize;
@@ -198,11 +273,32 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
         let is_selected = row_idx == app.ui.selected;
         let touched_row = !app.ui.no_color && matches!(row, Row::Participant(pid, _) if touched[pid.0]);
         let y = area.y + r;
+        let members = if branch_band {
+            match row {
+                Row::Branch(i) => Some(app.tree.branches.lanes[i].events.as_slice()),
+                Row::Node(i) if matches!(app.tree.nodes[i].key, NodeKey::File { .. }) => Some(app.tree.nodes[i].events.as_slice()),
+                _ => None,
+            }
+        } else { None };
+        let mark_root = merged && matches!(row, Row::Node(i) if matches!(app.tree.nodes[i].key, NodeKey::File { owner: FileOwner::Merged, .. }));
+        let mut previous = match (members, app.view.column(-1)) {
+            (Some(members), Column::Time { start, end }) if mark_root => branch_cell(app, members, start, end).segment(true),
+            _ => None,
+        };
         for (col, &column) in cols.iter().enumerate() {
             let col = col as i64;
             let (ch, color) = match column {
-                Column::Break { .. } => ('~', Some(Color::DarkGray)),
-                Column::GapPad { .. } => (' ', None),
+                Column::Break { .. } => { previous = None; ('~', Some(Color::DarkGray)) }
+                Column::GapPad { .. } => { previous = None; (' ', None) }
+                Column::Time { start, end } if let Some(members) = members => {
+                    let cell = branch_cell(app, members, start, end);
+                    let segment = cell.segment(mark_root);
+                    let (glyph, color) = cell.glyph(&colors);
+                    let start = segment.is_some() && previous != segment;
+                    previous = segment;
+                    (if start { '⎇' } else { glyph }, color)
+                }
+                Column::Time { .. } if row == Row::ContextLane => history.as_ref().map_or((' ', None), |row| row[col as usize]),
                 Column::Time { start, end } => glyph_for_row(app, row, start, end, lanes.as_deref(), &fold),
             };
             let mut style = Style::default();
@@ -220,6 +316,7 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
             let out = if matches!(column, Column::Time { .. })
                 && ch == ' '
                 && row != Row::Fold
+                && !matches!(row, Row::Branch(_) | Row::BranchFold | Row::ContextLane)
                 && col == now_col
                 && !is_selected
                 && col != cursor_col

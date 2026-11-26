@@ -257,6 +257,7 @@ impl UiState {
 /// Borrowed bundle of everything a frame needs to render; rebuilt fresh each draw.
 pub struct AppRef<'a> {
     pub model: &'a Model,
+    pub branches: &'a antty::branches::BranchIndex,
     pub tree: &'a Tree,
     pub rows: &'a [Row],
     pub view: &'a View,

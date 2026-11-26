@@ -2,6 +2,7 @@ pub mod actions;
 pub mod compare;
 pub mod content;
 pub mod context;
+pub mod context_panel;
 pub mod detail;
 pub mod diff_view;
 pub mod gantt_pane;
@@ -115,6 +116,8 @@ pub struct UiState {
     pub loading: Option<(usize, usize)>,
     pub no_color: bool,
     pub stats_panel: bool,
+    pub context_panel: bool,
+    context_cache: std::cell::RefCell<context_panel::Cache>,
     pub stats_window: bool,
     /// The open `:` or `/` line; histories and last successful search live for this session.
     pub cmdline: Option<CmdLine>,
@@ -172,6 +175,8 @@ impl UiState {
             loading: None,
             no_color: false,
             stats_panel: false,
+            context_panel: false,
+            context_cache: Default::default(),
             stats_window: false,
             cmdline: None,
             command_history: Vec::new(),
@@ -228,11 +233,19 @@ pub struct AppRef<'a> {
     pub target: usize,
 }
 
+impl UiState {
+    pub(super) fn invalidate_context(&mut self) {
+        *self.context_cache.get_mut() = context_panel::Cache::default();
+    }
+}
+
 pub struct LayoutInfo {
     pub tree_area: Rect,
     pub gantt_area: Rect,
     pub detail_area: Option<Rect>,
     pub stats_area: Option<Rect>,
+    pub context_area: Option<Rect>,
+    pub reader_area: Rect,
     pub status_area: Rect,
     /// Context/source strip above the status bar, only while a non-default view is active.
     pub strip_area: Option<Rect>,
@@ -254,21 +267,33 @@ pub fn session_budget(body_height: u16) -> usize {
 
 /// Shared layout math so main.rs can size scroll/pan behavior identically to what `draw` renders.
 /// `strip` reserves two rows for the context/source strip.
-pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool, strip: bool) -> LayoutInfo {
+pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool, context_panel: bool, strip: bool) -> LayoutInfo {
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(if strip { 2 } else { 0 }), Constraint::Length(1)])
         .split(root);
 
+    let full_reader = Rect { height: root.height.saturating_sub(1), ..root };
+    let reader = matches!(mode, Mode::Diff | Mode::Compare | Mode::CompareDetail | Mode::Content);
+    let show_context = context_panel && !stats_panel && root.width >= STATS_MIN_WIDTH
+        && (reader || matches!(mode, Mode::Normal | Mode::Detail));
+    let mut body = outer[0];
+    let mut reader_area = full_reader;
+    let context_area = show_context.then(|| {
+        let area = if reader { &mut reader_area } else { &mut body };
+        area.width -= STATS_PANEL_WIDTH;
+        Rect::new(area.right(), area.y, STATS_PANEL_WIDTH, area.height)
+    });
+
     let (main_area, detail_area) = if mode == Mode::Detail {
-        let detail_height = (outer[0].height * 2 / 5).max(6);
+        let detail_height = (body.height * 2 / 5).max(6);
         let split = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(0), Constraint::Length(detail_height)])
-            .split(outer[0]);
+            .split(body);
         (split[0], Some(split[1]))
     } else {
-        (outer[0], None)
+        (body, None)
     };
 
     let tree_width = (root.width / 3).clamp(20, 40);
@@ -285,6 +310,8 @@ pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool, strip: bool) ->
         gantt_area,
         detail_area,
         stats_area: main.get(2).copied(),
+        context_area,
+        reader_area,
         status_area: outer[2],
         strip_area: strip.then_some(outer[1]),
         body_height,
@@ -298,10 +325,12 @@ pub fn compute_layout(root: Rect, mode: Mode, stats_panel: bool, strip: bool) ->
 pub fn draw(f: &mut Frame, app: &AppRef) {
     let root = f.area();
     let mode = app.ui.view_mode();
-    let layout = compute_layout(root, mode, app.ui.stats_panel, !app.spec.is_default());
+    let layout = compute_layout(root, mode, app.ui.stats_panel, app.ui.context_panel, !app.spec.is_default());
+    let items = matches!(mode, Mode::Detail | Mode::Diff).then(|| detail::resolve_items(app));
+    let item = items.as_deref().and_then(|items| detail::item_at(items, app.ui.detail_selected));
 
     if let Some(area) = layout.detail_area {
-        detail::render(f, area, app);
+        detail::render(f, area, app, items.as_deref().unwrap(), item);
     }
     let touched = antty::tree::touching_participants(
         app.model,
@@ -333,13 +362,13 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
         Mode::Actions => actions::render(f, layout.picker_area, app),
         Mode::Stats => stats::render_popup(f, centered_rect(80, 80, root), comparison.as_ref().unwrap()),
         Mode::Diff | Mode::Content => {
-            let area = Rect { height: root.height.saturating_sub(1), ..root };
+            let area = layout.reader_area;
             f.render_widget(Clear, area);
-            if mode == Mode::Diff { diff_view::render(f, area, app) } else { content::render(f, area, app) }
+            if mode == Mode::Diff { diff_view::render(f, area, app, item) } else { content::render(f, area, app) }
         }
         Mode::Context => context::render(f, layout.picker_area, app),
         Mode::Compare | Mode::CompareDetail | Mode::Moves => {
-            let area = Rect { height: root.height.saturating_sub(1), ..root };
+            let area = layout.reader_area;
             f.render_widget(Clear, area);
             match mode {
                 Mode::Compare => compare::render(f, area, app),
@@ -349,6 +378,9 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
             }
         }
         _ => {}
+    }
+    if let Some(area) = layout.context_area {
+        context_panel::render(f, area, app, mode, item);
     }
     if app.ui.mode == Mode::Help {
         antty::tui::render_help(f, layout.help_area, app.ui.help_scroll, help::SECTIONS);
@@ -372,17 +404,36 @@ mod tests {
     #[test]
     fn stats_panel_reserves_width_only_when_it_fits() {
         let root = Rect::new(0, 0, 200, 50);
-        let normal = compute_layout(root, Mode::Normal, true, false);
+        let normal = compute_layout(root, Mode::Normal, true, false, false);
         let panel = normal.stats_area.unwrap();
         assert_eq!(panel.width, 34);
         assert_eq!(panel.x, normal.gantt_area.right());
         assert_eq!(panel.right(), root.right());
-        assert_eq!(normal.gantt_width + panel.width, compute_layout(root, Mode::Normal, false, false).gantt_width);
-        assert!(compute_layout(Rect::new(0, 0, 100, 50), Mode::Normal, true, false).stats_area.is_none());
+        assert_eq!(normal.gantt_width + panel.width, compute_layout(root, Mode::Normal, false, false, false).gantt_width);
+        assert!(compute_layout(Rect::new(0, 0, 100, 50), Mode::Normal, true, false, false).stats_area.is_none());
 
-        let detail = compute_layout(root, Mode::Detail, true, false);
+        let detail = compute_layout(root, Mode::Detail, true, false, false);
         let detail_pane = detail.detail_area.unwrap();
         assert_eq!(detail.stats_area.unwrap().bottom(), detail_pane.y);
         assert_eq!(detail_pane.width, root.width);
+    }
+
+    #[test]
+    fn context_reserves_one_column_group_without_shrinking_status() {
+        let root = Rect::new(0, 0, 110, 40);
+        let detail = compute_layout(root, Mode::Detail, false, true, true);
+        let context = detail.context_area.unwrap();
+        assert_eq!(context.width, 34);
+        assert_eq!(context.x, detail.gantt_area.right());
+        assert_eq!(context.x, detail.detail_area.unwrap().right());
+        assert_eq!(context.bottom(), detail.strip_area.unwrap().y);
+        assert_eq!(detail.strip_area.unwrap().width, 110);
+        assert_eq!(detail.status_area.width, 110);
+        let pair = compute_layout(root, Mode::CompareDetail, false, true, true);
+        assert_eq!(pair.reader_area.right(), pair.context_area.unwrap().x);
+        assert_eq!(pair.reader_area.bottom(), pair.status_area.y);
+        assert!(compute_layout(Rect { width: 109, ..root }, Mode::Normal, false, true, false).context_area.is_none());
+        assert!(compute_layout(root, Mode::Normal, true, true, false).context_area.is_none());
+        assert!(compute_layout(root, Mode::Moves, false, true, false).context_area.is_none());
     }
 }

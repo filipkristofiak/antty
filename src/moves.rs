@@ -3,13 +3,13 @@
 //! never merges histories, relabels events or rewrites where activity happened.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::context::{EventContext, Oid};
-use crate::model::{EventDetail, Model, ParticipantId, Scope, Ts};
+use crate::model::{EventDetail, FileEvent, Model, ParticipantId, Scope, Ts};
 use crate::projection::ActivityProjection;
 
 /// A path together with the tree section (and checkout) it belongs to.
@@ -56,39 +56,59 @@ impl MoveLink {
     }
 }
 
+/// A borrow of one recorded move, without cloning paths or tool metadata.
+#[derive(Clone, Copy)]
+pub struct RecordedMove<'a> {
+    pub from: (Scope, &'a Path),
+    pub to: (Scope, &'a Path),
+    pub at: Ts,
+    pub watcher: Option<(Uuid, u64)>,
+}
+
+/// Read only this event's independent move evidence. A watcher rename is accepted only on
+/// its source event; the destination half and proximity to other events imply no move.
+pub fn recorded_event_moves<'a>(model: &Model, event: &'a FileEvent) -> impl Iterator<Item = RecordedMove<'a>> {
+    let from = (event.scope, event.rel.as_path());
+    let tool = match &event.detail {
+        EventDetail::Moved { to } => Some(RecordedMove { from, to: (to.scope, &to.rel), at: event.end, watcher: None }),
+        _ => None,
+    };
+    let watcher = (|| {
+        let pair = event.rename.as_ref()?;
+        let evidence = event.observation.as_ref()?;
+        let from_root = model.checkout_root(&pair.from.checkout)?;
+        if from != (Scope::Project(from_root), pair.from.rel.as_path()) { return None; }
+        let to_root = model.checkout_root(&pair.to.checkout)?;
+        Some(RecordedMove {
+            from,
+            to: (Scope::Project(to_root), &pair.to.rel),
+            at: event.start,
+            watcher: Some((evidence.observer, evidence.seq)),
+        })
+    })();
+    [tool, watcher].into_iter().flatten()
+}
+
 /// Links that transcripts and the watcher journal recorded. Each paired watcher rename yields one
 /// link, from its source event; unpaired halves yield none.
 pub fn recorded_links(model: &Model) -> Vec<MoveLink> {
     let mut links = Vec::new();
     let mut renames = HashSet::new();
     for e in &model.events {
-        if let EventDetail::Moved { to } = &e.detail {
+        for movement in recorded_event_moves(model, e) {
+            let provenance = match movement.watcher {
+                Some((observer, seq)) if renames.insert((observer, seq)) => MoveProvenance::Watcher { observer, seq },
+                Some(_) => continue,
+                None => MoveProvenance::Tool { participant: e.who, call_id: e.tool_call_id.clone().unwrap_or_default() },
+            };
             links.push(MoveLink {
-                from: FileTarget { scope: e.scope, rel: e.rel.clone() },
-                to: to.clone(),
+                from: FileTarget { scope: movement.from.0, rel: movement.from.1.to_path_buf() },
+                to: FileTarget { scope: movement.to.0, rel: movement.to.1.to_path_buf() },
                 context: e.context,
-                at: e.end,
-                provenance: MoveProvenance::Tool {
-                    participant: e.who,
-                    call_id: e.tool_call_id.clone().unwrap_or_default(),
-                },
+                at: movement.at,
+                provenance,
             });
         }
-        let (Some(pair), Some(evidence)) = (&e.rename, &e.observation) else { continue };
-        let (Some(from), Some(to)) = (model.checkout_root(&pair.from.checkout), model.checkout_root(&pair.to.checkout))
-        else {
-            continue;
-        };
-        if e.scope != Scope::Project(from) || e.rel != pair.from.rel || !renames.insert((evidence.observer, evidence.seq)) {
-            continue;
-        }
-        links.push(MoveLink {
-            from: FileTarget::project(from, pair.from.rel.clone()),
-            to: FileTarget::project(to, pair.to.rel.clone()),
-            context: e.context,
-            at: e.start,
-            provenance: MoveProvenance::Watcher { observer: evidence.observer, seq: evidence.seq },
-        });
     }
     links
 }

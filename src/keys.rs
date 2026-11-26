@@ -56,15 +56,23 @@ impl App {
         };
         let point = Position::new(event.column, event.row);
         let layout = &self.layout;
+        if self.ui.mode == Mode::Help && layout.help_area.contains(point) {
+            return Some((WheelPane::Help, delta));
+        }
+        if layout.context_area.is_some_and(|area| area.contains(point)) {
+            return None;
+        }
         let pane = match self.ui.mode {
             // One arrow per report: terminals that send three arrows per notch
             // without capture also send three mouse reports with capture.
-            Mode::Picker | Mode::Actions | Mode::Stats | Mode::Context | Mode::Compare | Mode::CompareDetail | Mode::Moves => {
+            Mode::Picker | Mode::Actions | Mode::Stats | Mode::Context => {
                 return Some((WheelPane::OverlayArrows, delta.signum()));
             }
-            Mode::Help if layout.help_area.contains(point) => WheelPane::Help,
-            Mode::Diff if point.y < layout.status_area.y && point.x < layout.status_area.right() => WheelPane::Diff,
-            Mode::Content if point.y < layout.status_area.y => WheelPane::Content,
+            Mode::Compare | Mode::CompareDetail | Mode::Moves if layout.reader_area.contains(point) => {
+                return Some((WheelPane::OverlayArrows, delta.signum()));
+            }
+            Mode::Diff if layout.reader_area.contains(point) => WheelPane::Diff,
+            Mode::Content if layout.reader_area.contains(point) => WheelPane::Content,
             Mode::Detail if layout.detail_area.is_some_and(|area| ui::detail::text_area(area).contains(point)) => {
                 WheelPane::DetailText
             }
@@ -123,7 +131,7 @@ impl App {
     /// Columns available to Detail text: the right Detail column, or the full-screen Diff interior.
     fn detail_text_width(&self, full_screen: bool) -> u16 {
         if full_screen {
-            self.layout.status_area.width.saturating_sub(2)
+            self.layout.reader_area.width.saturating_sub(2)
         } else {
             self.layout.detail_area.map_or(0, |area| ui::detail::text_area(area).width)
         }
@@ -622,7 +630,7 @@ mod tests {
         let tree = Tree::build(&model, FilesView::Merged, &projection, FilesSource::Working);
         let ui = UiState::new(false);
         let rows = tree::build_rows(&model, &tree, &projection, &ui.expand);
-        let layout = ui::compute_layout(Rect::new(0, 0, 200, 50), Mode::Normal, false, false);
+        let layout = ui::compute_layout(Rect::new(0, 0, 200, 50), Mode::Normal, false, false, false);
         let now = chrono::Utc::now();
         let mut view = View::new(true);
         view.fit(now - chrono::Duration::hours(1), now, layout.gantt_width as usize);
@@ -1047,10 +1055,10 @@ mod tests {
             assert_eq!(app.ui.help_scroll, expected, "{modifiers:?} {code:?}");
         }
 
-        app.layout = ui::compute_layout(Rect::new(0, 0, 120, 30), app.ui.view_mode(), false, false);
+        app.layout = ui::compute_layout(Rect::new(0, 0, 120, 30), app.ui.view_mode(), false, false, false);
         app.handle_key(key(KeyCode::Char('G')));
         assert!(app.ui.help_scroll > max);
-        app.layout = ui::compute_layout(Rect::new(0, 0, 200, 50), app.ui.view_mode(), false, false);
+        app.layout = ui::compute_layout(Rect::new(0, 0, 200, 50), app.ui.view_mode(), false, false, false);
         app.handle_key(key(KeyCode::Char('k')));
         assert_eq!(app.ui.help_scroll, max - 1);
 
@@ -1156,7 +1164,7 @@ mod tests {
         let idx = app.tree.find_by_key(&key).unwrap();
         app.ui.selected = app.rows.iter().position(|&r| r == Row::Node(idx)).unwrap();
         app.ui.mode = Mode::Detail;
-        app.layout = ui::compute_layout(Rect::new(0, 0, 80, 24), Mode::Detail, false, false);
+        app.layout = ui::compute_layout(Rect::new(0, 0, 80, 24), Mode::Detail, false, false, false);
         let text = ui::detail::text_area(app.layout.detail_area.unwrap());
         let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
 
@@ -1258,6 +1266,75 @@ mod tests {
         terminal.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
         let buffer = terminal.backend().buffer();
         buffer.content().chunks(usize::from(width)).map(|row| row.iter().map(|c| c.symbol()).collect::<String>() + "\n").collect()
+    }
+
+    #[test]
+    fn context_toggle_respects_width_stats_help_and_wheel() {
+        let (mut app, base) = context_app("panel-layout");
+        let layout = |app: &mut App, width| app.update_layout(Rect::new(0, 0, width, 24));
+        layout(&mut app, 110);
+        assert!(!screen_at(&app, 110).contains("Select a file for context"));
+        command(&mut app, "context extra");
+        assert!(!app.ui.context_panel);
+        assert_eq!(app.ui.flash.as_deref(), Some("usage: :context"));
+        command(&mut app, "context");
+        layout(&mut app, 110);
+        assert!(screen_at(&app, 110).contains("Select a file for context"));
+        let slot = app.layout.context_area.unwrap();
+        let mouse = MouseEvent { kind: MouseEventKind::ScrollDown, column: slot.x, row: slot.y, modifiers: KeyModifiers::NONE };
+        assert!(app.wheel_action(mouse).is_none());
+        layout(&mut app, 109);
+        assert!(app.layout.context_area.is_none() && app.ui.context_panel);
+        layout(&mut app, 110);
+        assert!(app.layout.context_area.is_some());
+        for (toggle, exit) in [('i', 'i'), ('I', 'q'), ('?', 'q')] {
+            app.handle_key(key(KeyCode::Char(toggle)));
+            layout(&mut app, 110);
+            assert_eq!(app.layout.context_area.is_some(), toggle == '?');
+            app.handle_key(key(KeyCode::Char(exit)));
+            layout(&mut app, 110);
+            assert!(app.layout.context_area.is_some());
+        }
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn context_detail_follows_selected_observation() {
+        use antty::context::{AttributionEvidence, CheckoutTransition, ObservationEvidence, TransitionReason};
+        let (mut app, base) = context_app("panel-event");
+        let checkout = CheckoutId(app.model.roots[0].path.clone());
+        let mut batch = ObservationBatch::new(checkout.clone(), 1);
+        let id = |sequence| Some(ContextId { observer: uuid::Uuid::from_u128(7), sequence });
+        batch.transitions.push(CheckoutTransition {
+            checkout, from: id(1), to: id(2), earliest: ts(10), latest: ts(20), reason: TransitionReason::HeadChanged,
+        });
+        app.model.install_observation(&batch);
+        let mut event = app.model.events[0].clone();
+        event.start = ts(15);
+        event.end = ts(15);
+        event.context = EventContext::Uncertain;
+        event.source = TouchSource::Watcher;
+        event.observation = Some(ObservationEvidence {
+            observer: uuid::Uuid::from_u128(7), seq: 9, received_at: ts(15), captured_at: None,
+            attribution: AttributionEvidence::TransitionUncertain,
+        });
+        app.model.push_event(event);
+        app.rebuild();
+        command(&mut app, "context");
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Enter));
+        app.ui.detail_selected = 0;
+        let uncertain = screen_at(&app, 136);
+        for text in ["main last seen", "change reported", "feature first seen", "Capture time unavailable"] {
+            assert!(uncertain.contains(text), "{uncertain}");
+        }
+        app.handle_key(key(KeyCode::Char('j')));
+        let observed = screen_at(&app, 136);
+        assert!(observed.contains("━ Observed main"), "{observed}");
+        assert!(!observed.contains("Capture time unavailable"));
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     fn select_file(app: &mut App, rel: &str) {
@@ -1576,6 +1653,10 @@ mod tests {
         let pending = request(&rx);
         assert!(!app.tree.nodes.iter().any(|n| n.name == "repo-only.rs"), "repo's shape never stands in for side's");
         assert!(screen(&app).contains("Loading tree at"));
+        command(&mut app, "context");
+        let panel = screen_at(&app, 136);
+        assert!(panel.contains("Loading requested tree"), "{panel}");
+        assert!(!panel.contains("Committed tree: exact") && !panel.contains("e  read recorded file"), "{panel}");
         assert!(app.handle_git_result(pending, tree("shared.rs", 'b')));
         select_file(&mut app, "shared.rs");
         command(&mut app, "edit-live");

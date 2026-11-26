@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="280" viewBox="0 0 760 280" role="img" aria-labelledby="tree-only-title tree-only-desc">
+<title id="tree-only-title">Tree-only Context panel concept</title>
+<desc id="tree-only-desc">Beside the auth comparison, the narrow panel locates auth.rs under src on main and index.rs under packages/auth on feat/auth without asserting identity.</desc>
+<rect width="760" height="280" fill="#20242c"/>
+<g fill="none" stroke="#8690a0">
+  <rect x="4" y="4" width="752" height="272"/>
+  <path d="M4 40H756 M416 40V244 M4 244H756"/>
+</g>
+<rect x="12" y="100" width="396" height="28" fill="#324660"/>
+<g fill="#eef0f4" font-family="monospace" font-size="16">
+  <text x="16" y="28" font-weight="bold">antty / compare main · feat/auth</text>
+  <text x="16" y="68" fill="#aeb9ca">FILES / PINNED COMPARISON</text>
+  <text x="20" y="92">README.md</text>
+  <text x="20" y="120" font-weight="bold">&gt; src/auth.rs / index.rs</text>
+  <text x="20" y="148">src/config.rs</text>
+  <text x="432" y="68" font-weight="bold">Context / tree only</text>
+  <text x="432" y="100">A main</text>
+  <text x="448" y="120">└ src</text>
+  <text x="468" y="140">└ auth.rs</text>
+  <text x="432" y="168">B feat/auth</text>
+  <text x="448" y="188">└ packages</text>
+  <text x="468" y="208">└ auth</text>
+  <text x="488" y="228">└ index.rs</text>
+  <text x="16" y="268" fill="#aeb9ca">Considered, not implemented</text>
+</g>
+</svg>

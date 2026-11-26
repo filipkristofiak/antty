@@ -154,6 +154,7 @@ impl App {
         self.model.recolor();
         self.rebuild_projection();
         self.tree = self.build_tree();
+        self.ui.invalidate_context();
         self.view.set_activity(timeline::visible_activity(&self.model, &self.projection));
         // A background data refresh, not a cursor movement: recompute `auto_open` from the
         // *existing* `auto_focus` (see `refresh_rows`) rather than re-deriving it from `row` —
@@ -226,6 +227,7 @@ impl App {
             tree::FilesView::Separate => tree::FilesView::Merged,
         };
         self.tree = self.build_tree();
+        self.ui.invalidate_context();
         self.ui.expand.refresh_auto_open(&self.model, &self.tree, &self.projection);
         if let Some(idx) = key.as_ref().and_then(|k| tree::equivalent_node(&self.model, &self.tree, k)) {
             self.reveal(Row::Node(idx));
@@ -301,10 +303,11 @@ impl App {
     fn update_layout(&mut self, root: Rect) {
         let mode = self.ui.view_mode();
         let strip = !self.spec.is_default();
-        self.layout = ui::compute_layout(root, mode, self.ui.stats_panel, strip);
+        self.layout = ui::compute_layout(root, mode, self.ui.stats_panel, self.ui.context_panel, strip);
+        self.refresh_compare_context();
         // Detail shrinks the body without changing how many sessions should be listed.
         let normal_body = if mode == Mode::Detail {
-            ui::compute_layout(root, Mode::Normal, false, strip).body_height
+            ui::compute_layout(root, Mode::Normal, false, false, strip).body_height
         } else {
             self.layout.body_height
         };
@@ -778,6 +781,9 @@ impl App {
 
     fn apply_observation(&mut self, batch: ObservationBatch) {
         self.model.install_observation(&batch);
+        if self.layout.context_area.is_some() {
+            self.needs_rebuild = true;
+        }
         if !batch.transitions.is_empty()
             && let Some(root) = self.model.checkout_root(&batch.checkout)
         {
@@ -893,7 +899,7 @@ impl App {
                     false
                 } else {
                     self.apply_observation(batch);
-                    matches!(self.ui.view_mode(), Mode::Detail | Mode::Diff)
+                    self.layout.context_area.is_some() || matches!(self.ui.view_mode(), Mode::Detail | Mode::Diff)
                 }
             }
             Msg::Tick => {
@@ -1071,7 +1077,7 @@ fn main() -> anyhow::Result<()> {
     let mut terminal = ratatui::init();
     let size = terminal.size()?;
     let root_rect = Rect::new(0, 0, size.width, size.height);
-    let layout = ui::compute_layout(root_rect, ui_state.view_mode(), ui_state.stats_panel, false);
+    let layout = ui::compute_layout(root_rect, ui_state.view_mode(), ui_state.stats_panel, ui_state.context_panel, false);
 
     let projection = ActivityProjection::unrestricted(&model);
     let tree = Tree::build(&model, ui_state.files_view, &projection, FilesSource::Working);
@@ -1181,7 +1187,7 @@ fn run_loop(
                     // change the rows that the very next key sees.
                     Event::Key(key) if key.kind == KeyEventKind::Press => {
                         app.apply_wheel(wheel.take());
-                        let layout_before = (app.ui.view_mode(), app.ui.stats_panel);
+                        let layout_before = (app.ui.view_mode(), app.ui.stats_panel, app.ui.context_panel);
                         if app.handle_key(key) {
                             return Ok(());
                         }
@@ -1196,7 +1202,7 @@ fn run_loop(
                         if suspended {
                             app.ui.flash = mouse.hand_off(|| antty::tui::suspend(terminal))?;
                         }
-                        if layout_before != (app.ui.view_mode(), app.ui.stats_panel) {
+                        if layout_before != (app.ui.view_mode(), app.ui.stats_panel, app.ui.context_panel) {
                             app.update_layout(root);
                         }
                         app.clamp_view();

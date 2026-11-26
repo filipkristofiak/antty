@@ -152,12 +152,11 @@ pub fn resolve_items(app: &AppRef) -> Vec<DetailItem> {
 
 /// The item at `app.ui.detail_selected`, clamped to the last index; None if the list is empty.
 pub fn selected_item(app: &AppRef) -> Option<DetailItem> {
-    let items = resolve_items(app);
-    if items.is_empty() {
-        return None;
-    }
-    let idx = app.ui.detail_selected.min(items.len() - 1);
-    Some(items[idx].clone())
+    item_at(&resolve_items(app), app.ui.detail_selected).cloned()
+}
+
+pub(super) fn item_at(items: &[DetailItem], selected: usize) -> Option<&DetailItem> {
+    items.get(selected.min(items.len().saturating_sub(1)))
 }
 
 pub fn item_time(item: &DetailItem, app: &AppRef) -> Ts {
@@ -516,17 +515,15 @@ pub(crate) fn edit_hint(app: &AppRef, item: Option<&DetailItem>) -> String {
     }
 }
 
-pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
-    let item = selected_item(app);
-    let items = resolve_items(app);
+pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailItem], item: Option<&DetailItem>) {
     let linked = app.ui.linked_activity.is_some();
     let heading = super::compare::linked_heading(app);
     let footer = if items.is_empty() {
         " q back ".to_string()
     } else {
         let full = if matches!(item, Some(DetailItem::Coverage { .. })) { "full text" } else { "full diff" };
-        let edit = edit_hint(app, item.as_ref());
-        let delta = delta_hint(app, item.as_ref());
+        let edit = edit_hint(app, item);
+        let delta = delta_hint(app, item);
         format!(" q back · Enter {full} · Ctrl-d/u scroll{edit}{delta} ")
     };
     let title = match &heading {
@@ -557,7 +554,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         return;
     }
     let cols = columns(inner);
-    let text = item.map(|item| detail_lines(app, &item, cols[1].width));
+    let text = item.map(|item| detail_lines(app, item, cols[1].width));
     // The evidence block can push the change below a short pane; say so instead of clipping silently.
     if text.as_ref().is_some_and(|text| text.len() > usize::from(app.ui.detail_scroll) + usize::from(cols[1].height)) {
         block = block.title_bottom(Line::from(" ↓ more ").right_aligned());

@@ -109,6 +109,7 @@ pub enum Command {
     TreeRef(String),
     Compare([crate::compare::EndpointSpec; 2]),
     FollowMoves,
+    ToggleContextPanel,
     /// `:history` at the cursor, `:history at <RFC3339>`, or `:history off`.
     History(HistoryArg),
     /// Open the selected path's live regular file in the editor, explicitly.
@@ -152,6 +153,8 @@ impl Command {
             ["compare", ..] => Err(crate::compare::COMPARE_USAGE.into()),
             ["followmoves"] => Ok(Command::FollowMoves),
             ["followmoves", ..] => Err("usage: :followmoves from a file row or Detail".into()),
+            ["context"] => Ok(Command::ToggleContextPanel),
+            ["context", ..] => Err("usage: :context".into()),
             ["history"] => Ok(Command::History(HistoryArg::Cursor)),
             ["history", "off"] => Ok(Command::History(HistoryArg::Off)),
             ["history", "at", at] => chrono::DateTime::parse_from_rfc3339(at)

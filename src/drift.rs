@@ -49,7 +49,19 @@ impl App {
         })
     }
 
+    fn compare_context_visible(&self) -> bool {
+        self.layout.context_area.is_some() && matches!(self.ui.view_mode(), Mode::Compare | Mode::CompareDetail)
+    }
+
+    /// The computed layout may first expose move evidence after a resize or a panel toggle.
+    pub(super) fn refresh_compare_context(&mut self) {
+        if self.compare_context_visible() && let Some(view) = &mut self.ui.compare {
+            view.ensure_context_moves(&self.model, &self.projection);
+        }
+    }
+
     pub(super) fn handle_drift_reply(&mut self, id: u64, result: Result<GitAnswer, String>) -> bool {
+        let context_visible = self.compare_context_visible();
         let view = self.ui.compare.as_mut().expect("matched drift request");
         if view.request_id == id {
             view.result = Some(match result {
@@ -70,7 +82,7 @@ impl App {
                 Ok(_) => Err("Unexpected Git comparison reply".into()),
                 Err(error) => Err(error),
             });
-            view.refresh_counts(&self.model, &self.projection);
+            view.refresh_counts(&self.model, &self.projection, context_visible);
         } else if let Some(pair) = view.pair.as_mut() {
             pair.pending = None;
             pair.content = Some(match result {
@@ -83,8 +95,9 @@ impl App {
     }
 
     pub(super) fn refresh_drift(&mut self) {
+        let context_visible = self.compare_context_visible();
         if let Some(state) = self.ui.compare.as_mut() {
-            state.refresh_counts(&self.model, &self.projection);
+            state.refresh_counts(&self.model, &self.projection, context_visible);
             if let Some(activity) = self.ui.linked_activity.as_mut() {
                 activity.refresh(state, &self.model, &self.projection);
             }
@@ -144,7 +157,7 @@ impl App {
             KeyCode::Char('a') => self.open_linked_activity(),
             KeyCode::Char('e') => self.ui.flash = Some("read-only comparison; Enter inspects the pair".into()),
             _ => {
-                let page = self.layout.status_area.y.saturating_sub(6) / 2;
+                let page = self.layout.reader_area.height.saturating_sub(6) / 2;
                 self.ui.compare.as_mut().unwrap().selected = navigate(key, view.selected, last, page);
             }
         }
@@ -174,7 +187,7 @@ impl App {
             KeyCode::Char('h') | KeyCode::Left => { pair.side = 0; if !pair.patch || pair.patch_text().is_none() { pair.scroll = 0; } }
             KeyCode::Char('l') | KeyCode::Right => { pair.side = 1; if !pair.patch || pair.patch_text().is_none() { pair.scroll = 0; } }
             _ => {
-                let page = compare_page(self.layout.status_area.y, self.layout.status_area.width, pair);
+                let page = compare_page(self.layout.reader_area.height, self.layout.reader_area.width, pair);
                 pair.scroll = navigate(key, pair.scroll, max, page);
             }
         }

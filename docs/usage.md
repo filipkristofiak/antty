@@ -221,6 +221,7 @@ This tour follows `auth.rs` through a checkout switch and a move using the Git-b
 | `:tree work` | FILES shape from the working tree again |
 | `e (pinned tree)` | read-only committed content; never opens an editor |
 | `:edit-live` | open the live file of the selected row or viewer (no line jump) |
+| `:context` | selection context panel on/off (110+ columns) |
 | `Space/Enter (:scope)` | expand a checkout or branch / apply |
 
 Activity scope and tree source are independent. `:scope` narrows which recorded activity the

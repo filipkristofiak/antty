@@ -7,7 +7,8 @@ use std::sync::Arc;
 use antty::compare::{self, ActivityClass, CompareResult, ComparisonEndpoint, DriftKind, EndpointSpec, PairContent, PathRelation};
 use antty::context::{ContentState, ContentUnavailable, EventContext, PathKind};
 use antty::git::{ContentRef, TreeEntry};
-use antty::model::{Model, Scope};
+use antty::model::{Model, Scope, Ts};
+use antty::moves::{RecordedMove, recorded_event_moves};
 use antty::projection::ActivityProjection;
 use antty::tree::display_name;
 use antty::tui::{HIGHLIGHT_FG, SELECTED_BG};
@@ -29,11 +30,12 @@ pub struct CompareState {
     pub back: Mode,
     pub pair: Option<PairView>,
     counts: Vec<Counts>,
+    context_moves: Option<Vec<Option<ContextMove>>>,
 }
 
 impl CompareState {
     pub fn new(root: usize, requested: [EndpointSpec; 2], request_id: u64, back: Mode) -> Self {
-        Self { root, requested, request_id, result: None, selected: 0, back, pair: None, counts: Vec::new() }
+        Self { root, requested, request_id, result: None, selected: 0, back, pair: None, counts: Vec::new(), context_moves: None }
     }
 
     pub fn ready(&self) -> Option<&Arc<CompareResult>> {
@@ -44,8 +46,11 @@ impl CompareState {
         self.ready()?.relations.get(self.selected)
     }
 
-    pub fn refresh_counts(&mut self, model: &Model, projection: &ActivityProjection) {
-        let Some(result) = self.ready() else { return };
+    pub fn refresh_counts(&mut self, model: &Model, projection: &ActivityProjection, context_visible: bool) {
+        let Some(result) = self.ready() else {
+            self.context_moves = None;
+            return;
+        };
         let mut by_path: HashMap<&Path, Vec<usize>> = HashMap::new();
         for (i, relation) in result.relations.iter().enumerate() {
             for path in relation.paths() {
@@ -53,16 +58,44 @@ impl CompareState {
             }
         }
         let mut counts = vec![Counts::default(); result.relations.len()];
+        let mut context_moves = context_visible.then(|| vec![None; result.relations.len()]);
+        let endpoint_scopes = if context_visible {
+            model.checkout_root(result.a.checkout()).zip(model.checkout_root(result.b.checkout()))
+                .map(|(a, b)| (Scope::Project(a), Scope::Project(b)))
+        } else {
+            None
+        };
         for (_, event) in projection.visible_events(model) {
-            if event.scope != Scope::Project(self.root) { continue; }
-            if let Some(rows) = by_path.get(event.rel.as_path()) {
+            let count = event.scope == Scope::Project(self.root);
+            let move_scopes = endpoint_scopes.filter(|&(a, b)| event.scope == a || event.scope == b);
+            if !count && move_scopes.is_none() { continue; }
+            let Some(rows) = by_path.get(event.rel.as_path()) else { continue; };
+            if count {
                 for &i in rows {
                     let class = compare::classify(model, result, &result.relations[i], event);
                     counts[i].add(class);
                 }
             }
+            if let (Some(scopes), Some(latest)) = (move_scopes, &mut context_moves) {
+                for movement in recorded_event_moves(model, event) {
+                    for &i in rows {
+                        if let Some(found) = ContextMove::for_relation(&result.relations[i], scopes, movement)
+                            && latest[i].is_none_or(|old: ContextMove| old.at <= found.at)
+                        {
+                            latest[i] = Some(found);
+                        }
+                    }
+                }
+            }
         }
         self.counts = counts;
+        self.context_moves = context_moves;
+    }
+
+    pub fn ensure_context_moves(&mut self, model: &Model, projection: &ActivityProjection) {
+        if self.context_moves.is_none() && self.ready().is_some() {
+            self.refresh_counts(model, projection, true);
+        }
     }
 
     pub fn target(&self) -> Option<(usize, PathBuf)> {
@@ -76,6 +109,30 @@ impl CompareState {
             _ => row.b.as_ref().or(row.a.as_ref()),
         }?;
         (entry.kind == PathKind::Regular).then(|| (self.root, entry.rel.clone()))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ContextMove {
+    at: Ts,
+    from_a: bool,
+    watcher: bool,
+}
+
+impl ContextMove {
+    fn for_relation(row: &PathRelation, scopes: (Scope, Scope), movement: RecordedMove<'_>) -> Option<Self> {
+        let a = (scopes.0, row.a.as_ref()?.rel.as_path());
+        let b = (scopes.1, row.b.as_ref()?.rel.as_path());
+        let from_a = if a == b {
+            return None;
+        } else if (movement.from, movement.to) == (a, b) {
+            true
+        } else if (movement.from, movement.to) == (b, a) {
+            false
+        } else {
+            return None;
+        };
+        Some(Self { at: movement.at, from_a, watcher: movement.watcher.is_some() })
     }
 }
 
@@ -213,6 +270,100 @@ fn endpoint_text(endpoint: &ComparisonEndpoint) -> String {
 
 fn request_text(spec: &EndpointSpec) -> String {
     match spec { EndpointSpec::Ref(rev) => safe(rev), EndpointSpec::Work => "work".into() }
+}
+
+pub(super) fn context_lines(app: &AppRef, width: usize) -> Vec<String> {
+    let Some(state) = &app.ui.compare else { return vec!["No comparison selected".into()] };
+    comparison_context(state, app.ui.view_mode() == Mode::CompareDetail, width)
+}
+
+fn comparison_context(state: &CompareState, pair_view: bool, width: usize) -> Vec<String> {
+    let result = match &state.result {
+        None => return vec!["Resolving comparison endpoints…".into()],
+        Some(Err(error)) => return vec!["Comparison unavailable".into(), ellipsis(&safe(error), width)],
+        Some(Ok(result)) => result,
+    };
+    let Some(row) = state.row() else { return vec!["No drift between endpoints".into()] };
+    let pair = state.pair.as_ref().filter(|_| pair_view);
+    let mut lines = Vec::new();
+    for (i, (label, endpoint, entry)) in [('A', &result.a, &row.a), ('B', &result.b, &row.b)].into_iter().enumerate() {
+        let marker = if pair.is_some_and(|view| view.side == i) { "> " } else { "" };
+        let prefix = format!("{marker}{label} ");
+        let title = match endpoint {
+            ComparisonEndpoint::Commit { label, commit, .. } => {
+                let name = ellipsis(&safe(label), width.saturating_sub(prefix.len() + 10));
+                format!("{prefix}{name} @ {}", &commit.as_str()[..7])
+            }
+            ComparisonEndpoint::Capture { id, finished_at, .. } => {
+                let time = super::history::hms(*finished_at);
+                format!("{prefix}work @ {time} #{}", &id.simple().to_string()[..8])
+            }
+        };
+        lines.push(title);
+        if let Some(entry) = entry {
+            context_tree(&mut lines, entry, width);
+        } else {
+            lines.push(" └ absent".into());
+        }
+    }
+
+    lines.push("Endpoint comparison".into());
+    match row.changes.iter().find(|change| matches!(change, DriftKind::RenameCandidate { .. } | DriftKind::AmbiguousRename { .. })) {
+        Some(DriftKind::RenameCandidate { similarity })
+            if matches!(result.a, ComparisonEndpoint::Commit { .. }) && matches!(result.b, ComparisonEndpoint::Commit { .. }) =>
+        {
+            lines.push(format!("Git similarity {similarity}%"));
+            lines.push("Possible rename".into());
+        }
+        Some(DriftKind::RenameCandidate { .. }) => {
+            lines.push("Capture: exact byte match".into());
+            lines.push("Possible rename".into());
+        }
+        Some(DriftKind::AmbiguousRename { candidates }) => {
+            lines.push(format!("Capture: {candidates} exact matches"));
+            lines.push("No unique candidate".into());
+        }
+        _ => lines.push(ellipsis(&relation_state(row), width)),
+    }
+
+    lines.push("Recorded activity".into());
+    if let Some(movement) = state.context_moves.as_ref().and_then(|moves| moves[state.selected]) {
+        lines.push(if movement.watcher { "━ Paired watcher rename" } else { "━ Recorded tool move" }.into());
+        lines.push(super::history::stamp(movement.at));
+        lines.push(format!("{} · recorded direction", if movement.from_a { "A → B" } else { "B → A" }));
+    } else if width >= "No matching move recorded in scope".len() {
+        lines.push("No matching move recorded in scope".into());
+    } else {
+        lines.extend(["No matching move recorded".into(), "in scope".into()]);
+    }
+    if let Some(pair) = pair {
+        if pair.pending.is_some() {
+            lines.push("Loading pinned content…".into());
+        } else if let Some(Err(error)) = &pair.content {
+            lines.push("Pinned content unavailable".into());
+            lines.push(ellipsis(&safe(error), width));
+        }
+    }
+    lines
+}
+
+fn context_tree(lines: &mut Vec<String>, entry: &TreeEntry, width: usize) {
+    let mut parts = entry.rel.iter().rev();
+    let Some(basename) = parts.next() else { return };
+    let parent = parts.next();
+    let grandparent = parts.next();
+    let mut component = |prefix: &str, name: &std::ffi::OsStr, suffix: &str| {
+        let name = ellipsis(&display_name(name), width.saturating_sub(prefix.width() + suffix.width()));
+        lines.push(format!("{prefix}{name}{suffix}"));
+    };
+    if let Some(dir) = grandparent {
+        component(if parts.next().is_some() { " └ …/" } else { " └ " }, dir, "");
+    }
+    if let Some(dir) = parent {
+        component(if grandparent.is_some() { "   └ " } else { " └ " }, dir, "");
+    }
+    let prefix = if grandparent.is_some() { "     └ " } else if parent.is_some() { "   └ " } else { " └ " };
+    component(prefix, basename, &format!(" [{}]", kind(entry)));
 }
 
 fn boxed(f: &mut Frame, area: Rect, title: String, footer: String) -> Rect {
@@ -408,5 +559,105 @@ pub fn render_pair(f: &mut Frame, area: Rect, app: &AppRef) {
         let [label, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(region);
         f.render_widget(Paragraph::new(Line::from(format!("{} {}", if pair.side == i { '>' } else { ' ' }, if i == 0 { 'A' } else { 'B' })).bold()), label);
         f.render_widget(Paragraph::new(variant_lines(entries[i], &content.sides[i], result.entries(i), if pair.side == i { pair.scroll } else { 0 }, body.height)), body);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use antty::context::{CheckoutId, Oid, TimeEvidence};
+    use antty::model::{EventDetail, FileEvent, TouchKind, TouchSource};
+    use antty::moves::FileTarget;
+    use antty::projection::ActivityScope;
+
+    const FROM: &str = "src/auth.rs";
+    const TO: &str = "packages/auth/index.rs";
+
+    fn at(second: i64) -> Ts {
+        chrono::DateTime::from_timestamp(1_767_261_600 + second, 0).unwrap()
+    }
+
+    fn comparison(reverse: bool) -> CompareState {
+        let oid = Oid::parse("1234567890123456789012345678901234567890").unwrap();
+        let endpoint = |label: &str| ComparisonEndpoint::Commit {
+            checkout: CheckoutId("/repo".into()), label: label.into(), commit: oid.clone(), tree: oid.clone(),
+        };
+        let entry = |rel: &str| Some(TreeEntry {
+            rel: rel.into(), kind: PathKind::Regular, mode: 0o100644, content: ContentRef::Unavailable(ContentUnavailable::NotCaptured),
+        });
+        let mut a = endpoint("main");
+        let mut b = endpoint("feat/auth");
+        let mut row = PathRelation { a: entry(FROM), b: entry(TO), changes: vec![DriftKind::RenameCandidate { similarity: 100 }] };
+        if reverse {
+            std::mem::swap(&mut a, &mut b);
+            std::mem::swap(&mut row.a, &mut row.b);
+        }
+        let mut state = CompareState::new(0, [EndpointSpec::Ref("main".into()), EndpointSpec::Ref("feat/auth".into())], 0, Mode::Normal);
+        state.result = Some(Ok(Arc::new(CompareResult {
+            a, b, relations: vec![row], unchanged: 0, captures: [None, None], trees: [None, None],
+        })));
+        state
+    }
+
+    fn tool_move(model: &mut Model, from_root: usize, to_root: usize, dest: &str, time: i64) {
+        model.push_event(FileEvent {
+            who: Model::YOU, rel: FROM.into(), scope: Scope::Project(from_root), kind: TouchKind::Write,
+            source: TouchSource::Tool("edit".into()), start: at(time - 1), end: at(time),
+            tool_call_id: Some(format!("move-{time}")), detail: EventDetail::Moved { to: FileTarget::project(to_root, dest) },
+            context: EventContext::Unknown, time_evidence: TimeEvidence::Recorded, content: None,
+            observation: None, rename: None, unavailable_author: None,
+        });
+    }
+
+    #[test]
+    fn compare_context_uses_latest_visible_qualified_move_and_keeps_direction_on_reversal() {
+        let mut model = Model::new(vec!["/repo".into(), "/other".into()]);
+        tool_move(&mut model, 0, 1, TO, 1);
+        tool_move(&mut model, 1, 0, TO, 2);
+        tool_move(&mut model, 0, 0, "packages/auth/not-index.rs", 3);
+        tool_move(&mut model, 0, 0, TO, 4);
+        tool_move(&mut model, 0, 0, TO, 6);
+        let all = ActivityProjection::unrestricted(&model);
+        let mut state = comparison(false);
+        state.refresh_counts(&model, &all, false);
+        assert!(state.context_moves.is_none());
+        state.ensure_context_moves(&model, &all);
+        let shown = comparison_context(&state, false, 32).join("\n");
+        assert!(shown.contains("A main @ 1234567") && shown.contains("B feat/auth @ 1234567"));
+        assert!(shown.contains("Git similarity 100%\nPossible rename\nRecorded activity\n━ Recorded tool move"));
+        assert!(shown.contains(&super::super::history::stamp(at(6))));
+        assert!(shown.contains("A → B · recorded direction"));
+
+        let mut reversed = comparison(true);
+        reversed.ensure_context_moves(&model, &all);
+        let shown = comparison_context(&reversed, false, 32).join("\n");
+        assert!(shown.contains("A feat/auth @ 1234567") && shown.contains("B main @ 1234567"));
+        assert!(shown.contains("B → A · recorded direction"));
+
+        let scoped = ActivityProjection::build(&model, &ActivityScope::All, None, Some(at(3)), 30);
+        state.refresh_counts(&model, &scoped, true);
+        let shown = comparison_context(&state, false, 32).join(" ");
+        assert!(shown.contains("No matching move recorded in scope"));
+    }
+
+    #[test]
+    fn pair_context_marks_actual_side_and_capture_is_not_a_git_candidate() {
+        let mut state = comparison(false);
+        let result = Arc::get_mut(state.result.as_mut().unwrap().as_mut().unwrap()).unwrap();
+        result.b = ComparisonEndpoint::Capture {
+            checkout: CheckoutId("/repo".into()), id: uuid::Uuid::nil(),
+            started_at: at(0), finished_at: at(1), context: EventContext::Unknown,
+        };
+        state.pair = Some(PairView { pending: Some(3), content: None, side: 1, patch: true, scroll: 0 });
+        let shown = comparison_context(&state, true, 32).join("\n");
+        assert!(shown.contains("> B work @"));
+        assert!(shown.contains(" └ packages\n   └ auth\n     └ index.rs [file]"));
+        assert!(shown.contains("Capture: exact byte match"));
+        assert!(shown.contains("Loading pinned content"));
+        assert!(!shown.contains("Git similarity"));
+
+        state.pair.as_mut().unwrap().side = 0;
+        let shown = comparison_context(&state, true, 32).join("\n");
+        assert!(shown.starts_with("> A main @") && !shown.contains("> B"));
     }
 }

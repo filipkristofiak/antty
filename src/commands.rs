@@ -62,6 +62,19 @@ impl App {
             }
             Command::Compare(endpoints) => self.request_compare(endpoints),
             Command::FollowMoves => self.open_moves(),
+            Command::ToggleContextPanel => {
+                self.ui.context_panel = !self.ui.context_panel;
+                let message = if !self.ui.context_panel {
+                    "Context panel disabled"
+                } else if self.ui.stats_panel || self.ui.view_mode() == crate::ui::Mode::Stats {
+                    "Context panel enabled (hidden by Stats)"
+                } else if self.layout.status_area.width < antty::tui::STATS_MIN_WIDTH {
+                    "Context panel enabled (needs 110 columns)"
+                } else {
+                    "Context panel enabled"
+                };
+                self.ui.flash = Some(message.into());
+            }
             Command::History(HistoryArg::Cursor) => self.enter_history(None),
             Command::History(HistoryArg::At(at)) => self.enter_history(Some(at)),
             Command::History(HistoryArg::Off) => {
@@ -244,46 +257,64 @@ impl App {
     /// Open `rel` of the pinned or historical shape in the read-only viewer. Content comes from
     /// Git (committed blobs) or from recorded evidence, never from the live disk.
     fn open_read_only(&mut self, root: usize, rel: &Path, kind: Option<PathKind>) {
+        use ui::content::{ContentOrigin, ContentRevision};
+
         if let Some(why) = self.history_stale() {
             self.ui.flash = Some(why);
             return;
         }
-        let (entries, label, missing) = match (&self.spec.history, &self.history, &self.spec.source) {
-            (Some(spec), Some(state), _) => (
-                state.shown.as_ref().map(|s| s.entries.clone()),
-                ui::history::hms(spec.at),
-                "not in the recorded state at this time".to_owned(),
-            ),
+        let (entries, revision, missing) = match (&self.spec.history, &self.history, &self.spec.source) {
+            (Some(spec), state, _) => {
+                let Some(shown) = state.as_ref().filter(|state| state.current(spec)).and_then(|state| state.shown.as_ref()) else {
+                    self.ui.flash = Some("no current recorded state; :edit-live opens the live file".into());
+                    return;
+                };
+                (
+                    Some(shown.entries.as_slice()),
+                    ContentRevision::Historical {
+                        at: shown.at,
+                        context: shown.context,
+                        committed: shown.committed,
+                        overlay: shown.overlay,
+                    },
+                    "not in the recorded state at this time".to_owned(),
+                )
+            }
             (None, _, TreeSource::Pinned { label, commit, .. }) => (
-                self.pinned.clone(),
-                format!("{label} {}", &commit.as_str()[..7]),
+                self.pinned.as_ref().map(|entries| entries.as_slice()),
+                ContentRevision::Pinned { label: label.clone(), short_oid: commit.as_str()[..7].to_owned() },
                 format!("not in the pinned tree ({label})"),
             ),
             _ => return self.open_in_editor(self.selected_file_target()),
         };
-        let entry = entries.as_ref().and_then(|entries| {
+        let entry = entries.and_then(|entries| {
             entries.iter().find(|e| e.rel == rel && kind.is_none_or(|k| e.kind == k) && e.kind != PathKind::Directory)
         });
-        let Some(entry) = entry.cloned() else {
+        let Some(entry) = entry else {
             self.ui.flash = Some(format!("{missing}; :edit-live opens the live file"));
             return;
         };
-        // With several checkouts, name the one whose live file `:edit-live` would open.
-        let checkout = if self.model.roots.len() > 1 { format!("{} ", self.model.roots[root].label) } else { String::new() };
-        let title = format!("{} @ {checkout}{label}", antty::tree::display_name(rel.as_os_str()));
+        let label = match &revision {
+            ContentRevision::Historical { at, .. } => ui::history::hms(*at),
+            ContentRevision::Pinned { label, short_oid } => format!("{label} {short_oid}"),
+        };
+        let checkout = self.model.roots[root].label.clone();
+        let checkout_prefix = if self.model.roots.len() > 1 { format!("{checkout} ") } else { String::new() };
+        let title = format!("{} @ {checkout_prefix}{label}", antty::tree::display_name(rel.as_os_str()));
+        let origin = ContentOrigin { checkout, revision, source: (&entry.content).into() };
         let load = match (&entry.content, entry.kind) {
             (ContentRef::GitBlob { .. }, PathKind::Regular | PathKind::Symlink) => ContentLoad::Loading,
-            _ => match antty::history::recorded_content(&self.model, &entry) {
+            _ => match antty::history::recorded_content(&self.model, entry) {
                 Some(state) => ContentLoad::Ready(std::sync::Arc::new(state)),
                 None => ContentLoad::Failed("no file content".into()),
             },
         };
-        let loading = matches!(load, ContentLoad::Loading);
-        self.ui.content =
-            Some(ContentView { root, rel: rel.to_path_buf(), kind: entry.kind, title: title.clone(), load, scroll: 0, back: self.ui.mode });
+        let query = matches!(load, ContentLoad::Loading).then(|| entry.content.clone());
+        self.ui.content = Some(ContentView {
+            root, rel: entry.rel.clone(), kind: entry.kind, title: title.clone(), load, origin, scroll: 0, back: self.ui.mode,
+        });
         self.ui.mode = Mode::Content;
-        if loading {
-            let content = entry.content;
+        if let Some(content) = query {
             if !self.send_git(|request_id| GitRequest::LoadContent { request_id, content }, GitOp::Content(title))
                 && let Some(view) = self.ui.content.as_mut()
             {

@@ -141,6 +141,27 @@ rendering. Branch management is out of scope.
 - [ ] A second `D` run can show the previous delta output above the new patch. Establish which terminal/pager combinations are affected before changing the terminal handoff.
 - [ ] Monochrome selection glyph, pinned evidence in full-screen Diff, Normal-mode hints under overlays: revisit when users report losing selection or provenance.
 
+### 3.6 Selection context panel
+
+The shipped panel is an opt-in hybrid (`:context`, 110+ columns). It follows the
+selection without taking focus: paths for comparisons, timing and evidence for
+events, and opening provenance for read-only content. Stats takes priority when
+both panels are enabled.
+
+**Tree-only — considered, not implemented.** Good at locating a path across
+endpoints, not at explaining *when* an event happened.
+
+![Tree-only Context beside the auth comparison, showing paths under main and feat/auth](img/context-panel-tree-only.png)
+
+[SVG source](img/context-panel-tree-only.svg)
+
+**Checkout timeline only — considered, not implemented.** Good at explaining
+timing and uncertainty, not at locating a moved file.
+
+![Timeline-only Context beside Detail, showing the callback between the last main and first feat/auth observations, then the later file read](img/context-panel-timeline-only.png)
+
+[SVG source](img/context-panel-timeline-only.svg)
+
 ## 4. More mouse support (consideration)
 
 - [ ] Consider horizontal timeline scrolling with a carefully chosen modifier,

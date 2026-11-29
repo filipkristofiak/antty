@@ -91,6 +91,8 @@ pub struct BranchIndex {
     revision: Option<u64>,
     tags: Vec<Tag>,
     mapped_git: bool,
+    /// Any checkout context mapped to a root, Git or not.
+    mapped_any: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -161,6 +163,7 @@ impl BranchIndex {
             Some((id, *roots.get(c.checkout.0.as_path())?))
         }).collect();
         self.mapped_git = contexts.keys().any(|id| journal.contexts[id].head != HeadState::NonGit);
+        self.mapped_any = !contexts.is_empty();
         self.tags.clear();
         self.tags.reserve(model.events.len());
         let mut queries = vec![Vec::new(); model.roots.len()];
@@ -204,6 +207,11 @@ impl BranchIndex {
 
     pub fn has_mapped_git(&self, model: &Model) -> bool {
         self.revision == Some(model.revision) && self.mapped_git
+    }
+
+    /// Checkout context was recorded for some root, even if none of it is Git.
+    pub fn has_mapped_context(&self, model: &Model) -> bool {
+        self.revision == Some(model.revision) && self.mapped_any
     }
 
     pub fn evidence<'a>(&self, model: &'a Model, event: usize) -> BoundsEvidence<'a> {

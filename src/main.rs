@@ -236,7 +236,7 @@ impl App {
         // A live observer's first batch can land after loading settles; wait for it.
         if !self.branch_hint_shown && self.ui.loading.is_none() && self.ui.expand.show_branches
             && (self.observer.is_none() || self.observations_applied)
-            && !self.branches.has_mapped_git(&self.model)
+            && !self.branches.has_mapped_context(&self.model)
             && self.ui.status_extra.is_none() && self.ui.flash.is_none()
             && self.projection.visible_events(&self.model).any(|(_, e)| matches!(e.scope, model::Scope::Project(_)))
         {

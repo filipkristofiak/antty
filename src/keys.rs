@@ -1585,6 +1585,30 @@ mod tests {
     }
 
     #[test]
+    fn non_git_projects_get_participant_bars_and_no_hint() {
+        let (mut app, base) = context_app("branch-non-git");
+        for c in app.model.context_history.contexts.values_mut() {
+            c.head = HeadState::NonGit;
+        }
+        app.model.revision += 1;
+        app.ui.loading = None;
+        app.rebuild();
+        assert!(!app.rows.contains(&Row::Section("branches")), "no band without a Git HEAD");
+        assert!(app.ui.flash.is_none(), "recorded non-Git context is not missing context");
+        select_file(&mut app, "main.rs");
+        let size = Rect::new(0, 0, 150, 32);
+        app.update_layout(size);
+        app.view = View::new(false);
+        app.view.origin = ts(0);
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.width, size.height)).unwrap();
+        t.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
+        let y = app.layout.gantt_area.y + 3 + (app.ui.selected - app.ui.scroll) as u16;
+        assert_eq!(t.backend().buffer()[(app.layout.gantt_area.x + 1, y)].symbol(), "█", "plain write bar, not ?");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn context_detail_follows_selected_observation() {
         use antty::context::{AttributionEvidence, CheckoutTransition, CoverageGap, ObservationEvidence, Oid, TransitionReason};
         use antty::tui::SELECTED_BG;

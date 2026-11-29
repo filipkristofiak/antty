@@ -1537,7 +1537,9 @@ mod tests {
         app.view.origin = ts(70);
         assert_eq!(draw(&app)[(x, y)].symbol(), "█", "panning does not invent a segment start");
 
-        app.reveal(Row::Branch(1));
+        let main = app.tree.branches.lanes.iter().position(|l| l.key.label(&app.model) == "━ main").unwrap();
+        assert_eq!(main, 0, "the default branch leads the band");
+        app.reveal(Row::Branch(main));
         app.target = 1;
         app.toggle_files_view();
         let selected = app.selected_row().unwrap();

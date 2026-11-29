@@ -44,6 +44,7 @@ instead of comparing it with an unrelated branch's content.
 Left pane, top to bottom:
 
 - `BRANCHES` — recorded work by observed local branch, plus one `? Unassigned` lane.
+  `main`/`master` comes first, then other branches alphabetically, Unassigned last.
   `b` toggles the band; Enter on `+N more` opens lanes beyond the first six named lanes.
   The merged view groups by branch name; `w` qualifies names by checkout. Enter on a lane
   lists its recorded events. These are observations, not commits or merges.

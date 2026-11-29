@@ -384,8 +384,10 @@ impl BranchBand {
         }));
         band.lanes.sort_unstable_by(|a, b| match (&a.key, &b.key) {
             (LaneKey::Named { name: a, root: ar }, LaneKey::Named { name: b, root: br }) => {
+                // The default branch leads each checkout's lanes; the rest stay alphabetical.
                 let label = |root: Option<usize>| root.map(|r| model.roots[r].label.as_str());
-                (label(*ar), a, ar).cmp(&(label(*br), b, br))
+                let rest = |name: &str| !matches!(name, "main" | "master");
+                (label(*ar), rest(a), a, ar).cmp(&(label(*br), rest(b), b, br))
             }
             (LaneKey::Unassigned, LaneKey::Unassigned) => std::cmp::Ordering::Equal,
             (_, LaneKey::Unassigned) => std::cmp::Ordering::Less,
@@ -552,10 +554,10 @@ mod tests {
         let labels = |band: &BranchBand| band.lanes.iter().map(|l| l.key.label(&model)).collect::<Vec<_>>();
         let all = ActivityProjection::unrestricted(&model);
         let merged = BranchBand::build(&model, &index, &all, FilesView::Merged, &[]);
-        assert_eq!(labels(&merged), ["━ feature", "━ main", "? Unassigned"]);
-        assert_eq!(merged.lanes[1].events.len(), 2, "one merged lane across checkouts");
+        assert_eq!(labels(&merged), ["━ main", "━ feature", "? Unassigned"], "the default branch leads");
+        assert_eq!(merged.lanes[0].events.len(), 2, "one merged lane across checkouts");
         let separate = BranchBand::build(&model, &index, &all, FilesView::Separate, &[]);
-        assert_eq!(labels(&separate), ["━ repo:feature", "━ repo:main", "━ side:main", "? Unassigned"]);
+        assert_eq!(labels(&separate), ["━ repo:main", "━ repo:feature", "━ side:main", "? Unassigned"]);
         let checkout = model.roots[0].path.clone();
         let by_ref = ActivityProjection::build(&model, &ActivityScope::ObservedRef {
             checkout: crate::context::CheckoutId(checkout.clone()), full_ref: "refs/heads/feature".into(),

@@ -243,7 +243,7 @@ pub fn tree_width(cols: u16) -> u16 {
 pub fn sidebar_width(cols: u16) -> u16 {
     34 + (cols.saturating_sub(STATS_MIN_WIDTH) / 3).min(4)
 }
-/// NO_COLOR: drop every fg/bg colour. Background highlights become reverse video,
+/// NO_COLOR: drop foreground, background, and underline colours. Background highlights become reverse video,
 /// and DarkGray text (deleted files, advisors, collapsed-session bars) becomes dim.
 pub fn strip_colors(buf: &mut ratatui::buffer::Buffer) {
     for cell in &mut buf.content {
@@ -255,6 +255,7 @@ pub fn strip_colors(buf: &mut ratatui::buffer::Buffer) {
         }
         cell.fg = Color::Reset;
         cell.bg = Color::Reset;
+        cell.underline_color = Color::Reset;
     }
 }
 fn is_boundary(start: Ts, end: Ts, col_secs: i64) -> bool {
@@ -759,13 +760,17 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 3, 1));
         buf[(0, 0)].set_bg(SELECTED_BG).set_fg(Color::Cyan);
         buf[(1, 0)].set_fg(Color::DarkGray);
+        buf[(1, 0)].modifier.insert(Modifier::UNDERLINED);
+        buf[(2, 0)].underline_color = Color::White;
         strip_colors(&mut buf);
         for cell in &buf.content {
             assert_eq!(cell.fg, Color::Reset);
             assert_eq!(cell.bg, Color::Reset);
+            assert_eq!(cell.underline_color, Color::Reset);
         }
         assert!(buf[(0, 0)].modifier.contains(Modifier::REVERSED));
         assert!(buf[(1, 0)].modifier.contains(Modifier::DIM));
+        assert!(buf[(1, 0)].modifier.contains(Modifier::UNDERLINED));
         assert!(buf[(2, 0)].modifier.is_empty());
     }
     #[test]

@@ -116,7 +116,7 @@ static GIT: antty::tui::HelpSections = &[
     (
         "Branch & file cells",
         &[
-            ("⎇", "First cell of a run in a linked worktree on a merged file row. Later cells show r or █. Not a branch switch."),
+            ("underline", "Linked-worktree activity on a merged file row; the cell keeps r or █. Not a branch switch."),
             ("r", "Read on the recorded branch."),
             ("█", "Write on the recorded branch; a write takes precedence over a read in the same cell."),
             ("░", "Activity during a recorded branch switch. The bottom line shows the switch bounds, not an exact switch time."),

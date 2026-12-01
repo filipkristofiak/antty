@@ -1,6 +1,6 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span as TextSpan;
 use ratatui::widgets::{Block, Borders};
 
@@ -31,7 +31,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded:
 
 /// What the selected file or lane row holds in the cursor's time column, as text: the branch
 /// verdict first (with switch bounds), then time and action. Marks alone can share a hue, and
-/// `⎇`/`≋` replace the read/write glyph, so this names what the cell stands for.
+/// `≋` replaces the read/write glyph and a linked worktree only underlines it, so this names
+/// what the cell stands for.
 fn cell_readout(app: &AppRef) -> Option<String> {
     use antty::branches::{BoundsEvidence, branch_switch};
     let members: Vec<usize> = match *app.rows.get(app.ui.selected)? {
@@ -213,11 +214,9 @@ enum BranchCell {
 }
 
 impl BranchCell {
-    fn segment(self, merged: bool, linked_worktrees: &[bool]) -> Option<(usize, usize)> {
-        match self {
-            Self::Named { lane, root, .. } if merged && linked_worktrees[root] => Some((lane, root)),
-            _ => None,
-        }
+    /// A named-branch cell recorded in a linked worktree; merged file rows underline it.
+    fn linked(self, linked_worktrees: &[bool]) -> bool {
+        matches!(self, Self::Named { root, .. } if linked_worktrees[root])
     }
 
     fn glyph(self, colors: &[Option<Color>]) -> (char, Option<Color>) {
@@ -379,27 +378,24 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
             }
         } else { None };
         let mark_root = merged && matches!(row, Row::Node(i) if matches!(app.tree.nodes[i].key, NodeKey::File { owner: FileOwner::Merged, .. }));
-        let mut previous = match (members, app.view.column(-1)) {
-            (Some(members), Column::Time { start, end }) if mark_root => {
-                branch_cell(app, members, start, end).segment(true, app.linked_worktrees)
-            }
-            _ => None,
-        };
         for (col, &column) in cols.iter().enumerate() {
             let col = col as i64;
-            let (ch, color) = match column {
-                Column::Break { .. } => { previous = None; ('~', Some(Color::DarkGray)) }
-                Column::GapPad { .. } => { previous = None; (' ', None) }
+            let (ch, color, linked) = match column {
+                Column::Break { .. } => ('~', Some(Color::DarkGray), false),
+                Column::GapPad { .. } => (' ', None, false),
                 Column::Time { start, end } if let Some(members) = members => {
                     let cell = branch_cell(app, members, start, end);
-                    let segment = cell.segment(mark_root, app.linked_worktrees);
                     let (glyph, color) = cell.glyph(&colors);
-                    let start = segment.is_some() && previous != segment;
-                    previous = segment;
-                    (if start { '⎇' } else { glyph }, color)
+                    (glyph, color, mark_root && cell.linked(app.linked_worktrees))
                 }
-                Column::Time { .. } if row == Row::ContextLane => history.as_ref().map_or((' ', None), |row| row[col as usize]),
-                Column::Time { start, end } => glyph_for_row(app, row, start, end, lanes.as_deref(), &fold),
+                Column::Time { .. } if row == Row::ContextLane => {
+                    let (ch, color) = history.as_ref().map_or((' ', None), |row| row[col as usize]);
+                    (ch, color, false)
+                }
+                Column::Time { start, end } => {
+                    let (ch, color) = glyph_for_row(app, row, start, end, lanes.as_deref(), &fold);
+                    (ch, color, false)
+                }
             };
             let mut style = Style::default();
             if let Some(c) = color {
@@ -411,6 +407,9 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
                 style = style.bg(CURSOR_BG);
             } else if touched_row {
                 style = style.bg(TOUCHED_BG);
+            }
+            if linked {
+                style = style.add_modifier(Modifier::UNDERLINED).underline_color(Color::White);
             }
             let x = area.x + col as u16;
             let out = if matches!(column, Column::Time { .. })

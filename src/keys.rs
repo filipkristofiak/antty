@@ -1399,7 +1399,7 @@ mod tests {
             .collect::<Vec<String>>()
             .join(" ");
         let legend = first_cell.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(legend.contains("⎇ First cell of a run in a linked worktree on a merged file row."), "{git}");
+        assert!(legend.contains("underline Linked-worktree activity on a merged file row; the cell keeps r or █."), "{git}");
 
         app.handle_key(key(KeyCode::Char('G')));
         let git_max = antty::tui::help_max_scroll(HelpTab::Git.sections(), area);
@@ -1921,8 +1921,13 @@ mod tests {
             let x = area.x + 1;
             let y = area.y + 3 + (app.ui.selected - app.ui.scroll) as u16;
             assert_eq!(buffer[(x, y)].symbol(), "r", "main checkout on topic, launched from {first:?}");
-            assert_eq!(buffer[(x + 6, y)].symbol(), "⎇", "linked checkout on main, launched from {first:?}");
-            assert_eq!(buffer[(x + 7, y)].symbol(), "█");
+            assert!(!buffer[(x, y)].modifier.contains(Modifier::UNDERLINED), "main checkout on topic, launched from {first:?}");
+            for col in [x + 6, x + 7] {
+                let cell = &buffer[(col, y)];
+                assert_eq!(cell.symbol(), "█", "linked checkout on main, launched from {first:?}");
+                assert!(cell.modifier.contains(Modifier::UNDERLINED), "linked checkout on main, launched from {first:?}");
+                assert_eq!(cell.underline_color, Color::White, "linked checkout on main, launched from {first:?}");
+            }
             let readout = |buffer: &ratatui::buffer::Buffer| -> String {
                 (area.x..area.right()).map(|x| buffer[(x, area.bottom() - 1)].symbol()).collect()
             };
@@ -2005,15 +2010,21 @@ mod tests {
         let y = (app.ui.selected - app.ui.scroll) as u16 + 3;
         let merged = draw(&app);
         assert_eq!(merged[(x, y)].symbol(), "≋", "same named lane, different roots");
-        assert_eq!(merged[(x + 6, y)].symbol(), "⎇");
-        assert_eq!(merged[(x + 7, y)].symbol(), "█");
+        assert!(!merged[(x, y)].modifier.contains(Modifier::UNDERLINED));
+        for col in [x + 6, x + 7] {
+            let cell = &merged[(col, y)];
+            assert_eq!(cell.symbol(), "█");
+            assert!(cell.modifier.contains(Modifier::UNDERLINED));
+        }
         assert!(buffer_text(&merged).contains("main.rs · disk: repo · work: repo,side"), "both checkout labels fit");
         app.view.cursor = ts(65);
         let (area, buffer) = (app.layout.gantt_area, draw(&app));
         let readout: String = (area.x..area.right()).map(|x| buffer[(x, area.bottom() - 1)].symbol()).collect();
-        assert!(readout.contains("main ⎇ linked: side"), "the ⎇ cell names its worktree: {readout}");
+        assert!(readout.contains("main ⎇ linked: side"), "the readout names the linked worktree: {readout}");
         app.view.origin = ts(70);
-        assert_eq!(draw(&app)[(x, y)].symbol(), "█", "panning does not invent a segment start");
+        let panned = draw(&app);
+        assert_eq!(panned[(x, y)].symbol(), "█");
+        assert!(panned[(x, y)].modifier.contains(Modifier::UNDERLINED), "a linked run stays underlined after panning");
 
         let main = app.tree.branches.lanes.iter().position(|l| l.key.label(&app.model) == "━ main").unwrap();
         assert_eq!(main, 0, "the default branch leads the band");

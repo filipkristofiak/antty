@@ -1941,6 +1941,17 @@ mod tests {
             app.view.cursor = ts(1);
             let main = readout(&render_buffer(&app, size.width, size.height));
             assert!(main.contains("topic ·") && !main.contains('⎇'), "{main}");
+            app.ui.expand.show_branches = false;
+            app.rebuild();
+            select_file(&mut app, "main.rs");
+            let buffer = render_buffer(&app, size.width, size.height);
+            let y = area.y + 3 + (app.ui.selected - app.ui.scroll) as u16;
+            let read = &buffer[(x, y)];
+            assert_eq!(read.symbol(), "r", "lanes off: {}", buffer_text(&buffer));
+            assert!(read.modifier.contains(Modifier::REVERSED), "lanes-off reads render as filled cells");
+            assert_ne!(read.fg, Color::Reset, "lanes-off reads fill with the participant colour");
+            app.ui.expand.show_branches = true;
+            app.rebuild();
         }
         std::fs::remove_dir_all(base).unwrap();
     }

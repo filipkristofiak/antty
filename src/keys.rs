@@ -869,6 +869,9 @@ mod tests {
         press(&mut app, 'I');
         assert_eq!(app.ui.mode, Mode::Stats);
         let popup = screen_at_size(&app, 80, 32);
+        let area = antty::tui::centered_rect(80, 80, Rect::new(0, 0, 80, 32)).inner(ratatui::layout::Margin::new(1, 1));
+        let buf = render_buffer(&app, 80, 32);
+        assert_eq!(row(&buf, area, area.y + 1).split_whitespace().collect::<Vec<_>>(), ["calls", "0"]);
         assert!(popup.contains("Events by session") && !popup.contains("i hide"));
         press(&mut app, 'v');
         assert!(!app.ui.stats_window);

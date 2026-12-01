@@ -269,8 +269,12 @@ pub(super) fn render_popup(f: &mut Frame, area: Rect, comparison: &Comparison<'_
     if columns.is_empty() {
         return;
     }
-    let [left, _, right] =
-        Layout::horizontal([Constraint::Fill(1), Constraint::Length(2), Constraint::Fill(1)]).areas(columns);
-    render_stats_column(f, left, &comparison.label, comparison.selected());
-    render_stats_column(f, right, "all", &comparison.all);
+    if let Some(selection) = &comparison.selection {
+        let [left, _, right] =
+            Layout::horizontal([Constraint::Fill(1), Constraint::Length(2), Constraint::Fill(1)]).areas(columns);
+        render_stats_column(f, left, &comparison.label, selection);
+        render_stats_column(f, right, "all", &comparison.all);
+    } else {
+        render_stats_column(f, columns, "all", &comparison.all);
+    }
 }

@@ -34,7 +34,7 @@ fn fit_row(text: &str, lead: usize, tail: Option<(&str, &str)>, width: usize) ->
 }
 
 /// Row text, the columns of indent/arrow before the name, an optional state tail, and style.
-type RowText = (String, usize, Option<(&'static str, &'static str)>, Style);
+type RowText = (String, usize, Option<(String, String)>, Style);
 
 fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]) -> RowText {
     let label = tree::row_label(app.model, app.tree, row);
@@ -46,7 +46,7 @@ fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]
             let no_base = app.history.and_then(|h| h.shown.as_ref())
                 .is_some_and(|shown| shown.committed == antty::history::BaseCoverage::Unavailable);
             if section == "files" && no_base {
-                tail = Some(EVIDENCED_ONLY);
+                tail = Some((EVIDENCED_ONLY.0.into(), EVIDENCED_ONLY.1.into()));
             }
             (label, Style::default().add_modifier(Modifier::BOLD))
         }
@@ -93,22 +93,28 @@ fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]
             if node.removed {
                 style = style.fg(Color::DarkGray);
             }
-            let suffix = if !node.present_in.is_empty() && node.present_in.len() < app.model.roots.len() {
+            let (mut full, mut compact) = if !node.present_in.is_empty() && node.present_in.len() < app.model.roots.len() {
                 let labels =
                     node.present_in.iter().map(|&i| app.model.roots[i].label.as_str()).collect::<Vec<_>>().join(",");
-                format!(" · on disk: {labels}")
+                (format!(" · on disk: {labels}"), format!(" · disk: {labels}"))
             } else {
-                String::new()
+                (String::new(), String::new())
             };
-            let work = if app.ui.expand.show_branches && let Some(roots) = app.tree.branches.activity_roots.get(&idx) {
+            if app.ui.expand.show_branches && let Some(roots) = app.tree.branches.activity_roots.get(&idx) {
                 let labels = roots.iter().map(|&i| super::compare::safe(&app.model.roots[i].label)).collect::<Vec<_>>().join(",");
-                format!(" · work: {labels}")
-            } else { String::new() };
+                let work = format!(" · work: {labels}");
+                full.push_str(&work);
+                compact.push_str(&work);
+            }
             if node.activity_only {
-                tail = Some(ACTIVITY_ONLY);
+                full.push_str(ACTIVITY_ONLY.0);
+                compact.push_str(ACTIVITY_ONLY.1);
+            }
+            if !full.is_empty() {
+                tail = Some((full, compact));
             }
             lead = indent.len() + 2;
-            (format!("{indent}{arrow}{label}{suffix}{work}"), style)
+            (format!("{indent}{arrow}{label}"), style)
         }
     };
     if highlighted {
@@ -147,6 +153,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded:
             style = style.bg(TOUCHED_BG);
             buf.set_string(inner.x, body_y + r, " ".repeat(width), style);
         }
+        let tail = tail.as_ref().map(|(full, compact)| (full.as_str(), compact.as_str()));
         buf.set_string(inner.x, body_y + r, fit_row(&text, lead, tail, width), style);
     }
 }
@@ -162,5 +169,9 @@ mod tests {
         assert_eq!(fit_row(row, 4, Some(ACTIVITY_ONLY), 28), "    scratch… · activity only");
         assert_eq!(fit_row(row, 4, Some(ACTIVITY_ONLY), 24), "    scratch.… · act only");
         assert_eq!(fit_row(row, 4, None, 10), "    scrat…");
+        let disk = Some((" · on disk: repo", " · disk: repo"));
+        assert_eq!(fit_row("    capture-note.txt", 4, disk, 40), "    capture-note.txt · on disk: repo");
+        assert_eq!(fit_row("    capture-note.txt", 4, disk, 30), "    capture-n… · on disk: repo");
+        assert_eq!(fit_row("    capture-note.txt", 4, disk, 24), "    captur… · disk: repo");
     }
 }

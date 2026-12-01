@@ -1984,7 +1984,7 @@ mod tests {
         assert_eq!(merged[(x, y)].symbol(), "≋", "same named lane, different roots");
         assert_eq!(merged[(x + 6, y)].symbol(), "⎇");
         assert_eq!(merged[(x + 7, y)].symbol(), "█");
-        assert!(buffer_text(&merged).contains("main.rs · on disk: repo · work:"), "file labels are plain text");
+        assert!(buffer_text(&merged).contains("main.rs · disk: repo · work: repo,side"), "both checkout labels fit");
         app.view.cursor = ts(65);
         let (area, buffer) = (app.layout.gantt_area, draw(&app));
         let readout: String = (area.x..area.right()).map(|x| buffer[(x, area.bottom() - 1)].symbol()).collect();

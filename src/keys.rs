@@ -956,6 +956,7 @@ mod tests {
         app.handle_key(key(KeyCode::Char('3')));
         app.handle_key(key(KeyCode::Char('L')));
         assert!(text(&frame(&app), rail).contains("1 event · 1.0/active session"));
+        assert!(!text(&frame(&app), rail).lines().any(|line| line.starts_with("sessions")));
         app.view.origin = ts(0);
         app.view.cursor = ts(0);
         app.handle_key(key(KeyCode::Char('c')));

@@ -107,7 +107,7 @@ impl<'a> Comparison<'a> {
 
     fn all_row(&self) -> Option<(Group, usize)> {
         let SessionEvents { total, you, no_session, active, .. } = self.events;
-        (active > 0).then(|| (Group::All { active }, total - you - no_session))
+        (active > 1).then(|| (Group::All { active }, total - you - no_session))
     }
 
     fn bar(&self, (group, count): (Group, usize)) -> Bar {

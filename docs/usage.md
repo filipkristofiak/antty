@@ -74,7 +74,8 @@ sessions that don't fit the rail merge into one `+N more` bar, and the `I` popup
 the rows that don't fit into `+N more`. Two session titles that would cut to the same label keep
 their ends instead (`Sessi…bars`, `Sessi… avg`). Grouped bars (`⋯ N older`, `+N more`) show the
 average per active session in the group, with the group's total in parentheses, so one group
-doesn't dwarf the sessions beside it. The last row, `sessions`, shows the same for all sessions;
+doesn't dwarf the sessions beside it. The last row, `sessions`, shown when more than one session
+is active, shows the same for all sessions;
 its total excludes `you` and `no session` events, which the header count includes. An empty
 visible range reads `No events in view` and points to `v` in the `I` popup for all time.
 Runs of six or more columns idle across all visible sessions collapse into three display columns (` ~ `) by default, with the marker centered between two blank columns. The header shows `~<duration>` when it fits; closely spaced breaks retain a bare `~` rather than a truncated duration. Press `c` to toggle collapsing without moving the time cursor.

@@ -1323,7 +1323,7 @@ mod tests {
 
         app.layout = ui::compute_layout(Rect::new(0, 0, 120, 30), app.ui.view_mode(), ui::Sidebar::Off, false);
         app.handle_key(key(KeyCode::Char('G')));
-        assert!(app.ui.help_scroll > max);
+        assert!(app.ui.help_scroll >= max);
         app.layout = ui::compute_layout(Rect::new(0, 0, 200, 50), app.ui.view_mode(), ui::Sidebar::Off, false);
         app.handle_key(key(KeyCode::Char('k')));
         assert_eq!(app.ui.help_scroll, max - 1);
@@ -1336,6 +1336,29 @@ mod tests {
         assert_eq!(app.ui.help_scroll, 0);
         app.handle_key(key(KeyCode::Esc));
         assert_eq!(app.ui.mode, Mode::Normal);
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn help_opens_git_sections_on_branch_and_lane_file_rows() {
+        let (mut app, base) = context_app("help-git-rows");
+        let branch = app.rows.iter().copied().find(|row| matches!(row, Row::Branch(_))).unwrap();
+        select_file(&mut app, "main.rs");
+        let file = app.selected_row().unwrap();
+        for (row, tab, heading) in [
+            (branch, HelpTab::Git, "Lanes & worktrees"),
+            (file, HelpTab::Git, "Branch & file cells"),
+            (Row::Section("participants"), HelpTab::Keys, "Rows"),
+        ] {
+            app.reveal(row);
+            app.handle_key(key(KeyCode::Char('?')));
+            assert_eq!(app.ui.help_tab, tab);
+            let area = app.layout.help_area;
+            let buf = render_buffer(&app, 80, 24);
+            assert!(self::row(&buf, area, area.y + 1).contains(heading));
+            app.handle_key(key(KeyCode::Char('q')));
+        }
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

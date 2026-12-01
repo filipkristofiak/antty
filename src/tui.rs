@@ -125,24 +125,27 @@ fn help_layout(sections: HelpSections, width: usize) -> (Vec<Line<'static>>, Vec
     (lines, headings)
 }
 
+#[cfg(test)]
 fn help_lines(sections: HelpSections, width: usize) -> Vec<Line<'static>> {
     help_layout(sections, width).0
 }
 
 /// Largest scroll offset for help drawn in `area` (border included).
 pub fn help_max_scroll(sections: HelpSections, area: Rect) -> u16 {
-    help_scroll_limit(help_lines(sections, usize::from(area.width.saturating_sub(2))).len(), area)
+    let (lines, headings) = help_layout(sections, usize::from(area.width.saturating_sub(2)));
+    help_scroll_limit(lines.len(), headings.last().copied().unwrap_or(0), area)
 }
 
-fn help_scroll_limit(lines: usize, area: Rect) -> u16 {
-    (lines.min(usize::from(u16::MAX)) as u16).saturating_sub(area.height.saturating_sub(2))
+fn help_scroll_limit(lines: usize, last_heading: usize, area: Rect) -> u16 {
+    let page = usize::from(area.height.saturating_sub(2));
+    lines.saturating_sub(page).max(last_heading).min(usize::from(u16::MAX)) as u16
 }
 
-/// Scroll to a section heading, leaving no blank space below the last help line.
+/// Scroll so the section heading is the first visible line.
 pub fn help_section_scroll(sections: HelpSections, area: Rect, title: &str) -> u16 {
     let Some(section) = sections.iter().position(|(heading, _)| *heading == title) else { return 0 };
-    let (lines, headings) = help_layout(sections, usize::from(area.width.saturating_sub(2)));
-    headings[section].min(usize::from(help_scroll_limit(lines.len(), area))) as u16
+    let (_, headings) = help_layout(sections, usize::from(area.width.saturating_sub(2)));
+    headings[section].min(usize::from(u16::MAX)) as u16
 }
 
 pub fn render_help(f: &mut Frame, area: Rect, scroll: u16, sections: HelpSections) {
@@ -153,12 +156,13 @@ pub fn render_help_titled(f: &mut Frame, area: Rect, scroll: u16, sections: Help
     f.render_widget(Clear, area);
     let block = Block::default().borders(Borders::ALL);
     let inner = block.inner(area);
-    let lines = help_lines(sections, usize::from(inner.width));
+    let (lines, headings) = help_layout(sections, usize::from(inner.width));
     let total = lines.len();
     let visible = usize::from(inner.height);
-    let top = usize::from(scroll).min(total.saturating_sub(visible));
-    let block = if visible > 0 && total > visible {
-        block.title(format!("{title} · {}-{}/{}", top + 1, top + visible, total))
+    let limit = help_scroll_limit(total, headings.last().copied().unwrap_or(0), area);
+    let top = usize::from(scroll.min(limit));
+    let block = if visible > 0 && (top > 0 || total > visible) {
+        block.title(format!("{title} · {}-{}/{}", top + 1, (top + visible).min(total), total))
     } else {
         block.title(title)
     };
@@ -813,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn help_section_scroll_finds_headings_and_clamps() {
+    fn help_section_scroll_puts_headings_first() {
         const SECTIONS: HelpSections = &[
             ("First", &[("k", "this description wraps several times in the narrow overlay")]),
             ("Second", &[("q", "quit")]),
@@ -825,8 +829,8 @@ mod tests {
         assert_eq!(help_section_scroll(SECTIONS, short, "Second"), second);
         let tall = Rect::new(0, 0, 32, 6);
         let max = help_max_scroll(SECTIONS, tall);
-        assert!(max < second);
-        assert_eq!(help_section_scroll(SECTIONS, tall, "Second"), max);
+        assert_eq!(max, second);
+        assert_eq!(help_section_scroll(SECTIONS, tall, "Second"), second);
         assert_eq!(help_section_scroll(SECTIONS, short, "Unknown"), 0);
     }
 

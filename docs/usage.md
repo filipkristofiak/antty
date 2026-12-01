@@ -239,7 +239,7 @@ For checkout paths, both `e` and `:edit-live` refuse symlinks, including symlink
 
 | Key | Action |
 | --- | --- |
-| `?` | open Keys at the top, or go to the relevant Keys or Git section from a contextual view |
+| `?` | open Keys at the top, or put the relevant heading first; branch rows and files with branch lanes open Git |
 | `Tab/Shift-Tab`, `1`/`2` | switch Help tabs or select Keys/Git directly |
 | `j/k`, `Ctrl-d/u`, `g/G` | scroll Help by line, half page, or to the top/bottom; wheel also scrolls |
 | `q/?/Esc` (Help) | close Help and return to the view it was opened from |

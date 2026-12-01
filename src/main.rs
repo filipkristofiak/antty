@@ -765,6 +765,13 @@ impl App {
             Mode::Picker | Mode::Actions => (Keys, Some("Pickers & filters")),
             Mode::Stats => (Keys, Some("Stats")),
             Mode::Normal if historical => (Git, Some("History")),
+            Mode::Normal if matches!(self.selected_row(), Some(Row::Branch(_) | Row::BranchFold | Row::Section("branches"))) => {
+                (Git, Some("Lanes & worktrees"))
+            }
+            Mode::Normal if self.ui.expand.show_branches && matches!(self.selected_row(), Some(Row::Node(i))
+                if !self.tree.nodes[i].is_dir && self.tree.nodes[i].events.iter().any(|&e| self.tree.branches.lane_of(e).is_some())) => {
+                (Git, Some("Branch & file cells"))
+            }
             _ => (Keys, None),
         };
         self.ui.help_tab = tab;

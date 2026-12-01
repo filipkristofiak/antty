@@ -70,8 +70,8 @@ The rail keeps the selected-row vs all KPIs and tool mix, then shows `Events by 
 all visible timeline events: a header such as `206 events · 10.7/active session`, and one bar
 per PARTICIPANTS row in timeline order and colour (`you`, each shown session, `⋯ N older` for
 folded sessions, then `no session` when needed). Rows with no events in range get no bar;
-sessions that don't fit the rail merge into one `+N more` bar, and the `I` popup likewise merges
-the rows that don't fit into `+N more`. Two session titles that would cut to the same label keep
+sessions that don't fit the rail merge into one `+N more` bar; the `I` popup scrolls instead.
+Two session titles that would cut to the same label keep
 their ends instead (`Sessi…bars`, `Sessi… avg`). Grouped bars (`⋯ N older`, `+N more`) show the
 average per active session in the group, with the group's total in parentheses, so one group
 doesn't dwarf the sessions beside it. The last row, `sessions`, shown when more than one session
@@ -231,9 +231,9 @@ For checkout paths, both `e` and `:edit-live` refuse symlinks, including symlink
 | Key | Action |
 | --- | --- |
 | `i` | Stats panel hide/show (on by default; 110+ columns) |
-| `I` | stats popup at any width; j/k move the selection underneath |
+| `I` | stats popup at any width; j/k move along Events by session and the KPIs follow the highlighted row; Enter selects that row in the tree, or unfolds ⋯ N older |
 | `v (Stats)` | visible time range (default) / all time |
-| `Events by session` | one bar per timeline row; `+N more`, `⋯ N older` and `sessions` show the average per active session, then the total in parentheses |
+| `Events by session` | one bar per timeline row; `+N more` (rail), `⋯ N older` and `sessions` show the average per active session, then the total in parentheses |
 
 ### General
 

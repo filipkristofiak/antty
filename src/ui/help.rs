@@ -88,11 +88,11 @@ static KEYS: antty::tui::HelpSections = &[
         "Stats",
         &[
             ("i", "Stats panel hide/show (on by default; 110+ columns)"),
-            ("I", "stats popup at any width; j/k move the selection underneath"),
+            ("I", "stats popup at any width; j/k move along Events by session and the KPIs follow the highlighted row; Enter selects that row in the tree, or unfolds ⋯ N older"),
             ("v (Stats)", "visible time range (default) / all time"),
             (
                 "Events by session",
-                "one bar per timeline row; +N more, ⋯ N older and sessions show the average per active session, then the total in parentheses",
+                "one bar per timeline row; +N more (rail), ⋯ N older and sessions show the average per active session, then the total in parentheses",
             ),
         ],
     ),

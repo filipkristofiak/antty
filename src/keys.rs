@@ -370,7 +370,7 @@ impl App {
             KeyCode::Char('s') => self.open_picker(),
             KeyCode::Char('F') => self.open_actions(),
             KeyCode::Char('i') => self.ui.sidebar.toggle_stats(),
-            KeyCode::Char('I') => self.ui.mode = Mode::Stats,
+            KeyCode::Char('I') => self.open_stats(),
             KeyCode::Char('?') => self.open_help(),
             KeyCode::Esc => self.ui.search = None,
             _ => {}
@@ -383,8 +383,9 @@ impl App {
             KeyCode::Char('q' | 'I') | KeyCode::Esc => self.ui.mode = Mode::Normal,
             KeyCode::Char('?') => self.open_help(),
             KeyCode::Char('v') => self.ui.stats_window = !self.ui.stats_window,
-            KeyCode::Char('j') | KeyCode::Down => self.move_selected(1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_selected(-1),
+            KeyCode::Char('j') | KeyCode::Down => self.move_stats_cursor(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_stats_cursor(-1),
+            KeyCode::Enter => self.enter_stats_row(),
             _ => {}
         }
         false
@@ -877,9 +878,8 @@ mod tests {
         assert!(!app.ui.stats_window);
         let selected = app.ui.selected;
         press(&mut app, 'j');
-        assert_eq!(app.ui.selected, selected + 1);
-        press(&mut app, 'k');
         assert_eq!(app.ui.selected, selected);
+        assert_eq!(app.ui.stats_cursor, None);
         press(&mut app, 'v');
         assert!(app.ui.stats_window);
         press(&mut app, '?');
@@ -1059,14 +1059,30 @@ mod tests {
         expected.push(all.clone());
         assert_eq!(bars(&render_buffer(&app, size.width, size.height), popup, header, 0), expected);
 
+        for _ in 0..30 { app.handle_key(key(KeyCode::Char('k'))); }
+        for _ in 0..12 { app.handle_key(key(KeyCode::Char('j'))); }
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.ui.mode, Mode::Stats);
+        assert!(!app.ui.fold_sessions);
+        assert!(matches!(app.comparison().rank_target(app.ui.stats_cursor.unwrap()),
+            ui::stats::RankTarget::Row(Row::Participant(p, 0)) if p == app.model.sessions[12].main));
         app.handle_key(key(KeyCode::Char('q')));
-        app.handle_key(key(KeyCode::Char('p')));
         app.handle_key(key(KeyCode::Char('I')));
         let mut expected = vec![you];
-        expected.extend(session_bars(&app, 0..16));
-        expected.push(("+4 more 18.5 (74)".into(), Some(Color::DarkGray)));
+        expected.extend(session_bars(&app, 0..17));
+        expected.push(all.clone());
+        let first = render_buffer(&app, size.width, size.height);
+        assert_eq!(bars(&first, popup, header, 0), expected);
+        assert!(text(&first, popup).contains("· 1-17/20"));
+        for _ in 0..7 { app.handle_key(key(KeyCode::Char('j'))); }
+        let mut expected = session_bars(&app, 2..20);
         expected.push(all);
-        assert_eq!(bars(&render_buffer(&app, size.width, size.height), popup, header, 0), expected);
+        let last = render_buffer(&app, size.width, size.height);
+        assert_eq!(bars(&last, popup, header, 0), expected);
+        assert!(row(&last, popup, popup.y).contains("s19"));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.ui.mode, Mode::Normal);
+        assert_eq!(app.selected_row(), Some(Row::Participant(app.model.sessions[19].main, 0)));
         drop(app);
         std::fs::remove_dir_all(&root).unwrap();
     }

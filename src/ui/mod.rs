@@ -156,6 +156,8 @@ pub struct UiState {
     pub sidebar: Sidebar,
     context_cache: std::cell::RefCell<context_panel::Cache>,
     pub stats_window: bool,
+    pub stats_cursor: Option<usize>,
+    pub stats_scroll: std::cell::Cell<usize>,
     /// The open `:` or `/` line; histories and last successful search live for this session.
     pub cmdline: Option<CmdLine>,
     pub command_history: Vec<String>,
@@ -216,6 +218,8 @@ impl UiState {
             sidebar: Sidebar::Stats,
             context_cache: Default::default(),
             stats_window: true,
+            stats_cursor: None,
+            stats_scroll: std::cell::Cell::new(0),
             cmdline: None,
             command_history: Vec::new(),
             search_history: Vec::new(),
@@ -429,7 +433,10 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
     match mode {
         Mode::Picker => picker::render(f, layout.picker_area, app),
         Mode::Actions => actions::render(f, layout.picker_area, app),
-        Mode::Stats => stats::render_popup(f, centered_rect(80, 80, root), comparison.as_ref().unwrap()),
+        Mode::Stats => stats::render_popup(
+            f, centered_rect(80, 80, root), comparison.as_ref().unwrap(),
+            app.ui.stats_cursor, &app.ui.stats_scroll,
+        ),
         Mode::Diff | Mode::Content => {
             let area = layout.reader_area;
             f.render_widget(Clear, area);

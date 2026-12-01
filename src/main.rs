@@ -716,6 +716,41 @@ impl App {
         self.ui.picker_cursor = 0;
     }
 
+    fn comparison(&self) -> ui::stats::Comparison<'_> {
+        ui::stats::Comparison::new(&self.as_ref(), self.layout.gantt_width)
+    }
+
+    fn open_stats(&mut self) {
+        self.ui.stats_cursor = self.comparison().rank_index(self.selected_row());
+        self.ui.stats_scroll.set(0);
+        self.ui.mode = Mode::Stats;
+    }
+
+    fn move_stats_cursor(&mut self, delta: isize) {
+        let len = self.comparison().rank_len();
+        self.ui.stats_cursor = (len > 0).then(|| match self.ui.stats_cursor {
+            None if delta > 0 => 0,
+            None => len - 1,
+            Some(c) => c.min(len - 1).saturating_add_signed(delta).min(len - 1),
+        });
+    }
+
+    fn enter_stats_row(&mut self) {
+        let Some(cursor) = self.ui.stats_cursor else { return };
+        let target = self.comparison().rank_target(cursor);
+        match target {
+            ui::stats::RankTarget::Row(row) => {
+                self.reveal(row);
+                self.ui.mode = Mode::Normal;
+            }
+            ui::stats::RankTarget::Unfold => {
+                self.show_folded_sessions();
+                self.ui.stats_cursor = self.comparison().rank_index(self.selected_row());
+            }
+            ui::stats::RankTarget::Nothing => {}
+        }
+    }
+
     fn open_help(&mut self) {
         use ui::help::HelpTab::{Git, Keys};
 

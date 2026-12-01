@@ -1394,7 +1394,7 @@ mod tests {
         let first_cell = git
             .lines()
             .skip(first_body_line + 1)
-            .take_while(|line| !line.contains("Read on the recorded branch."))
+            .take_while(|line| !line.contains("Read on the recorded branch"))
             .map(|line| line.chars().skip(usize::from(area.x) + 1).take(usize::from(area.width) - 2).collect())
             .collect::<Vec<String>>()
             .join(" ");
@@ -1921,6 +1921,7 @@ mod tests {
             let x = area.x + 1;
             let y = area.y + 3 + (app.ui.selected - app.ui.scroll) as u16;
             assert_eq!(buffer[(x, y)].symbol(), "r", "main checkout on topic, launched from {first:?}");
+            assert!(buffer[(x, y)].modifier.contains(Modifier::REVERSED), "reads render as filled cells");
             assert!(!buffer[(x, y)].modifier.contains(Modifier::UNDERLINED), "main checkout on topic, launched from {first:?}");
             for col in [x + 6, x + 7] {
                 let cell = &buffer[(col, y)];

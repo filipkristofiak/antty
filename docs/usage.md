@@ -184,7 +184,7 @@ terminal still move the selection.
 | `f` | fit all activity, latest near the right edge |
 | `c` | collapse idle stretches into `~` breaks on/off |
 | `~` | collapsed idle break; `h`/`l` move across its three display columns |
-| file rows | `r` read · `█` write |
+| file rows | `r` read (filled cell, `r` cut out) · `█` write |
 | Git symbols | Press `2` in Help for the branch and worktree legend. |
 | participant rows | `█` active, whatever the action; with `F`, only the chosen actions. Folded sessions: `▄`/`▆`/`█` for 1/2/3+ active sessions |
 
@@ -264,7 +264,7 @@ With an action filter (`F`) active, PARTICIPANTS keeps `you` and sessions with a
 | Glyph | Meaning |
 | --- | --- |
 | underline | Linked-worktree activity on a merged file row; the cell keeps `r` or `█`. Not a branch switch. |
-| `r` | Read on the recorded branch. |
+| `r` | Read on the recorded branch: a filled cell with `r` cut out. |
 | `█` | Write on the recorded branch; a write takes precedence over a read in the same cell. |
 | `░` | Activity during a recorded branch switch. The bottom line shows the switch bounds, not an exact switch time. |
 | `▒` | Activity during a gap in checkout recording. |

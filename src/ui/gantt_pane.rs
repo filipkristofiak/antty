@@ -411,6 +411,11 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
             if linked {
                 style = style.add_modifier(Modifier::UNDERLINED).underline_color(Color::White);
             }
+            if ch == 'r' {
+                // Reversed: the cell fills with the lane colour and the letter takes the
+                // terminal's background, so reads stay as visible as writes in any theme.
+                style = style.add_modifier(Modifier::REVERSED);
+            }
             let x = area.x + col as u16;
             let out = if matches!(column, Column::Time { .. })
                 && ch == ' '

@@ -258,19 +258,49 @@ fn branch_cell(app: &AppRef, members: &[usize], bs: Ts, be: Ts) -> BranchCell {
     cell
 }
 
-pub(super) fn branch_color(model: &Model, name: &str, root: Option<usize>) -> Color {
-    palette_color((antty::branches::palette_hash(model, name, root) % super::PALETTE.len() as u64) as usize)
+/// Claim each hash's preferred slot or the next free slot, resetting once the palette is full.
+fn palette_slots(hashes: impl Iterator<Item = u64>, n: usize) -> impl Iterator<Item = usize> {
+    let mut used = 0u64;
+    let mut remaining = n;
+    hashes.map(move |hash| {
+        if remaining == 0 {
+            used = 0;
+            remaining = n;
+        }
+        let mut slot = (hash % n as u64) as usize;
+        while used & (1 << slot) != 0 {
+            slot = (slot + 1) % n;
+        }
+        used |= 1 << slot;
+        remaining -= 1;
+        slot
+    })
+}
+
+fn named_lanes<'a>(app: &AppRef<'a>) -> impl Iterator<Item = (&'a str, Option<usize>)> + use<'a> {
+    app.tree.branches.lanes.iter().filter_map(|lane| match &lane.key {
+        LaneKey::Named { name, root } => Some((name.as_ref(), *root)),
+        LaneKey::Unassigned => None,
+    })
+}
+
+pub(super) fn branch_color(app: &AppRef, name: &str, root: Option<usize>) -> Color {
+    let hash = |(name, root)| antty::branches::palette_hash(app.model, name, root);
+    let n = super::PALETTE.len();
+    named_lanes(app).zip(palette_slots(named_lanes(app).map(hash), n))
+        .find_map(|(key, slot)| (key == (name, root)).then_some(slot))
+        .map_or_else(|| palette_color((hash((name, root)) % n as u64) as usize), palette_color)
 }
 
 pub(super) fn branch_span(app: &AppRef, root: usize, raw_name: &str) -> TextSpan<'static> {
     let root_key = (app.ui.files_view == FilesView::Separate).then_some(root);
-    let hue = branch_color(app.model, raw_name, root_key);
+    let hue = branch_color(app, raw_name, root_key);
     TextSpan::styled(super::compare::safe(raw_name), Style::default().fg(hue))
 }
 
 pub(super) fn lane_color(app: &AppRef, lane: usize) -> Option<Color> {
     match &app.tree.branches.lanes[lane].key {
-        LaneKey::Named { name, root } => Some(branch_color(app.model, name, *root)),
+        LaneKey::Named { name, root } => Some(branch_color(app, name, *root)),
         LaneKey::Unassigned => Some(Color::DarkGray),
     }
 }
@@ -320,7 +350,12 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
     let branch_band = app.ui.expand.show_branches && !app.tree.branches.lanes.is_empty()
         && app.projection.revision == app.model.revision;
     let colors: Vec<_> = if branch_band {
-        (0..app.tree.branches.lanes.len()).map(|i| lane_color(app, i)).collect()
+        let hashes = named_lanes(app).map(|(name, root)| antty::branches::palette_hash(app.model, name, root));
+        let mut slots = palette_slots(hashes, super::PALETTE.len());
+        app.tree.branches.lanes.iter().map(|lane| match lane.key {
+            LaneKey::Named { .. } => slots.next().map(palette_color),
+            LaneKey::Unassigned => Some(Color::DarkGray),
+        }).collect()
     } else {
         Vec::new()
     };
@@ -393,5 +428,16 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
             };
             buf.set_string(x, y, out.to_string(), style);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::palette_slots;
+
+    #[test]
+    fn palette_probes_collisions_and_wraps_after_a_full_cycle() {
+        assert_eq!(palette_slots([0, 8, 6].into_iter(), 8).collect::<Vec<_>>(), [0, 1, 6]);
+        assert_eq!(palette_slots([3; 9].into_iter(), 8).collect::<Vec<_>>(), [3, 4, 5, 6, 7, 0, 1, 2, 3]);
     }
 }

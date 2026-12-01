@@ -210,7 +210,7 @@ pub(super) fn lane_cells(app: &AppRef, checkout: &CheckoutId, columns: &[Column]
     let mut keys = vec![None; columns.len()];
     for c in history.contexts.values().filter(|c| here(&c.checkout) && c.first_observed <= c.last_observed) {
         let name = local_branch(c);
-        let hue = name.map(|name| super::gantt_pane::branch_color(app.model, name, root_key));
+        let hue = name.map(|name| super::gantt_pane::branch_color(app, name, root_key));
         for col in hits(c.first_observed, Some(c.last_observed), true) {
             if marks[col].0 == ' ' {
                 keys[col] = name;

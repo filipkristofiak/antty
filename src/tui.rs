@@ -542,7 +542,7 @@ pub fn suspend(_terminal: &mut ratatui::DefaultTerminal) -> std::io::Result<Opti
 }
 
 /// Narrower terminals leave no room for the panel beside the tree and timeline.
-pub const STATS_MIN_WIDTH: u16 = 110;
+pub const STATS_MIN_WIDTH: u16 = 140;
 
 /// Selection-vs-all comparison drawn by the stats panel.
 pub struct StatsView<'a> {

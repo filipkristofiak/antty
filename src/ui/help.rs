@@ -87,7 +87,7 @@ static KEYS: antty::tui::HelpSections = &[
     (
         "Stats",
         &[
-            ("i", "Stats panel hide/show (on by default; 110+ columns)"),
+            ("i", "Stats panel hide/show (on by default; 140+ columns)"),
             ("I", "stats popup at any width; j/k move along Events by session and the KPIs follow the highlighted row; Enter selects that row in the tree, or unfolds ⋯ N older"),
             ("v (Stats)", "visible time range (default) / all time"),
             (
@@ -150,7 +150,7 @@ static GIT: antty::tui::HelpSections = &[
             (":tree work", "FILES shape from the working tree again"),
             ("e (pinned tree)", "read-only committed content; never opens an editor"),
             (":edit-live", "open the live file of the selected row or viewer (no line jump)"),
-            (":context", "Context panel on/off (off by default; 110+ columns)"),
+            (":context", "Context panel on/off (off by default; 140+ columns)"),
             ("Space/Enter (:scope)", "expand a checkout or branch / apply"),
         ],
     ),

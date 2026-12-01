@@ -65,15 +65,15 @@ impl App {
             Command::ToggleContextPanel => {
                 self.ui.sidebar.toggle_context();
                 let message = if !self.ui.sidebar.context_requested() {
-                    "Context panel disabled"
+                    "Context panel disabled".into()
                 } else if self.layout.status_area.width < antty::tui::STATS_MIN_WIDTH {
-                    "Context panel enabled (needs 110 columns)"
+                    format!("Context panel enabled (needs {} columns)", antty::tui::STATS_MIN_WIDTH)
                 } else if self.ui.view_mode() == crate::ui::Mode::Stats {
-                    "Context panel enabled (after Stats popup closes)"
+                    "Context panel enabled (after Stats popup closes)".into()
                 } else {
-                    "Context panel enabled"
+                    "Context panel enabled".into()
                 };
-                self.ui.flash = Some(message.into());
+                self.ui.flash = Some(message);
             }
             Command::History(HistoryArg::Cursor) => self.enter_history(None),
             Command::History(HistoryArg::At(at)) => self.enter_history(Some(at)),

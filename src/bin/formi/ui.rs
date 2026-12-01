@@ -55,7 +55,7 @@ pub const HELP: antty::tui::HelpSections = &[
     (
         "Stats",
         &[
-            ("i", "hide/show Stats (shown at 110+ columns): selected session, project or directory vs all"),
+            ("i", "hide/show Stats (shown at 140+ columns): selected session, project or directory vs all"),
             ("I", "dashboard at any width: selection vs all; projects by calls and last 7 days"),
             ("v (Dashboard)", "switch all time (default) and the visible timeline range; Stats follows"),
             ("In I", "j/k move the selection · Enter open · q/Esc close"),
@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn optional_rail_keeps_tree_width_and_full_status() {
-        for (cols, tree, rail, gantt) in [(80, 26, 0, 52), (109, 36, 0, 71), (110, 36, 34, 38), (150, 44, 38, 66)] {
+        for (cols, tree, rail, gantt) in [(80, 26, 0, 52), (139, 44, 0, 93), (140, 44, 34, 60), (150, 44, 37, 67)] {
             let root = Rect::new(0, 0, cols, 32);
             let shown = layout(root, true);
             let hidden = layout(root, false);

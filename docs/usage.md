@@ -64,8 +64,8 @@ Branch and file cells use the [Git help legend](#branch--file-cells). Participan
 `█` for any activity (only the chosen actions while `F` filters them; the status bar then
 keeps `filter:… (F)`). See [Lanes & worktrees](#lanes--worktrees) for checkout labels and
 the readout on the bottom border.
-The Stats rail starts on the far right at 110+ columns; its border shows `i hide` in Normal.
-Below 110 columns it stays requested but hidden, so widening the terminal reveals it.
+The Stats rail starts on the far right at 140+ columns; its border shows `i hide` in Normal.
+Below 140 columns it stays requested but hidden, so widening the terminal reveals it.
 The rail keeps the selected-row vs all KPIs and tool mix, then shows `Events by session` for
 all visible timeline events: a header such as `206 events · 10.7/active session`, and one bar
 per PARTICIPANTS row in timeline order and colour (`you`, each shown session, `⋯ N older` for
@@ -230,7 +230,7 @@ For checkout paths, both `e` and `:edit-live` refuse symlinks, including symlink
 
 | Key | Action |
 | --- | --- |
-| `i` | Stats panel hide/show (on by default; 110+ columns) |
+| `i` | Stats panel hide/show (on by default; 140+ columns) |
 | `I` | stats popup at any width; j/k move along Events by session and the KPIs follow the highlighted row; Enter selects that row in the tree, or unfolds ⋯ N older |
 | `v (Stats)` | visible time range (default) / all time |
 | `Events by session` | one bar per timeline row; `+N more` (rail), `⋯ N older` and `sessions` show the average per active session, then the total in parentheses |
@@ -297,14 +297,14 @@ With an action filter (`F`) active, PARTICIPANTS keeps `you` and sessions with a
 | `:tree work` | FILES shape from the working tree again |
 | `e (pinned tree)` | read-only committed content; never opens an editor |
 | `:edit-live` | open the live file of the selected row or viewer (no line jump) |
-| `:context` | Context panel on/off (off by default; 110+ columns) |
+| `:context` | Context panel on/off (off by default; 140+ columns) |
 | `Space/Enter (:scope)` | expand a checkout or branch / apply |
 
 In Normal and Detail, Stats starts requested and `:context` opts in. With both on, one
 right sidebar stacks Context above Stats when at least 30 rows remain after the
 status bar and optional two-row strip (31 or 33 terminal rows, respectively). Otherwise,
 the last enabled panel fills the sidebar: `i` then `:context` shows Context; the reverse
-shows Stats. Making the terminal taller restores both. Below 110 columns neither is
+shows Stats. Making the terminal taller restores both. Below 140 columns neither is
 shown, but both requests are retained. In stacked Detail, Context follows the detail
 item while Stats measures the selected tree row. Full-screen Diff, Compare (including
 pair detail) and Content show only Context if requested, regardless of toggle order;
@@ -436,7 +436,7 @@ displayed rows, refreshed when those rows are rebuilt.
 | `[count]+/-`, `=`, `t`, `f`, `c` | Zoom, now, fit, toggle collapsed gaps |
 | `o` | Toggle recent/path-tree order |
 | `p` | Toggle folding older sessions and projects |
-| `i` | Hide/show the stats panel (shown at 110+ columns): the selected session, project or directory vs all indexed sessions, with the selection's share of tool calls; fold rows show all |
+| `i` | Hide/show the stats panel (shown at 140+ columns): the selected session, project or directory vs all indexed sessions, with the selection's share of tool calls; fold rows show all |
 | `I` | Dashboard at any width: selection vs all (projects, sessions per harness, calls, files, agent time, prompts, disk, share, tool mix), projects ranked by calls with the selected one marked `▶`, and a fixed last-7-days ranking |
 | `v`, `j/k`, wheel, `Enter`, `q/Esc/I` in the dashboard | Switch counts and stats (panel too) between all time (default) and the visible timeline range; move the selection underneath; open in antty; close |
 | `F` | Action filter: list only sessions that used the checked actions (counts show sessions and events per action); their bars show only those events, and stats sum the listed sessions. `Space` toggles, `a` all, `n` none, `Enter` applies, `q/Esc` cancels; **scripts only** narrows file actions to script extensions. Check every action to clear it. Unindexed sessions are hidden while a filter is on |

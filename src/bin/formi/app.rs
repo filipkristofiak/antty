@@ -1543,7 +1543,7 @@ mod tests {
         assert!(app.stats_panel);
         assert!(app.stats_range().is_none());
 
-        for (width, visible) in [(110, true), (109, false), (110, true)] {
+        for (width, visible) in [(140, true), (139, false), (140, true)] {
             resize(&mut app, width);
             assert_eq!(app.layout.stats.is_some(), visible);
             assert_eq!(frame_text(&app).contains("i hide"), visible);
@@ -1552,7 +1552,7 @@ mod tests {
         assert!(!frame_text(&app).contains("i hide"));
         app.handle_key(KeyEvent::from(KeyCode::Esc));
         press(&mut app, 'i');
-        for width in [110, 109, 150] {
+        for width in [140, 139, 150] {
             resize(&mut app, width);
             assert!(!app.stats_panel && app.layout.stats.is_none());
         }
@@ -1565,7 +1565,7 @@ mod tests {
         assert!(!app.stats_window);
         press(&mut app, 'q');
         press(&mut app, 'i');
-        resize(&mut app, 110);
+        resize(&mut app, 140);
         assert!(frame_text(&app).contains("i hide"));
     }
 
@@ -1588,7 +1588,7 @@ mod tests {
             p
         };
         let mut app = App::new(vec![make(0, "backend"), make(1, "frontend")], PathBuf::new(), roots());
-        app.layout = crate::ui::layout(Rect::new(0, 0, 110, 32), true);
+        app.layout = crate::ui::layout(Rect::new(0, 0, 140, 32), true);
         app.search = Some("long-hidden-prefix".into());
         let tree = app.layout.tree;
         let rail = app.layout.stats.unwrap();
@@ -1617,7 +1617,7 @@ mod tests {
         app.handle_key(KeyEvent::from(KeyCode::Char('j')));
         app.handle_key(KeyEvent::from(KeyCode::Char('I')));
         let buf = frame(&app);
-        let dashboard = antty::tui::centered_rect(80, 80, Rect::new(0, 0, 110, 32));
+        let dashboard = antty::tui::centered_rect(80, 80, Rect::new(0, 0, 140, 32));
         let title = frame_row(&buf, dashboard, dashboard.y + 1);
         assert!(title.contains("…/team/backend · all time"), "{title}");
     }

@@ -172,7 +172,7 @@ inside a fold.
 
 ## Stats and dashboard
 
-- **Stats panel `i`:** shown by default at 110+ columns; `i` hides or shows it. Selection vs all, as in antty. A session row uses that
+- **Stats panel `i`:** shown by default at 140+ columns; `i` hides or shows it. Selection vs all, as in antty. A session row uses that
   session; a project row sums its sessions' models; a directory row in tree
   order sums its projects; fold rows show all. Only indexed sessions count.
   Distinct files read/written are a union of path sets keyed by the owning

@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn stats_panel_reserves_width_only_when_it_fits() {
-        for (cols, tree, rail, gantt) in [(80, 26, 0, 52), (109, 36, 0, 71), (110, 36, 34, 38), (150, 44, 38, 66)] {
+        for (cols, tree, rail, gantt) in [(80, 26, 0, 52), (139, 44, 0, 93), (140, 44, 34, 60), (150, 44, 37, 67)] {
             let root = Rect::new(0, 0, cols, 50);
             let normal = compute_layout(root, Mode::Normal, Sidebar::Stats, false);
             let off = compute_layout(root, Mode::Normal, Sidebar::Off, false);
@@ -503,19 +503,19 @@ mod tests {
 
     #[test]
     fn context_reserves_one_column_group_without_shrinking_status() {
-        let root = Rect::new(0, 0, 110, 40);
+        let root = Rect::new(0, 0, 140, 40);
         let detail = compute_layout(root, Mode::Detail, Sidebar::Context, true);
         let context = detail.context_area.unwrap();
         assert_eq!(context.width, 34);
         assert_eq!(context.x, detail.gantt_area.right());
         assert_eq!(context.x, detail.detail_area.unwrap().right());
         assert_eq!(context.bottom(), detail.strip_area.unwrap().y);
-        assert_eq!(detail.strip_area.unwrap().width, 110);
-        assert_eq!(detail.status_area.width, 110);
+        assert_eq!(detail.strip_area.unwrap().width, 140);
+        assert_eq!(detail.status_area.width, 140);
         let pair = compute_layout(root, Mode::CompareDetail, Sidebar::Context, true);
         assert_eq!(pair.reader_area.right(), pair.context_area.unwrap().x);
         assert_eq!(pair.reader_area.bottom(), pair.status_area.y);
-        assert!(compute_layout(Rect { width: 109, ..root }, Mode::Normal, Sidebar::Context, false).context_area.is_none());
+        assert!(compute_layout(Rect { width: 139, ..root }, Mode::Normal, Sidebar::Context, false).context_area.is_none());
     }
 
     #[test]
@@ -523,22 +523,22 @@ mod tests {
         for mode in [Mode::Normal, Mode::Detail] {
             for sidebar in [Sidebar::BothStatsLast, Sidebar::BothContextLast] {
                 for strip in [false, true] {
-                    let root = Rect::new(0, 0, 110, if strip { 33 } else { 31 });
+                    let root = Rect::new(0, 0, 140, if strip { 33 } else { 31 });
                     let stack = compute_layout(root, mode, sidebar, strip);
                     let y = 30 - 14;
-                    assert_eq!(stack.context_area, Some(Rect::new(76, 0, 34, y)));
-                    assert_eq!(stack.stats_area, Some(Rect::new(76, y, 34, 14)));
-                    assert_eq!(stack.status_area.width, 110);
+                    assert_eq!(stack.context_area, Some(Rect::new(106, 0, 34, y)));
+                    assert_eq!(stack.stats_area, Some(Rect::new(106, y, 34, 14)));
+                    assert_eq!(stack.status_area.width, 140);
                     assert_eq!(stack.gantt_width, compute_layout(root, mode, Sidebar::Context, strip).gantt_width);
                     let short = compute_layout(Rect { height: root.height - 1, ..root }, mode, sidebar, strip);
-                    let rail = Some(Rect::new(76, 0, 34, 29));
+                    let rail = Some(Rect::new(106, 0, 34, 29));
                     if sidebar == Sidebar::BothStatsLast {
                         assert_eq!((short.stats_area, short.context_area), (rail, None));
                     } else {
                         assert_eq!((short.stats_area, short.context_area), (None, rail));
                     }
-                    assert_eq!(short.detail_area.map(|area| area.right()), stack.detail_area.map(|_| 76));
-                    let narrow = compute_layout(Rect { width: 109, ..root }, mode, sidebar, strip);
+                    assert_eq!(short.detail_area.map(|area| area.right()), stack.detail_area.map(|_| 106));
+                    let narrow = compute_layout(Rect { width: 139, ..root }, mode, sidebar, strip);
                     assert_eq!((narrow.stats_area, narrow.context_area), (None, None));
                 }
             }
@@ -547,13 +547,13 @@ mod tests {
 
     #[test]
     fn readers_only_reserve_context_regardless_of_priority() {
-        let root = Rect::new(0, 0, 110, 31);
+        let root = Rect::new(0, 0, 140, 31);
         for sidebar in [Sidebar::BothStatsLast, Sidebar::BothContextLast] {
             for mode in [Mode::Diff, Mode::Compare, Mode::CompareDetail, Mode::Content] {
                 let layout = compute_layout(root, mode, sidebar, true);
                 assert_eq!(layout.stats_area, None);
-                assert_eq!(layout.reader_area, Rect::new(0, 0, 76, 30));
-                assert_eq!(layout.context_area, Some(Rect::new(76, 0, 34, 30)));
+                assert_eq!(layout.reader_area, Rect::new(0, 0, 106, 30));
+                assert_eq!(layout.context_area, Some(Rect::new(106, 0, 34, 30)));
             }
             let moves = compute_layout(root, Mode::Moves, sidebar, true);
             assert_eq!((moves.stats_area, moves.context_area), (None, None));

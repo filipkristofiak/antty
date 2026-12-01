@@ -719,7 +719,7 @@ mod tests {
             std::fs::write(root.join(format!("{i:02}.txt")), "").unwrap();
         }
         let mut app = test_app(&root, &base.join("state"));
-        let screen = Rect::new(0, 0, 120, 25);
+        let screen = Rect::new(0, 0, 140, 25);
         app.ui.sidebar = ui::Sidebar::Stats;
         app.update_layout(screen);
         app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
@@ -844,17 +844,17 @@ mod tests {
         let resize = |app: &mut App, width| app.update_layout(Rect::new(0, 0, width, 32));
         assert_eq!(app.ui.sidebar, ui::Sidebar::Stats);
         assert!(app.ui.stats_window);
-        resize(&mut app, 110);
-        let startup = screen_at_size(&app, 110, 32);
+        resize(&mut app, 140);
+        let startup = screen_at_size(&app, 140, 32);
         assert!(startup.contains("Stats · range") && startup.contains("i hide"));
         press(&mut app, 'v');
         assert!(app.ui.stats_window, "v is only bound in the popup");
         press(&mut app, ':');
-        assert!(!screen_at_size(&app, 110, 32).contains("i hide"));
+        assert!(!screen_at_size(&app, 140, 32).contains("i hide"));
         app.handle_key(key(KeyCode::Esc));
         command(&mut app, "context");
         assert_eq!(app.ui.sidebar, ui::Sidebar::BothContextLast);
-        for (width, visible) in [(109, false), (110, true)] {
+        for (width, visible) in [(139, false), (140, true)] {
             resize(&mut app, width);
             assert_eq!(app.layout.stats_area.is_some(), visible);
             assert_eq!(app.layout.context_area.is_some(), visible);
@@ -862,7 +862,7 @@ mod tests {
         press(&mut app, 'i');
         assert_eq!(app.ui.sidebar, ui::Sidebar::Context);
         command(&mut app, "context");
-        for width in [110, 109, 150] {
+        for width in [140, 139, 150] {
             resize(&mut app, width);
             assert_eq!(app.layout.stats_area, None);
         }
@@ -890,8 +890,8 @@ mod tests {
         press(&mut app, 'q');
         assert_eq!(app.ui.mode, Mode::Normal);
         press(&mut app, 'i');
-        resize(&mut app, 110);
-        assert!(app.ui.sidebar.stats_requested() && screen_at_size(&app, 110, 32).contains("i hide"));
+        resize(&mut app, 140);
+        assert!(app.ui.sidebar.stats_requested() && screen_at_size(&app, 140, 32).contains("i hide"));
         drop(app);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -906,16 +906,16 @@ mod tests {
         let main = app.model.get_or_create_participant(&file, ParticipantKind::Main, "Agent".into(), Some(0), None);
         app.model.sessions.push(Session {
             file, id: "agent-id".into(), title: "Agent".into(), cwd,
-            start: ts(0), end: None, last_seen: ts(521), main,
+            start: ts(0), end: None, last_seen: ts(751), main,
         });
-        for (id, at) in [("first", 1), ("outside", 520)] {
+        for (id, at) in [("first", 1), ("outside", 750)] {
             app.model.record_tool_call(main, id, "write", ts(at), TimeEvidence::Recorded, None);
         }
         app.model.events[0].who = main;
         app.model.events[0].tool_call_id = Some("first".into());
         let mut outside = app.model.events[0].clone();
-        outside.start = ts(520);
-        outside.end = ts(521);
+        outside.start = ts(750);
+        outside.end = ts(751);
         outside.tool_call_id = Some("outside".into());
         app.model.push_event(outside);
         app.rebuild();
@@ -926,7 +926,7 @@ mod tests {
         app.view.origin = ts(0);
         app.view.cursor = ts(0);
         app.view.set_activity(antty::timeline::visible_activity(&app.model, &app.projection));
-        let size = Rect::new(0, 0, 110, 32);
+        let size = Rect::new(0, 0, 140, 32);
         app.update_layout(size);
 
         let rail = app.layout.stats_area.unwrap().inner(ratatui::layout::Margin::new(1, 1));
@@ -1653,30 +1653,30 @@ mod tests {
         app.ui.sidebar = ui::Sidebar::Off;
         app.ui.stats_window = false;
         let layout = |app: &mut App, width| app.update_layout(Rect::new(0, 0, width, 24));
-        layout(&mut app, 110);
-        assert!(!screen_at(&app, 110).contains("Select a file for context"));
+        layout(&mut app, 140);
+        assert!(!screen_at(&app, 140).contains("Select a file for context"));
         command(&mut app, "context extra");
         assert!(!app.ui.sidebar.context_requested());
         assert_eq!(app.ui.flash.as_deref(), Some("usage: :context"));
         command(&mut app, "context");
-        layout(&mut app, 110);
-        assert!(screen_at(&app, 110).contains("Select a file for context"));
+        layout(&mut app, 140);
+        assert!(screen_at(&app, 140).contains("Select a file for context"));
         let slot = app.layout.context_area.unwrap();
         let mouse = MouseEvent { kind: MouseEventKind::ScrollDown, column: slot.x, row: slot.y, modifiers: KeyModifiers::NONE };
         assert!(app.wheel_action(mouse).is_none());
-        layout(&mut app, 109);
+        layout(&mut app, 139);
         assert!(app.layout.context_area.is_none() && app.ui.sidebar.context_requested());
-        layout(&mut app, 110);
+        layout(&mut app, 140);
         assert!(app.layout.context_area.is_some());
         for (toggle, exit) in [('i', 'i'), ('I', 'q'), ('?', 'q')] {
             app.handle_key(key(KeyCode::Char(toggle)));
-            layout(&mut app, 110);
+            layout(&mut app, 140);
             assert_eq!(app.layout.context_area.is_some(), toggle == '?');
             app.handle_key(key(KeyCode::Char(exit)));
-            layout(&mut app, 110);
+            layout(&mut app, 140);
             assert!(app.layout.context_area.is_some());
         }
-        let resize = |app: &mut App, height| app.update_layout(Rect::new(0, 0, 110, height));
+        let resize = |app: &mut App, height| app.update_layout(Rect::new(0, 0, 140, height));
         for context_last in [false, true] {
             command(&mut app, "context");
             if !context_last {
@@ -1694,16 +1694,16 @@ mod tests {
                 assert_eq!(app.layout.context_area.is_some(), height == 31 || context_last);
             }
             app.ui.mode = Mode::Detail;
-            let screen = screen_at_size(&app, 110, 31);
+            let screen = screen_at_size(&app, 140, 31);
             assert!(screen.contains("Context · detail item"));
             assert!(screen.contains("Stats · tree row"));
             assert!(!screen.contains("i hide"));
             app.ui.stats_window = true;
-            assert!(screen_at_size(&app, 110, 31).contains("Stats · tree row · range"));
+            assert!(screen_at_size(&app, 140, 31).contains("Stats · tree row · range"));
             app.ui.stats_window = false;
             app.ui.sidebar.toggle_context();
             resize(&mut app, 31);
-            assert_eq!(app.layout.detail_area.unwrap().width, 110);
+            assert_eq!(app.layout.detail_area.unwrap().width, 140);
             assert_eq!(app.layout.stats_area.unwrap().bottom(), app.layout.detail_area.unwrap().y);
             app.ui.sidebar.toggle_context();
             app.ui.sidebar.toggle_stats();
@@ -2737,7 +2737,7 @@ mod tests {
         assert!(!app.tree.nodes.iter().any(|n| n.name == "repo-only.rs"), "repo's shape never stands in for side's");
         assert!(screen(&app).contains("Loading tree at"));
         command(&mut app, "context");
-        let panel = screen_at(&app, 136);
+        let panel = screen_at(&app, 140);
         assert!(panel.contains("Loading requested tree"), "{panel}");
         assert!(!panel.contains("Committed tree: exact") && !panel.contains("e  read recorded file"), "{panel}");
         assert!(app.handle_git_result(pending, tree("shared.rs", 'b')));

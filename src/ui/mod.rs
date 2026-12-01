@@ -25,7 +25,7 @@ use antty::cmdline::CmdLine;
 use antty::model::{Model, ParticipantId, ParticipantKind};
 use antty::timeline::View;
 use antty::tree::{ExpandState, FilesView, Row, Tree};
-use antty::tui::{STATS_MIN_WIDTH, STATS_PANEL_WIDTH, centered_rect};
+use antty::tui::{STATS_MIN_WIDTH, centered_rect, sidebar_width, tree_width};
 
 /// Soft row tint for participants that touched the selected file/dir. Dark slate-teal so the
 /// participant's palette foreground stays readable and it differs from CURSOR_BG's column.
@@ -79,8 +79,8 @@ pub enum DetailItem {
     Span { who: ParticipantId, start: antty::model::Ts, end: antty::model::Ts },
     Prompt { at: antty::model::Ts },
     /// A recorded context, transition or gap of the historical checkout (context lane).
-    /// `observed` marks a recorded interval, which owns the instants at its bounds.
-    Coverage { start: antty::model::Ts, end: antty::model::Ts, observed: bool, short: String, long: String, transition: Option<usize> },
+    /// `observed_context` identifies a recorded interval, which owns the instants at its bounds.
+    Coverage { start: antty::model::Ts, end: antty::model::Ts, observed_context: Option<antty::context::ContextId>, short: String, long: String, transition: Option<usize> },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -174,6 +174,8 @@ pub struct UiState {
 
     // Diff mode (full-screen)
     pub diff_scroll: u16,
+
+    pub help_tab: help::HelpTab,
     /// Help overlay: first visible line.
     pub help_scroll: u16,
 
@@ -211,9 +213,9 @@ impl UiState {
             evidence_notice: None,
             loading: None,
             no_color: false,
-            sidebar: Sidebar::Off,
+            sidebar: Sidebar::Stats,
             context_cache: Default::default(),
-            stats_window: false,
+            stats_window: true,
             cmdline: None,
             command_history: Vec::new(),
             search_history: Vec::new(),
@@ -224,6 +226,7 @@ impl UiState {
             detail_selected: 0,
             detail_scroll: 0,
             diff_scroll: 0,
+            help_tab: help::HelpTab::Keys,
             help_scroll: 0,
             picker_selected: HashSet::new(),
             picker_cursor: 0,
@@ -257,6 +260,7 @@ impl UiState {
 /// Borrowed bundle of everything a frame needs to render; rebuilt fresh each draw.
 pub struct AppRef<'a> {
     pub model: &'a Model,
+    pub linked_worktrees: &'a [bool],
     pub branches: &'a antty::branches::BranchIndex,
     pub tree: &'a Tree,
     pub rows: &'a [Row],
@@ -305,15 +309,16 @@ pub fn session_budget(body_height: u16) -> usize {
 const STACK_STATS_HEIGHT: u16 = 14;
 const STACK_CONTEXT_MIN_HEIGHT: u16 = 16;
 
-fn take_sidebar(area: &mut Rect) -> Rect {
-    area.width -= STATS_PANEL_WIDTH;
-    Rect::new(area.right(), area.y, STATS_PANEL_WIDTH, area.height)
+fn take_sidebar(area: &mut Rect, width: u16) -> Rect {
+    area.width -= width;
+    Rect::new(area.right(), area.y, width, area.height)
 }
 
 /// Shared layout math so main.rs can size scroll/pan behavior identically to what `draw` renders.
 /// `strip` reserves two rows for the context/source strip.
 pub fn compute_layout(root: Rect, mode: Mode, sidebar: Sidebar, strip: bool) -> LayoutInfo {
     let wide = root.width >= STATS_MIN_WIDTH;
+    let side_width = sidebar_width(root.width);
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(if strip { 2 } else { 0 }), Constraint::Length(1)])
@@ -326,11 +331,11 @@ pub fn compute_layout(root: Rect, mode: Mode, sidebar: Sidebar, strip: bool) -> 
     let mut context_area = None;
     if wide {
         if reader && sidebar.context_requested() {
-            context_area = Some(take_sidebar(&mut reader_area));
+            context_area = Some(take_sidebar(&mut reader_area, side_width));
         } else if matches!(mode, Mode::Normal | Mode::Detail) {
             match sidebar {
                 Sidebar::BothStatsLast | Sidebar::BothContextLast => {
-                    let mut rail = take_sidebar(&mut body);
+                    let mut rail = take_sidebar(&mut body, side_width);
                     if rail.height >= STACK_CONTEXT_MIN_HEIGHT + STACK_STATS_HEIGHT {
                         rail.height -= STACK_STATS_HEIGHT;
                         context_area = Some(rail);
@@ -341,7 +346,7 @@ pub fn compute_layout(root: Rect, mode: Mode, sidebar: Sidebar, strip: bool) -> 
                         context_area = Some(rail);
                     }
                 }
-                Sidebar::Context => context_area = Some(take_sidebar(&mut body)),
+                Sidebar::Context => context_area = Some(take_sidebar(&mut body, side_width)),
                 Sidebar::Off | Sidebar::Stats => {}
             }
         }
@@ -358,11 +363,10 @@ pub fn compute_layout(root: Rect, mode: Mode, sidebar: Sidebar, strip: bool) -> 
         (body, None)
     };
 
-    let tree_width = (root.width / 3).clamp(20, 40);
     if wide && sidebar.stats_requested() && stats_area.is_none() && context_area.is_none() && !reader && mode != Mode::Moves {
-        stats_area = Some(take_sidebar(&mut main_area));
+        stats_area = Some(take_sidebar(&mut main_area, side_width));
     }
-    let main = Layout::horizontal([Constraint::Length(tree_width), Constraint::Min(10)]).split(main_area);
+    let main = Layout::horizontal([Constraint::Length(tree_width(root.width)), Constraint::Min(10)]).split(main_area);
     let (tree_area, gantt_area) = (main[0], main[1]);
 
     // 2 border rows + 2 header rows in the gantt pane; tree pane matches with its own spacer.
@@ -414,7 +418,8 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
         (layout.stats_area.is_some() || mode == Mode::Stats).then(|| stats::Comparison::new(app, layout.gantt_width));
     let stacked_detail = mode == Mode::Detail && layout.stats_area.is_some() && layout.context_area.is_some();
     if let (Some(area), Some(comparison)) = (layout.stats_area, &comparison) {
-        stats::render_panel(f, area, comparison, stacked_detail);
+        let hide_hint = app.ui.mode == Mode::Normal && app.ui.cmdline.is_none() && app.ui.pending.is_none();
+        stats::render_panel(f, area, comparison, stacked_detail, hide_hint);
     }
     status::render(f, layout.status_area, app);
     if let Some(area) = layout.strip_area {
@@ -447,7 +452,8 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
         context_panel::render(f, area, app, mode, item, stacked_detail);
     }
     if app.ui.mode == Mode::Help {
-        antty::tui::render_help(f, layout.help_area, app.ui.help_scroll, help::SECTIONS);
+        let tab = app.ui.help_tab;
+        antty::tui::render_help_titled(f, layout.help_area, app.ui.help_scroll, tab.sections(), tab.title());
     }
     if app.ui.no_color {
         antty::tui::strip_colors(f.buffer_mut());
@@ -467,15 +473,21 @@ mod tests {
 
     #[test]
     fn stats_panel_reserves_width_only_when_it_fits() {
-        let root = Rect::new(0, 0, 200, 50);
-        let normal = compute_layout(root, Mode::Normal, Sidebar::Stats, false);
-        let panel = normal.stats_area.unwrap();
-        assert_eq!(panel.width, 34);
-        assert_eq!(panel.x, normal.gantt_area.right());
-        assert_eq!(panel.right(), root.right());
-        assert_eq!(normal.gantt_width + panel.width, compute_layout(root, Mode::Normal, Sidebar::Off, false).gantt_width);
-        assert!(compute_layout(Rect::new(0, 0, 100, 50), Mode::Normal, Sidebar::Stats, false).stats_area.is_none());
+        for (cols, tree, rail, gantt) in [(80, 26, 0, 52), (109, 36, 0, 71), (110, 36, 34, 38), (150, 44, 38, 66)] {
+            let root = Rect::new(0, 0, cols, 50);
+            let normal = compute_layout(root, Mode::Normal, Sidebar::Stats, false);
+            let off = compute_layout(root, Mode::Normal, Sidebar::Off, false);
+            assert_eq!((normal.tree_area.width, normal.gantt_width), (tree, gantt));
+            assert_eq!((off.tree_area.width, off.gantt_width), (tree, gantt + rail));
+            assert_eq!(normal.status_area.width, cols);
+            assert_eq!(off.stats_area, None);
+            assert_eq!(
+                normal.stats_area,
+                (rail > 0).then(|| Rect::new(normal.gantt_area.right(), 0, rail, 49))
+            );
+        }
 
+        let root = Rect::new(0, 0, 150, 50);
         let detail = compute_layout(root, Mode::Detail, Sidebar::Stats, false);
         let detail_pane = detail.detail_area.unwrap();
         assert_eq!(detail.stats_area.unwrap().bottom(), detail_pane.y);

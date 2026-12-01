@@ -1,9 +1,10 @@
 //! Historical mode: the state behind `:history`, its two-line strip and the checkout-context lane.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use antty::branches::{branch_switch, local_branch};
-use antty::context::{CheckoutId, EventContext, HeadState, Oid};
+use antty::context::{CheckoutId, ContextId, EventContext, HeadState, Oid};
 use antty::git::TreeEntry;
 use antty::history::{BaseCoverage, HistoricalProjection, HistoricalSpec, OverlayCoverage};
 use antty::model::{Model, Ts};
@@ -64,13 +65,19 @@ pub fn stamp(t: Ts) -> String {
     t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S %:z").to_string()
 }
 
+pub(super) fn head_suffix(commit: Option<&Oid>) -> Cow<'static, str> {
+    match commit {
+        Some(c) => Cow::Owned(format!(" · HEAD {}", &c.as_str()[..7])),
+        None => Cow::Borrowed(" · unborn HEAD"),
+    }
+}
+
 fn head_text(model: &Model, context: EventContext) -> String {
     match context {
         EventContext::Observed(id) => match model.context_history.contexts.get(&id).map(|c| &c.head) {
-            Some(HeadState::Symbolic { full_ref, commit: Some(c) }) => {
-                format!("observed {} · HEAD {}", display_ref(full_ref), &c.as_str()[..7])
+            Some(HeadState::Symbolic { full_ref, commit }) => {
+                format!("observed {}{}", display_ref(full_ref), head_suffix(commit.as_ref()))
             }
-            Some(HeadState::Symbolic { full_ref, commit: None }) => format!("observed {} · unborn HEAD", display_ref(full_ref)),
             Some(HeadState::Detached(c)) => format!("observed detached HEAD {}", &c.as_str()[..7]),
             Some(HeadState::NonGit) => "not a Git checkout".into(),
             None => "context unavailable".into(),
@@ -130,8 +137,8 @@ pub fn strip_lines(app: &AppRef) -> Option<[String; 2]> {
 pub struct CoverageItem {
     pub start: Ts,
     pub end: Ts,
-    /// A recorded interval rather than a transition or gap.
-    pub observed: bool,
+    /// The context for a recorded interval; absent for a transition or gap.
+    pub observed_context: Option<ContextId>,
     pub short: String,
     pub long: String,
     pub transition: Option<usize>,
@@ -147,7 +154,7 @@ pub fn coverage(model: &Model, checkout: &CheckoutId) -> Vec<CoverageItem> {
             CoverageItem {
                 start: c.first_observed,
                 end: c.last_observed,
-                observed: true,
+                observed_context: Some(c.id),
                 short: head.strip_prefix("observed ").unwrap_or(&head).to_owned(),
                 long: format!("{head} · observed {}–{}", hms(c.first_observed), hms(c.last_observed)),
                 transition: None,
@@ -158,7 +165,7 @@ pub fn coverage(model: &Model, checkout: &CheckoutId) -> Vec<CoverageItem> {
         .map(|(index, t)| CoverageItem {
             start: t.earliest,
             end: t.latest,
-            observed: false,
+            observed_context: None,
             short: "checkout changing".into(),
             long: if branch_switch(model, t).is_some() {
                 let (a, b) = if t.earliest.with_timezone(&chrono::Local).date_naive() == t.latest.with_timezone(&chrono::Local).date_naive() {
@@ -174,7 +181,7 @@ pub fn coverage(model: &Model, checkout: &CheckoutId) -> Vec<CoverageItem> {
         .map(|g| CoverageItem {
             start: g.start,
             end: g.end.unwrap_or(g.start),
-            observed: false,
+            observed_context: None,
             short: "coverage gap".into(),
             long: format!("coverage gap from {} · {}", hms(g.start), g.reason),
             transition: None,

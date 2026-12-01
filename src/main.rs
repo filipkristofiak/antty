@@ -98,8 +98,14 @@ fn nth_activity(times: &[Ts], cursor: Ts, forward: bool, n: usize) -> Option<Ts>
     }
 }
 
+fn linked_worktrees(model: &Model) -> Vec<bool> {
+    model.roots.iter().map(|root| git::is_linked_worktree(&root.path)).collect()
+}
+
 struct App {
     model: Model,
+    /// Linked Git checkout flags in model-root order, sampled at startup.
+    linked_worktrees: Vec<bool>,
     branches: antty::branches::BranchIndex,
     tree: Tree,
     rows: Vec<Row>,
@@ -424,6 +430,7 @@ impl App {
     fn as_ref(&self) -> AppRef<'_> {
         AppRef {
             model: &self.model,
+            linked_worktrees: &self.linked_worktrees,
             branches: &self.branches,
             tree: &self.tree,
             rows: &self.rows,
@@ -710,21 +717,24 @@ impl App {
     }
 
     fn open_help(&mut self) {
+        use ui::help::HelpTab::{Git, Keys};
+
         self.ui.help_return = self.ui.mode;
         let historical = self.history.is_some();
-        let section = match self.ui.mode {
-            Mode::Detail | Mode::Diff if self.ui.linked_activity.is_some() => Some("Compare & moves"),
-            Mode::Detail | Mode::Diff | Mode::Content if historical => Some("History"),
-            Mode::Detail | Mode::Diff => Some("Detail & diffs"),
-            Mode::Content | Mode::Context => Some("Branches & tree source"),
-            Mode::Compare | Mode::CompareDetail | Mode::Moves => Some("Compare & moves"),
-            Mode::Picker | Mode::Actions => Some("Pickers & filters"),
-            Mode::Stats => Some("Stats"),
-            Mode::Normal if historical => Some("History"),
-            _ => None,
+        let (tab, section) = match self.ui.mode {
+            Mode::Detail | Mode::Diff if self.ui.linked_activity.is_some() => (Git, Some("Compare & moves")),
+            Mode::Detail | Mode::Diff | Mode::Content if historical => (Git, Some("History")),
+            Mode::Detail | Mode::Diff => (Keys, Some("Detail & diffs")),
+            Mode::Content | Mode::Context => (Git, Some("Branches & tree source")),
+            Mode::Compare | Mode::CompareDetail | Mode::Moves => (Git, Some("Compare & moves")),
+            Mode::Picker | Mode::Actions => (Keys, Some("Pickers & filters")),
+            Mode::Stats => (Keys, Some("Stats")),
+            Mode::Normal if historical => (Git, Some("History")),
+            _ => (Keys, None),
         };
+        self.ui.help_tab = tab;
         self.ui.help_scroll = section.map_or(0, |title| {
-            antty::tui::help_section_scroll(ui::help::SECTIONS, self.layout.help_area, title)
+            antty::tui::help_section_scroll(tab.sections(), self.layout.help_area, title)
         });
         self.ui.mode = Mode::Help;
     }
@@ -1096,6 +1106,7 @@ fn main() -> anyhow::Result<()> {
 
     let roots = if args.no_worktrees { vec![args.project.clone()] } else { worktree::discover(&args.project) };
     let mut model = Model::new(roots.clone());
+    let linked_worktrees = linked_worktrees(&model);
     model.session_roots = vec![args.omp_dir.clone(), args.claude_dir.clone()];
     let mut sources = Vec::new();
     let harnesses =
@@ -1159,6 +1170,7 @@ fn main() -> anyhow::Result<()> {
     let session_budget = ui::session_budget(layout.body_height);
     let mut app = App {
         model,
+        linked_worktrees,
         branches: Default::default(),
         tree,
         rows: Vec::new(),

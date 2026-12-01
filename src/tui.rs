@@ -1,6 +1,7 @@
 //! Terminal UI pieces shared by the antty and formi binaries: highlight colours,
 //! the timeline ruler and handing the terminal to a child process.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt::Write;
 
@@ -11,6 +12,8 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::model::Ts;
 use crate::timeline::{Column, View};
@@ -143,6 +146,10 @@ pub fn help_section_scroll(sections: HelpSections, area: Rect, title: &str) -> u
 }
 
 pub fn render_help(f: &mut Frame, area: Rect, scroll: u16, sections: HelpSections) {
+    render_help_titled(f, area, scroll, sections, "Help");
+}
+
+pub fn render_help_titled(f: &mut Frame, area: Rect, scroll: u16, sections: HelpSections, title: &str) {
     f.render_widget(Clear, area);
     let block = Block::default().borders(Borders::ALL);
     let inner = block.inner(area);
@@ -151,9 +158,9 @@ pub fn render_help(f: &mut Frame, area: Rect, scroll: u16, sections: HelpSection
     let visible = usize::from(inner.height);
     let top = usize::from(scroll).min(total.saturating_sub(visible));
     let block = if visible > 0 && total > visible {
-        block.title(format!("Help · {}-{}/{}", top + 1, top + visible, total))
+        block.title(format!("{title} · {}-{}/{}", top + 1, top + visible, total))
     } else {
-        block.title("Help")
+        block.title(title)
     };
     f.render_widget(block, area);
     f.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), inner);
@@ -185,6 +192,52 @@ pub fn truncate(s: &str, width: usize) -> String {
     } else {
         s.chars().take(width.saturating_sub(1)).collect::<String>() + "…"
     }
+}
+
+/// Fit prose without splitting a grapheme or charging bytes as terminal cells.
+pub fn fit_head(text: &str, width: usize) -> Cow<'_, str> {
+    if width == 0 {
+        return Cow::Borrowed("");
+    }
+    if text.width() <= width {
+        return Cow::Borrowed(text);
+    }
+    let mut remaining = width - 1;
+    let mut end = 0;
+    for (i, grapheme) in text.grapheme_indices(true) {
+        let Some(next) = remaining.checked_sub(grapheme.width()) else { break };
+        remaining = next;
+        end = i + grapheme.len();
+    }
+    Cow::Owned(format!("{}…", &text[..end]))
+}
+
+/// Fit `text` keeping its start and end around one `…`, for labels that share a long prefix.
+fn fit_middle(text: &str, width: usize) -> Cow<'_, str> {
+    if width < 3 || text.width() <= width {
+        return fit_head(text, width);
+    }
+    let graphemes: Vec<&str> = text.graphemes(true).collect();
+    let budget = width - 1;
+    let (mut head, mut head_w) = (0, 0);
+    while head_w + graphemes[head].width() <= budget.div_ceil(2) {
+        head_w += graphemes[head].width();
+        head += 1;
+    }
+    let (mut tail, mut tail_w) = (graphemes.len(), 0);
+    while tail > head && head_w + tail_w + graphemes[tail - 1].width() <= budget {
+        tail_w += graphemes[tail - 1].width();
+        tail -= 1;
+    }
+    Cow::Owned(format!("{}…{}", graphemes[..head].concat(), graphemes[tail..].concat()))
+}
+
+pub fn tree_width(cols: u16) -> u16 {
+    (cols / 3).clamp(20, 44)
+}
+
+pub fn sidebar_width(cols: u16) -> u16 {
+    34 + (cols.saturating_sub(STATS_MIN_WIDTH) / 3).min(4)
 }
 /// NO_COLOR: drop every fg/bg colour. Background highlights become reverse video,
 /// and DarkGray text (deleted files, advisors, collapsed-session bars) becomes dim.
@@ -484,7 +537,6 @@ pub fn suspend(_terminal: &mut ratatui::DefaultTerminal) -> std::io::Result<Opti
     Ok(Some("Ctrl-z: suspend is not supported on this platform".into()))
 }
 
-pub const STATS_PANEL_WIDTH: u16 = 34;
 /// Narrower terminals leave no room for the panel beside the tree and timeline.
 pub const STATS_MIN_WIDTH: u16 = 110;
 
@@ -535,30 +587,25 @@ fn kpis(s: &crate::stats::Stats) -> [(&'static str, String); 6] {
 }
 
 /// One labelled bar per `(label, count)` item, sorted by descending count; zero counts are
-/// dropped. Labels are cut to `label_max` characters. Rows past `max_rows` fold into `+N more`.
+/// dropped. Labels are cut to `label_max` cells. Rows past `max_rows` fold into `+N more`.
 pub fn bar_lines(items: &[(String, usize)], width: u16, max_rows: usize, label_max: usize) -> Vec<Line<'static>> {
     use ratatui::style::Stylize;
-    use ratatui::text::Span;
     if max_rows == 0 {
         return Vec::new();
     }
     let items = &items[..items.partition_point(|&(_, count)| count > 0)];
-    let Some((_, max_count)) = items.first() else {
+    let Some(&(_, max_count)) = items.first() else {
         return vec![Line::from("no tool calls").fg(Color::DarkGray)];
     };
-    let label_w = items.iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0).min(label_max);
+    let label_w = items.iter().map(|(label, _)| label.width()).max().unwrap_or(0).min(label_max);
     let count_w = max_count.ilog10() as usize + 1;
     let bar_w = usize::from(width).saturating_sub(label_w + count_w + 2);
     let shown = if items.len() > max_rows { max_rows - 1 } else { items.len() };
     let mut lines = Vec::with_capacity(items.len().min(max_rows));
     for (tool, count) in &items[..shown] {
-        let label = truncate(tool, label_w);
-        let bar_len = (*count as u128 * bar_w as u128).div_ceil(*max_count as u128) as usize;
-        lines.push(Line::from(vec![
-            Span::raw(format!("{label:<label_w$} ")),
-            Span::raw("█".repeat(bar_len.max(1))).fg(Color::Cyan),
-            Span::raw(format!(" {count:>count_w$}")),
-        ]));
+        let bar_len = (*count as u128 * bar_w as u128).div_ceil(max_count as u128) as usize;
+        let tail = format!(" {count:>count_w$}");
+        lines.push(bar_row(&fit_head(tool, label_w), label_w, bar_len, tail, Color::Cyan));
     }
     if shown < items.len() {
         lines.push(Line::from(format!("+{} more", items.len() - shown)).fg(Color::DarkGray));
@@ -566,24 +613,90 @@ pub fn bar_lines(items: &[(String, usize)], width: u16, max_rows: usize, label_m
     lines
 }
 
-fn append_chart(lines: &mut Vec<Line<'static>>, area: Rect, stats: &crate::stats::Stats) {
+/// One row of [`ordered_bar_lines`]: `value` sets the bar length; `text` (right-aligned to the
+/// widest `text`) and then `note` follow the bar.
+pub struct Bar {
+    pub label: String,
+    pub value: f64,
+    pub text: String,
+    pub note: String,
+    pub color: Color,
+}
+
+/// Bars in input order, scaled to the largest value. Labels are cut to `label_max` cells; two
+/// different labels that would cut to the same text keep their ends instead. Callers pass only
+/// the rows that fit.
+pub fn ordered_bar_lines(items: &[Bar], width: u16, label_max: usize) -> Vec<Line<'static>> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let (mut max, mut label_w, mut text_w, mut note_w) = (0.0_f64, 0, 0, 0);
+    for item in items {
+        max = max.max(item.value);
+        label_w = label_w.max(item.label.width());
+        text_w = text_w.max(item.text.width());
+        note_w = note_w.max(item.note.width());
+    }
+    let max = if max > 0.0 { max } else { 1.0 };
+    let label_w = label_w.min(label_max);
+    let bar_w = usize::from(width).saturating_sub(label_w + text_w + note_w + 2);
+    let heads: Vec<_> = items.iter().map(|item| fit_head(&item.label, label_w)).collect();
+    let collides =
+        |i: usize| items.iter().zip(&heads).any(|(other, head)| *head == heads[i] && other.label != items[i].label);
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, Bar { label, value, text, note, color })| {
+            let label = if collides(i) { fit_middle(label, label_w) } else { heads[i].clone() };
+            // Ratio first: `value == max` gives exactly 1.0, so no bar exceeds `bar_w`.
+            let bar_len = ((value / max * bar_w as f64).ceil() as usize).min(bar_w);
+            let tail = format!(" {text:>text_w$}{note}");
+            bar_row(&label, label_w, bar_len, tail, *color)
+        })
+        .collect()
+}
+
+/// `label` is already fitted to at most `label_w` cells.
+fn bar_row(label: &str, label_w: usize, bar_len: usize, tail: String, color: Color) -> Line<'static> {
+    use ratatui::style::Stylize;
+    use ratatui::text::Span;
+    let pad = label_w - label.width() + 1;
+    Line::from(vec![
+        Span::raw(format!("{label}{:pad$}", "")),
+        Span::raw("█".repeat(bar_len.max(1))).fg(color),
+        Span::raw(tail),
+    ])
+}
+
+pub fn append_stats_chart(lines: &mut Vec<Line<'static>>, area: Rect, stats: &crate::stats::Stats) {
     lines.push(Line::from("─".repeat(area.width.into())));
     let remaining = usize::from(area.height).saturating_sub(lines.len());
     lines.extend(bar_lines(&stats.tools, area.width, remaining, 10));
 }
 
-pub fn render_stats_panel(f: &mut Frame, area: Rect, view: &StatsView) {
-    let title = if view.range { "Stats · range" } else { "Stats" };
-    render_stats_panel_titled(f, area, view, title);
+pub fn stats_block(title: &str, hide_hint: bool) -> Block<'_> {
+    let block = Block::default().borders(Borders::ALL).title(title);
+    if hide_hint {
+        block.title(Line::from(" i hide ").right_aligned())
+    } else {
+        block
+    }
 }
 
-pub fn render_stats_panel_titled(f: &mut Frame, area: Rect, view: &StatsView, title: &str) {
-    use ratatui::style::Stylize;
-    let block = Block::default().borders(Borders::ALL).title(title);
+pub fn render_stats_panel(f: &mut Frame, area: Rect, view: &StatsView, hide_hint: bool) {
+    let title = if view.range { "Stats · range" } else { "Stats · all time" };
+    let block = stats_block(title, hide_hint);
     let inner = block.inner(area);
     f.render_widget(block, area);
+    let mut lines = stats_grid(view, inner.width);
+    append_stats_chart(&mut lines, inner, view.selected);
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+pub fn stats_grid(view: &StatsView, width: u16) -> Vec<Line<'static>> {
+    use ratatui::style::Stylize;
     let mut lines = vec![
-        Line::from(truncate(view.label, inner.width.into())).bold(),
+        Line::from(fit_head(view.label, width.into()).into_owned()).bold(),
         Line::from(format!("{:<8}{:>11}{:>11}", "", "sel", "all")),
     ];
     for ((name, sel), (_, all)) in kpis(view.selected).into_iter().zip(kpis(view.all)) {
@@ -596,8 +709,7 @@ pub fn render_stats_panel_titled(f: &mut Frame, area: Rect, view: &StatsView, ti
         };
         lines.push(Line::from(format!("{:<8}{share:>11}", "share")));
     }
-    append_chart(&mut lines, inner, view.selected);
-    f.render_widget(Paragraph::new(lines), inner);
+    lines
 }
 
 pub fn render_stats_column(f: &mut Frame, area: Rect, label: &str, stats: &crate::stats::Stats) {
@@ -606,7 +718,7 @@ pub fn render_stats_column(f: &mut Frame, area: Rect, label: &str, stats: &crate
     for (name, value) in kpis(stats) {
         lines.push(Line::from(format!("{name:<8}{value:>11}")));
     }
-    append_chart(&mut lines, area, stats);
+    append_stats_chart(&mut lines, area, stats);
     f.render_widget(Paragraph::new(lines), area);
 }
 
@@ -716,5 +828,32 @@ mod tests {
         assert!(max < second);
         assert_eq!(help_section_scroll(SECTIONS, tall, "Second"), max);
         assert_eq!(help_section_scroll(SECTIONS, short, "Unknown"), 0);
+    }
+
+    #[test]
+    fn ordered_bar_lines_keep_order_and_colours() {
+        let items = [
+            Bar { label: "you".into(), value: 9.0, text: "9".into(), note: String::new(), color: Color::Red },
+            Bar { label: "b".into(), value: 24.0, text: "24".into(), note: String::new(), color: Color::Blue },
+            Bar { label: "avg".into(), value: 16.5, text: "16.5".into(), note: " (33)".into(), color: Color::DarkGray },
+        ];
+        let lines = ordered_bar_lines(&items, 30, 4);
+        let text: Vec<String> = lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        assert_eq!(text, ["you ██████    9", "b   ████████████████   24", "avg ███████████ 16.5 (33)"]);
+        let colors: Vec<_> = lines.iter().map(|line| line.spans[1].style.fg).collect();
+        assert_eq!(colors, [Some(Color::Red), Some(Color::Blue), Some(Color::DarkGray)]);
+        assert!(ordered_bar_lines(&[], 20, 4).is_empty());
+        let third = 7.0 / 3.0;
+        let summary = [Bar { label: "o".into(), value: third, text: "2.3".into(), note: " (7)".into(), color: Color::DarkGray }];
+        let line = ordered_bar_lines(&summary, 24, 4)[0].to_string();
+        assert_eq!(line, format!("o {} 2.3 (7)", "█".repeat(14)), "a fractional maximum fills exactly the bar width");
+    }
+
+    #[test]
+    fn ordered_bar_lines_keep_colliding_labels_apart() {
+        let bar = |label: &str| Bar { label: label.into(), value: 1.0, text: "1".into(), note: String::new(), color: Color::Red };
+        let lines = ordered_bar_lines(&[bar("Session bars avg"), bar("Session bars"), bar("Other session")], 30, 10);
+        let labels: Vec<_> = lines.iter().map(|line| line.spans[0].content.trim_end().to_owned()).collect();
+        assert_eq!(labels, ["Sessi… avg", "Sessi…bars", "Other ses…"]);
     }
 }

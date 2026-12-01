@@ -5,6 +5,7 @@ use ratatui::layout::Position;
 
 use crate::App;
 use crate::ui::{self, Mode};
+use crate::ui::help::HelpTab;
 use antty::cmdline::{self, CmdKind, CmdLine};
 use antty::timeline;
 use antty::tree::Row;
@@ -122,7 +123,7 @@ impl App {
                 step_scroll(&mut view.scroll, delta, max)
             }
             WheelPane::Help => {
-                let max = antty::tui::help_max_scroll(ui::help::SECTIONS, self.layout.help_area);
+                let max = antty::tui::help_max_scroll(self.ui.help_tab.sections(), self.layout.help_area);
                 step_scroll(&mut self.ui.help_scroll, delta, max)
             }
         }
@@ -390,7 +391,26 @@ impl App {
     }
 
     fn handle_key_help(&mut self, key: KeyEvent) -> bool {
-        if antty::tui::help_key(key, &mut self.ui.help_scroll, self.layout.help_area, ui::help::SECTIONS) {
+        let plain = key.modifiers.is_empty();
+        let tab = match key.code {
+            KeyCode::Tab | KeyCode::BackTab if plain || key.modifiers == KeyModifiers::SHIFT => {
+                Some(match self.ui.help_tab {
+                    HelpTab::Keys => HelpTab::Git,
+                    HelpTab::Git => HelpTab::Keys,
+                })
+            }
+            KeyCode::Char('1') if plain => Some(HelpTab::Keys),
+            KeyCode::Char('2') if plain => Some(HelpTab::Git),
+            _ => None,
+        };
+        if let Some(tab) = tab {
+            if tab != self.ui.help_tab {
+                self.ui.help_tab = tab;
+                self.ui.help_scroll = 0;
+            }
+            return false;
+        }
+        if antty::tui::help_key(key, &mut self.ui.help_scroll, self.layout.help_area, self.ui.help_tab.sections()) {
             self.ui.mode = self.ui.help_return;
         }
         false
@@ -623,21 +643,28 @@ mod tests {
     use antty::projection::{ActivityProjection, ProjectionSpec};
     use antty::tree::{self, FilesSource, FilesView, NodeKey, Tree};
     use ratatui::layout::Rect;
+    use ratatui::{buffer::{Buffer, Cell}, style::{Color, Modifier}};
 
     fn test_app(root: &std::path::Path, state_dir: &std::path::Path) -> App {
-        let mut model = Model::new(vec![root.to_path_buf()]);
+        test_app_with_roots(vec![root.to_path_buf()], state_dir)
+    }
+
+    fn test_app_with_roots(roots: Vec<std::path::PathBuf>, state_dir: &std::path::Path) -> App {
+        let mut model = Model::new(roots.clone());
+        let linked_worktrees = crate::linked_worktrees(&model);
         antty::disk::list_now(&mut model);
         let projection = ActivityProjection::unrestricted(&model);
         let tree = Tree::build(&model, FilesView::Merged, &projection, FilesSource::Working);
         let ui = UiState::new(false);
         let rows = tree::build_rows(&model, &tree, &projection, &ui.expand);
-        let layout = ui::compute_layout(Rect::new(0, 0, 200, 50), Mode::Normal, ui::Sidebar::Off, false);
+        let layout = ui::compute_layout(Rect::new(0, 0, 200, 50), Mode::Normal, ui.sidebar, false);
         let now = chrono::Utc::now();
         let mut view = View::new(true);
         view.fit(now - chrono::Duration::hours(1), now, layout.gantt_width as usize);
         let (tx, _) = std::sync::mpsc::sync_channel(16);
         App {
             model,
+            linked_worktrees,
             branches: Default::default(),
             tree,
             rows,
@@ -665,10 +692,10 @@ mod tests {
             observations_applied: false,
             state_dir: state_dir.to_path_buf(),
             index_spec: antty::index::Spec {
-                path: antty::index::path_for(state_dir, root),
+                path: antty::index::path_for(state_dir, &roots[0]),
                 harness_roots: Vec::new(),
                 idle_gap: 30,
-                roots: vec![root.to_path_buf()],
+                roots,
             },
             tx,
             spec: ProjectionSpec::default(),
@@ -813,21 +840,45 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mut app = test_app(&root, &root.join("state"));
         let press = |app: &mut App, c| app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
-        assert!(!app.ui.sidebar.stats_requested());
-        assert!(!app.ui.stats_window);
+        let resize = |app: &mut App, width| app.update_layout(Rect::new(0, 0, width, 32));
+        assert_eq!(app.ui.sidebar, ui::Sidebar::Stats);
+        assert!(app.ui.stats_window);
+        resize(&mut app, 110);
+        let startup = screen_at_size(&app, 110, 32);
+        assert!(startup.contains("Stats · range") && startup.contains("i hide"));
         press(&mut app, 'v');
-        assert!(!app.ui.stats_window);
+        assert!(app.ui.stats_window, "v is only bound in the popup");
+        press(&mut app, ':');
+        assert!(!screen_at_size(&app, 110, 32).contains("i hide"));
+        app.handle_key(key(KeyCode::Esc));
+        command(&mut app, "context");
+        assert_eq!(app.ui.sidebar, ui::Sidebar::BothContextLast);
+        for (width, visible) in [(109, false), (110, true)] {
+            resize(&mut app, width);
+            assert_eq!(app.layout.stats_area.is_some(), visible);
+            assert_eq!(app.layout.context_area.is_some(), visible);
+        }
         press(&mut app, 'i');
-        assert!(app.ui.sidebar.stats_requested());
+        assert_eq!(app.ui.sidebar, ui::Sidebar::Context);
+        command(&mut app, "context");
+        for width in [110, 109, 150] {
+            resize(&mut app, width);
+            assert_eq!(app.layout.stats_area, None);
+        }
+        resize(&mut app, 80);
         press(&mut app, 'I');
         assert_eq!(app.ui.mode, Mode::Stats);
+        let popup = screen_at_size(&app, 80, 32);
+        assert!(popup.contains("Events by session") && !popup.contains("i hide"));
         press(&mut app, 'v');
-        assert!(app.ui.stats_window);
+        assert!(!app.ui.stats_window);
         let selected = app.ui.selected;
         press(&mut app, 'j');
         assert_eq!(app.ui.selected, selected + 1);
+        press(&mut app, 'k');
+        assert_eq!(app.ui.selected, selected);
         press(&mut app, 'v');
-        assert!(!app.ui.stats_window);
+        assert!(app.ui.stats_window);
         press(&mut app, '?');
         assert_eq!(app.ui.mode, Mode::Help);
         assert_eq!(app.ui.view_mode(), Mode::Stats);
@@ -836,7 +887,182 @@ mod tests {
         press(&mut app, 'q');
         assert_eq!(app.ui.mode, Mode::Normal);
         press(&mut app, 'i');
-        assert!(!app.ui.sidebar.stats_requested());
+        resize(&mut app, 110);
+        assert!(app.ui.sidebar.stats_requested() && screen_at_size(&app, 110, 32).contains("i hide"));
+        drop(app);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn stats_events_follow_viewport_not_selection_or_cursor() {
+        use antty::model::{ParticipantKind, Session};
+
+        let (mut app, base) = context_app("session-stats");
+        let cwd = app.model.roots[0].path.clone();
+        let file = base.join("agent.jsonl");
+        let main = app.model.get_or_create_participant(&file, ParticipantKind::Main, "Agent".into(), Some(0), None);
+        app.model.sessions.push(Session {
+            file, id: "agent-id".into(), title: "Agent".into(), cwd,
+            start: ts(0), end: None, last_seen: ts(521), main,
+        });
+        for (id, at) in [("first", 1), ("outside", 520)] {
+            app.model.record_tool_call(main, id, "write", ts(at), TimeEvidence::Recorded, None);
+        }
+        app.model.events[0].who = main;
+        app.model.events[0].tool_call_id = Some("first".into());
+        let mut outside = app.model.events[0].clone();
+        outside.start = ts(520);
+        outside.end = ts(521);
+        outside.tool_call_id = Some("outside".into());
+        app.model.push_event(outside);
+        app.rebuild();
+        app.ui.sidebar = ui::Sidebar::Stats;
+        app.ui.stats_window = true;
+        app.reveal(Row::Section("participants"));
+        app.view = View::new(false);
+        app.view.origin = ts(0);
+        app.view.cursor = ts(0);
+        app.view.set_activity(antty::timeline::visible_activity(&app.model, &app.projection));
+        let size = Rect::new(0, 0, 110, 32);
+        app.update_layout(size);
+
+        let rail = app.layout.stats_area.unwrap().inner(ratatui::layout::Margin::new(1, 1));
+        let frame = |app: &App| render_buffer(app, size.width, size.height);
+        let calls = |buf: &Buffer| row(buf, rail, rail.y + 2).split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let start = frame(&app);
+        assert!(text(&start, rail).contains("3 events · 1.0/active session"));
+        assert_eq!(calls(&start), ["calls", "1", "1"]);
+        select_file(&mut app, "feat.rs");
+        app.handle_key(key(KeyCode::Char('l')));
+        let moved = frame(&app);
+        assert!(text(&moved, rail).contains("3 events · 1.0/active session"));
+        assert_eq!(calls(&moved), ["calls", "0", "1"]);
+        assert_eq!(app.view.origin, ts(0));
+
+        app.handle_key(key(KeyCode::Char('I')));
+        let popup = antty::tui::centered_rect(80, 80, size).inner(ratatui::layout::Margin::new(1, 1));
+        let ranged = frame(&app);
+        assert!(text(&ranged, popup).contains("3 events · 1.0/active session"));
+        assert_eq!(row(&ranged, popup, popup.y + 1).split_whitespace().collect::<Vec<_>>(), ["calls", "0", "calls", "1"]);
+        app.handle_key(key(KeyCode::Char('v')));
+        let all = frame(&app);
+        assert!(text(&all, popup).contains("4 events · 2.0/active session"));
+        assert_eq!(row(&all, popup, popup.y + 1).split_whitespace().collect::<Vec<_>>(), ["calls", "0", "calls", "2"]);
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('-')));
+        assert!(text(&frame(&app), rail).contains("4 events · 2.0/active session"));
+        app.handle_key(key(KeyCode::Char('+')));
+        app.handle_key(key(KeyCode::Char('3')));
+        app.handle_key(key(KeyCode::Char('L')));
+        assert!(text(&frame(&app), rail).contains("1 event · 1.0/active session"));
+        app.view.origin = ts(0);
+        app.view.cursor = ts(0);
+        app.handle_key(key(KeyCode::Char('c')));
+        assert!(text(&frame(&app), rail).contains("4 events · 2.0/active session"), "collapsed gaps count in the viewport");
+
+        let short = Rect { height: 19, ..size };
+        app.update_layout(short);
+        assert!(app.rows.contains(&Row::Fold));
+        assert!(screen_at_size(&app, short.width, short.height).contains("4 events · 2.0/active session"));
+        app.handle_key(key(KeyCode::Char('p')));
+        assert!(!app.rows.contains(&Row::Fold));
+        assert!(screen_at_size(&app, short.width, short.height).contains("4 events · 2.0/active session"));
+
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn stats_session_bars_follow_participant_fold() {
+        let root = std::env::temp_dir().join(format!("antty-keys-test-session-bars-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = test_app(&root, &root.join("state"));
+        let now = chrono::Utc::now();
+        let event = |who, at| FileEvent {
+            who,
+            rel: "a.rs".into(),
+            scope: Scope::Project(0),
+            kind: TouchKind::Write,
+            source: TouchSource::Tool("write".into()),
+            start: at,
+            end: at,
+            tool_call_id: None,
+            detail: EventDetail::None,
+            context: EventContext::Unknown,
+            time_evidence: TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
+        };
+        for i in 0..20 {
+            let title = format!("s{i}");
+            let file = root.join(format!("{title}.jsonl"));
+            let at = now - chrono::Duration::hours(i as i64 + 1);
+            let main = app.model.get_or_create_participant(&file, ParticipantKind::Main, title.clone(), Some(i), None);
+            app.model.sessions.push(Session {
+                file, id: String::new(), title, cwd: root.clone(), start: at, last_seen: at, end: None, main,
+            });
+            let count = if i == 5 { 0 } else { i + 1 };
+            for _ in 0..count {
+                app.model.push_event(event(main, at));
+            }
+        }
+        for _ in 0..2 {
+            app.model.push_event(event(Model::YOU, now - chrono::Duration::minutes(30)));
+        }
+        app.rebuild();
+        app.ui.sidebar = ui::Sidebar::Stats;
+        app.ui.stats_window = false;
+        let size = Rect::new(0, 0, 200, 50);
+        app.update_layout(size);
+
+        // Bar rows after the line containing `header`, skipping `skip` lines: bar-less text and
+        // the colour of the first bar cell.
+        let bars = |buf: &Buffer, area: Rect, header: &str, skip: u16| -> Vec<(String, Option<Color>)> {
+            let first = (area.y..area.bottom()).find(|&y| row(buf, area, y).contains(header))
+                .unwrap_or_else(|| panic!("Missing {header:?}:\n{}", text(buf, area)));
+            (first + 1 + skip..area.bottom())
+                .map_while(|y| {
+                    let line = row(buf, area, y);
+                    let words = line.replace('█', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+                    let fg = (area.x..area.right()).map(|x| &buf[(x, y)]).find(|c| c.symbol() == "█").map(|c| c.fg);
+                    fg.map(|_| (words, fg))
+                })
+                .collect()
+        };
+        let color = |app: &App, i: usize| Some(ui::color_for(&app.model, app.model.sessions[i].main));
+        let session_bars = |app: &App, range: std::ops::Range<usize>| {
+            range.filter(|&i| i != 5).map(|i| (format!("s{i} {}", i + 1), color(app, i))).collect::<Vec<_>>()
+        };
+        let you = ("you 2".to_string(), Some(ui::color_for(&app.model, Model::YOU)));
+        let all = ("sessions 10.7 (204)".to_string(), Some(Color::Reset));
+
+        let rail = app.layout.stats_area.unwrap().inner(ratatui::layout::Margin::new(1, 1));
+        let mut expected = vec![you.clone()];
+        expected.extend(session_bars(&app, 0..3));
+        expected.push(("+16 more 12.4 (198)".into(), Some(Color::DarkGray)));
+        expected.push(all.clone());
+        assert_eq!(bars(&render_buffer(&app, size.width, size.height), rail, "Events by session", 1), expected);
+
+        let popup = antty::tui::centered_rect(80, 80, size).inner(ratatui::layout::Margin::new(1, 1));
+        let header = "Events by session · 206 events · 10.7/active session";
+        app.handle_key(key(KeyCode::Char('I')));
+        let mut expected = vec![you.clone()];
+        expected.extend(session_bars(&app, 0..12));
+        expected.push(("⋯ 8 older 16.5 (132)".into(), Some(Color::DarkGray)));
+        expected.push(all.clone());
+        assert_eq!(bars(&render_buffer(&app, size.width, size.height), popup, header, 0), expected);
+
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('p')));
+        app.handle_key(key(KeyCode::Char('I')));
+        let mut expected = vec![you];
+        expected.extend(session_bars(&app, 0..16));
+        expected.push(("+4 more 18.5 (74)".into(), Some(Color::DarkGray)));
+        expected.push(all);
+        assert_eq!(bars(&render_buffer(&app, size.width, size.height), popup, header, 0), expected);
         drop(app);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1016,15 +1242,31 @@ mod tests {
         let root = base.join("root");
         std::fs::create_dir_all(&root).unwrap();
         let mut app = test_app(&root, &base.join("state"));
-        for (mode, title) in [(Mode::Stats, "Stats"), (Mode::Detail, "Detail & diffs"), (Mode::Normal, "Rows")] {
+        app.ui.compare = Some(ui::compare::CompareState::new(
+            0,
+            [antty::compare::EndpointSpec::Work, antty::compare::EndpointSpec::Work],
+            1,
+            Mode::Normal,
+        ));
+        for (mode, tab, title) in [
+            (Mode::Stats, HelpTab::Keys, "Stats"),
+            (Mode::Detail, HelpTab::Keys, "Detail & diffs"),
+            (Mode::Compare, HelpTab::Git, "Compare & moves"),
+            (Mode::Normal, HelpTab::Keys, "Rows"),
+        ] {
             app.ui.mode = mode;
-            let expected = antty::tui::help_section_scroll(ui::help::SECTIONS, app.layout.help_area, title);
+            let expected = antty::tui::help_section_scroll(tab.sections(), app.layout.help_area, title);
             assert_eq!(expected == 0, mode == Mode::Normal, "{mode:?}");
             app.handle_key(key(KeyCode::Char('?')));
             assert_eq!(app.ui.mode, Mode::Help);
+            assert_eq!(app.ui.help_tab, tab, "{mode:?}");
             assert_eq!(app.ui.help_scroll, expected, "{mode:?}");
             app.handle_key(key(KeyCode::Char('q')));
             assert_eq!(app.ui.mode, mode);
+            if mode == Mode::Compare {
+                app.handle_key(key(KeyCode::Char('q')));
+                assert_eq!(app.ui.mode, Mode::Normal);
+            }
         }
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
@@ -1038,7 +1280,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mut app = test_app(&root, &state_dir);
         let page = app.layout.help_area.height - 2;
-        let max = antty::tui::help_max_scroll(ui::help::SECTIONS, app.layout.help_area);
+        let max = antty::tui::help_max_scroll(HelpTab::Keys.sections(), app.layout.help_area);
         assert!(max > 0);
 
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -1074,6 +1316,84 @@ mod tests {
         assert_eq!(app.ui.help_scroll, 0);
         app.handle_key(key(KeyCode::Esc));
         assert_eq!(app.ui.mode, Mode::Normal);
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn help_tabs_render_and_scroll_without_moving_the_selected_file() {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-help-tabs-{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("selected.txt"), "").unwrap();
+        let mut app = test_app(&root, &base.join("state"));
+        let (width, height) = (100, 30);
+        app.update_layout(Rect::new(0, 0, width, height));
+        select_file(&mut app, "selected.txt");
+        let position = |app: &App| (app.selected_row(), app.ui.scroll, app.view.origin, app.view.cursor);
+        let initial = position(&app);
+        let area = app.layout.help_area;
+        let first_body_line = usize::from(area.y) + 1;
+        let rendered = |app: &App| screen_at_size(app, width, height);
+        let assert_top = |app: &App, tab, heading| {
+            let screen = rendered(app);
+            assert!(screen.contains(tab), "{screen}");
+            assert!(screen.lines().nth(first_body_line).unwrap().contains(heading), "{screen}");
+            screen
+        };
+
+        app.handle_key(key(KeyCode::Char('?')));
+        assert_top(&app, "[1 Keys]", "Rows");
+        app.handle_key(key(KeyCode::Char('G')));
+        assert!(app.ui.help_scroll > 0);
+        app.handle_key(key(KeyCode::Tab));
+        let git = assert_top(&app, "[2 Git]", "Branch & file cells");
+        let first_cell = git
+            .lines()
+            .skip(first_body_line + 1)
+            .take_while(|line| !line.contains("Read on the recorded branch."))
+            .map(|line| line.chars().skip(usize::from(area.x) + 1).take(usize::from(area.width) - 2).collect())
+            .collect::<Vec<String>>()
+            .join(" ");
+        let legend = first_cell.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(legend.contains("⎇ First cell of a run in a linked worktree on a merged file row."), "{git}");
+
+        app.handle_key(key(KeyCode::Char('G')));
+        let git_max = antty::tui::help_max_scroll(HelpTab::Git.sections(), area);
+        let keys_max = antty::tui::help_max_scroll(HelpTab::Keys.sections(), area);
+        assert_ne!(git_max, keys_max, "the fixture must distinguish Git bounds from Keys bounds");
+        assert_eq!(app.ui.help_scroll, git_max);
+        let bottom = rendered(&app);
+        assert!(bottom.contains("[2 Git]") && bottom.contains("History"), "{bottom}");
+        app.handle_key(key(KeyCode::Char('2')));
+        assert_eq!(app.ui.help_scroll, git_max, "re-selecting Git keeps its position");
+        let wheel = |app: &mut App, kind| {
+            let action = app.wheel_action(MouseEvent {
+                kind,
+                column: area.x + 1,
+                row: area.y + 1,
+                modifiers: KeyModifiers::NONE,
+            });
+            app.apply_wheel(action);
+        };
+        wheel(&mut app, MouseEventKind::ScrollDown);
+        assert_eq!(app.ui.help_scroll, git_max);
+        wheel(&mut app, MouseEventKind::ScrollUp);
+        assert_eq!(app.ui.help_scroll, git_max - 3);
+        wheel(&mut app, MouseEventKind::ScrollDown);
+        assert_eq!(app.ui.help_scroll, git_max);
+
+        app.handle_key(key(KeyCode::Char('1')));
+        assert_top(&app, "[1 Keys]", "Rows");
+        app.handle_key(key(KeyCode::Char('2')));
+        assert_top(&app, "[2 Git]", "Branch & file cells");
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_top(&app, "[1 Keys]", "Rows");
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.ui.mode, Mode::Normal);
+        assert_eq!(position(&app), initial);
+        assert_eq!(app.ui.count, None);
+        assert!(!rendered(&app).contains("Tab switches"));
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -1270,15 +1590,25 @@ mod tests {
     }
 
     fn screen_at_size(app: &App, width: u16, height: u16) -> String {
+        buffer_text(&render_buffer(app, width, height))
+    }
+
+    fn render_buffer(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
-        let buffer = terminal.backend().buffer();
-        buffer.content().chunks(usize::from(width)).map(|row| row.iter().map(|c| c.symbol()).collect::<String>() + "\n").collect()
+        terminal.backend().buffer().clone()
+    }
+
+    fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
+        buffer.content().chunks(usize::from(buffer.area.width))
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>() + "\n").collect()
     }
 
     #[test]
     fn context_toggle_respects_width_stats_help_and_wheel() {
         let (mut app, base) = context_app("panel-layout");
+        app.ui.sidebar = ui::Sidebar::Off;
+        app.ui.stats_window = false;
         let layout = |app: &mut App, width| app.update_layout(Rect::new(0, 0, width, 24));
         layout(&mut app, 110);
         assert!(!screen_at(&app, 110).contains("Select a file for context"));
@@ -1324,6 +1654,7 @@ mod tests {
             let screen = screen_at_size(&app, 110, 31);
             assert!(screen.contains("Context · detail item"));
             assert!(screen.contains("Stats · tree row"));
+            assert!(!screen.contains("i hide"));
             app.ui.stats_window = true;
             assert!(screen_at_size(&app, 110, 31).contains("Stats · tree row · range"));
             app.ui.stats_window = false;
@@ -1459,12 +1790,120 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    fn add_linked_checkout(repo: &std::path::Path, side: &std::path::Path) {
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(repo)
+                .args(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "antty test")
+                .env("GIT_AUTHOR_EMAIL", "antty@example.invalid")
+                .env("GIT_COMMITTER_NAME", "antty test")
+                .env("GIT_COMMITTER_EMAIL", "antty@example.invalid")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q", "-b", "topic"]);
+        git(&["commit", "-qm", "initial", "--allow-empty"]);
+        git(&["worktree", "add", "-qb", "main", side.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn branch_lanes_mark_the_linked_checkout_in_either_root_order() {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-branch-marker-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&base).unwrap();
+        let base = base.canonicalize().unwrap();
+        let repo = base.join("repo");
+        let side = base.join("side");
+        std::fs::create_dir(&repo).unwrap();
+        add_linked_checkout(&repo, &side);
+        for root in [&repo, &side] {
+            std::fs::create_dir(root.join("nested")).unwrap();
+            std::fs::write(root.join("main.rs"), "x\n").unwrap();
+        }
+        assert!(!antty::git::is_linked_worktree(&repo.join("nested")));
+        assert!(antty::git::is_linked_worktree(&side.join("nested")));
+        assert!(!antty::git::is_linked_worktree(&base));
+
+        for (first, second) in [(&repo, &side), (&side, &repo)] {
+            let mut app = test_app_with_roots(vec![first.clone(), second.clone()], &base.join("state"));
+            for (sequence, (path, branch, start, end, kind, tool)) in [
+                (&repo, "topic", 1, 1, TouchKind::Read, "read"),
+                (&side, "main", 61, 75, TouchKind::Write, "write"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let root = app.model.roots.iter().position(|root| &root.path == path).unwrap();
+                let checkout = CheckoutId(path.clone());
+                let mut batch = ObservationBatch::new(checkout.clone(), 1);
+                batch.contexts.push(CheckoutContext {
+                    id: ContextId { observer: uuid::Uuid::from_u128(9), sequence: sequence as u64 },
+                    checkout,
+                    head: HeadState::Symbolic { full_ref: format!("refs/heads/{branch}"), commit: None },
+                    first_observed: ts(0),
+                    last_observed: ts(80),
+                });
+                app.model.install_observation(&batch);
+                app.model.push_event(FileEvent {
+                    who: Model::YOU,
+                    rel: "main.rs".into(),
+                    scope: Scope::Project(root),
+                    kind,
+                    source: TouchSource::Tool(tool.into()),
+                    start: ts(start),
+                    end: ts(end),
+                    tool_call_id: None,
+                    detail: EventDetail::None,
+                    context: EventContext::Unknown,
+                    time_evidence: TimeEvidence::Recorded,
+                    content: None,
+                    observation: None,
+                    rename: None,
+                    unavailable_author: None,
+                });
+            }
+            app.rebuild();
+            select_file(&mut app, "main.rs");
+            let size = Rect::new(0, 0, 150, 40);
+            app.update_layout(size);
+            app.view = View::new(false);
+            app.view.origin = ts(0);
+            app.view.cursor = ts(61);
+            let buffer = render_buffer(&app, size.width, size.height);
+            let area = app.layout.gantt_area;
+            let x = area.x + 1;
+            let y = area.y + 3 + (app.ui.selected - app.ui.scroll) as u16;
+            assert_eq!(buffer[(x, y)].symbol(), "r", "main checkout on topic, launched from {first:?}");
+            assert_eq!(buffer[(x + 6, y)].symbol(), "⎇", "linked checkout on main, launched from {first:?}");
+            assert_eq!(buffer[(x + 7, y)].symbol(), "█");
+            let readout = |buffer: &ratatui::buffer::Buffer| -> String {
+                (area.x..area.right()).map(|x| buffer[(x, area.bottom() - 1)].symbol()).collect()
+            };
+            let linked = readout(&buffer);
+            assert!(linked.contains("main ⎇ linked: side"), "{linked}");
+            if first == &repo {
+                // `--show-output` exposes the actual normal-view frame for visual review.
+                print!("{}", buffer_text(&buffer));
+            }
+            app.view.cursor = ts(1);
+            let main = readout(&render_buffer(&app, size.width, size.height));
+            assert!(main.contains("topic ·") && !main.contains('⎇'), "{main}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     #[test]
     fn branch_lanes_group_worktrees_and_reveal_overflow_by_key() {
         let (mut app, base) = context_app("branch-worktrees");
-        let side = base.join("side");
+        let repo = &app.model.roots[0].path;
+        let side = repo.parent().unwrap().join("side");
+        add_linked_checkout(repo, &side);
         app.model.roots.push(antty::model::ProjectRoot { label: "side".into(), path: side.clone(), aliases: Vec::new() });
-        std::fs::create_dir(&side).unwrap();
+        app.linked_worktrees = crate::linked_worktrees(&app.model);
         antty::disk::list_now(&mut app.model);
         let checkout = CheckoutId(side);
         let mut batch = ObservationBatch::new(checkout.clone(), 1);
@@ -1496,7 +1935,7 @@ mod tests {
         app.rebuild();
         let text: String = ui::detail::detail_lines(&app.as_ref(), &ui::DetailItem::Event(unknown), 120)
             .iter().map(|line| line.to_string()).collect();
-        assert!(text.contains("? unknown ⎇side"), "unassigned work keeps its checkout: {text}");
+        assert!(text.contains("? unknown ⎇ linked: side"), "unassigned work keeps its checkout: {text}");
         assert_eq!(app.tree.branches.named_count(), 10);
         assert!(app.rows.contains(&Row::BranchFold));
         assert!(app.rows.contains(&Row::Branch(10)), "Unassigned stays visible");
@@ -1518,22 +1957,18 @@ mod tests {
         app.update_layout(size);
         app.view = View::new(false);
         app.view.origin = ts(0);
-        let draw = |app: &App| {
-            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.width, size.height)).unwrap();
-            t.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
-            t.backend().buffer().clone()
-        };
+        let draw = |app: &App| render_buffer(app, size.width, size.height);
         let x = app.layout.gantt_area.x + 1;
         let y = (app.ui.selected - app.ui.scroll) as u16 + 3;
         let merged = draw(&app);
         assert_eq!(merged[(x, y)].symbol(), "≋", "same named lane, different roots");
         assert_eq!(merged[(x + 6, y)].symbol(), "⎇");
         assert_eq!(merged[(x + 7, y)].symbol(), "█");
-        assert!(screen_at_size(&app, 150, 40).contains("main.rs ⎇ repo · work ⎇ repo,side"));
+        assert!(buffer_text(&merged).contains("main.rs · on disk: repo · work:"), "file labels are plain text");
         app.view.cursor = ts(65);
         let (area, buffer) = (app.layout.gantt_area, draw(&app));
         let readout: String = (area.x..area.right()).map(|x| buffer[(x, area.bottom() - 1)].symbol()).collect();
-        assert!(readout.contains("main ⎇side"), "the ⎇ cell names its worktree: {readout}");
+        assert!(readout.contains("main ⎇ linked: side"), "the ⎇ cell names its worktree: {readout}");
         app.view.origin = ts(70);
         assert_eq!(draw(&app)[(x, y)].symbol(), "█", "panning does not invent a segment start");
 
@@ -1610,44 +2045,75 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    fn row(buffer: &Buffer, area: Rect, y: u16) -> String {
+        (area.x..area.right()).map(|x| buffer[(x, y)].symbol()).collect()
+    }
+
+    fn text(buffer: &Buffer, area: Rect) -> String {
+        (area.y..area.bottom()).map(|y| row(buffer, area, y) + "\n").collect()
+    }
+
+    fn token<'a>(buffer: &'a Buffer, area: Rect, needle: &str) -> Option<(u16, Vec<&'a Cell>)> {
+        for y in area.y..area.bottom() {
+            let line = row(buffer, area, y);
+            if let Some(offset) = line.find(needle) {
+                let x = area.x + line[..offset].chars().count() as u16;
+                return Some((y, (x..x + needle.chars().count() as u16).map(|x| &buffer[(x, y)]).collect()));
+            }
+        }
+        None
+    }
+
+    #[track_caller]
+    fn check(buffer: &Buffer, area: Rect, needle: &str, fg: Color, bold: bool, bg: Option<Color>) -> u16 {
+        let (y, cells) = token(buffer, area, needle).unwrap_or_else(|| panic!("Missing {needle:?}:\n{}", text(buffer, area)));
+        for cell in cells {
+            assert_eq!(cell.fg, fg, "{needle:?}");
+            assert_eq!(cell.modifier.contains(Modifier::BOLD), bold, "{needle:?}");
+            if let Some(bg) = bg { assert_eq!(cell.bg, bg, "{needle:?}"); }
+        }
+        y
+    }
+
+    fn check_context_branch(buffer: &Buffer, area: Rect, (prefix, branch, suffix): (&str, &str, &str), fg: Color, bold: bool) -> u16 {
+        let needle = format!("{prefix}{branch}{suffix}");
+        let (y, cells) = token(buffer, area, &needle).unwrap_or_else(|| panic!("Missing {needle:?}:\n{}", text(buffer, area)));
+        let start = prefix.chars().count();
+        let name = start..start + branch.chars().count();
+        for (x, cell) in cells.into_iter().enumerate() {
+            let named = name.contains(&x);
+            assert_eq!(cell.fg, if named { fg } else { Color::Reset }, "{needle:?} at {x}");
+            assert_eq!(cell.modifier.contains(Modifier::BOLD), named && bold, "{needle:?} at {x}");
+        }
+        y
+    }
+
+    fn context_frame(app: &mut App) -> Buffer {
+        let size = Rect::new(0, 0, 150, 32);
+        app.update_layout(size);
+        render_buffer(app, size.width, size.height)
+    }
+
+    fn context_inner(app: &App) -> Rect {
+        app.layout.context_area.unwrap().inner(ratatui::layout::Margin::new(1, 1))
+    }
+
+    fn context_lane_fg(app: &App, buffer: &Buffer, event: usize) -> Color {
+        let lane = app.tree.branches.lane_of(event).unwrap();
+        let row = app.rows.iter().position(|&row| row == Row::Branch(lane)).unwrap();
+        assert_ne!(row, app.ui.selected);
+        let tree = app.layout.tree_area;
+        let cell = &buffer[(tree.x + 1, tree.y + 3 + (row - app.ui.scroll) as u16)];
+        assert_eq!(cell.symbol(), "━", "expected a visible, named lane");
+        assert_ne!(cell.fg, Color::Reset);
+        cell.fg
+    }
+
     #[test]
     fn context_detail_follows_selected_observation() {
         use antty::context::{AttributionEvidence, CheckoutTransition, CoverageGap, ObservationEvidence, Oid, TransitionReason};
-        use antty::tui::SELECTED_BG;
-        use ratatui::{buffer::{Buffer, Cell}, style::{Color, Modifier}};
+        use antty::tui::{HIGHLIGHT_FG, SELECTED_BG};
 
-        fn row(buffer: &Buffer, area: Rect, y: u16) -> String {
-            (area.x..area.right()).map(|x| buffer[(x, y)].symbol()).collect()
-        }
-        fn text(buffer: &Buffer, area: Rect) -> String {
-            (area.y..area.bottom()).map(|y| row(buffer, area, y) + "\n").collect()
-        }
-        fn token<'a>(buffer: &'a Buffer, area: Rect, needle: &str) -> Option<(u16, Vec<&'a Cell>)> {
-            for y in area.y..area.bottom() {
-                let line = row(buffer, area, y);
-                if let Some(offset) = line.find(needle) {
-                    let x = area.x + line[..offset].chars().count() as u16;
-                    return Some((y, (x..x + needle.chars().count() as u16).map(|x| &buffer[(x, y)]).collect()));
-                }
-            }
-            None
-        }
-        fn check(buffer: &Buffer, area: Rect, needle: &str, fg: Color, bold: bool, bg: Option<Color>) -> u16 {
-            let (y, cells) = token(buffer, area, needle).unwrap_or_else(|| panic!("Missing {needle:?}:\n{}", text(buffer, area)));
-            for cell in cells {
-                assert_eq!(cell.fg, fg, "{needle:?}");
-                assert_eq!(cell.modifier.contains(Modifier::BOLD), bold, "{needle:?}");
-                if let Some(bg) = bg { assert_eq!(cell.bg, bg, "{needle:?}"); }
-            }
-            y
-        }
-        let draw = |app: &mut App| {
-            let size = Rect::new(0, 0, 150, 32);
-            app.update_layout(size);
-            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.width, size.height)).unwrap();
-            terminal.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
-            terminal.backend().buffer().clone()
-        };
         let (mut app, base) = context_app("panel-event");
         let checkout = CheckoutId(app.model.roots[0].path.clone());
         let mut batch = ObservationBatch::new(checkout.clone(), 1);
@@ -1656,6 +2122,7 @@ mod tests {
             checkout: checkout.clone(), from: id(1), to: id(2), earliest: ts(10), latest: ts(20), reason: TransitionReason::HeadChanged,
         });
         app.model.install_observation(&batch);
+        app.model.events[0].context = EventContext::Observed(id(1).unwrap());
         let mut event = app.model.events[0].clone();
         event.start = ts(15);
         event.end = ts(15);
@@ -1668,48 +2135,79 @@ mod tests {
         });
         app.model.push_event(event);
         app.rebuild();
+        app.ui.sidebar = ui::Sidebar::Off;
         command(&mut app, "context");
+        let time = |secs| ts(secs).with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
+        select_file(&mut app, "main.rs");
+        let live = context_frame(&mut app);
+        let context = context_inner(&app);
+        let main_fg = context_lane_fg(&app, &live, 0);
+        let feature_fg = context_lane_fg(&app, &live, 1);
+        check(&live, context, "main.rs", Color::Reset, false, None);
+        check_context_branch(&live, context, (&format!("{}  ", time(2)), "main", "  you  write"), main_fg, false);
+        check(&live, context, "? switching", Color::Reset, false, None);
+        select_file(&mut app, "feat.rs");
+        let live = context_frame(&mut app);
+        check_context_branch(&live, context, (&format!("{}  ", time(22)), "feature", "  you  write"), feature_fg, false);
+        select_file(&mut app, "shared.rs");
+        let live = context_frame(&mut app);
+        check(&live, context, &format!("{}  ? unknown  you  write", time(51)), Color::Reset, false, None);
+
         select_file(&mut app, "main.rs");
         app.handle_key(key(KeyCode::Enter));
         app.ui.detail_selected = 0;
         assert!(matches!(ui::detail::resolve_items(&app.as_ref()).as_slice(), [ui::DetailItem::Event(_), ui::DetailItem::Event(_)]));
-        let uncertain = draw(&mut app);
-        let context = app.layout.context_area.unwrap().inner(ratatui::layout::Margin::new(1, 1));
+        let uncertain = context_frame(&mut app);
+        let context = context_inner(&app);
         let overlay = app.layout.detail_area.unwrap();
         let body = ui::detail::text_area(overlay);
         let list = Rect::new(overlay.x + 1, body.y, body.x - overlay.x - 2, body.height);
         assert_eq!(check(&uncertain, context, "░ Branch uncertain", Color::Reset, false, None), context.y);
         let path = token(&uncertain, context, "main.rs").unwrap().0;
         assert!(path > context.y);
-        let time = |secs| ts(secs).with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
-        let mut previous = path;
-        for (secs, label) in [(10, "main last seen"), (15, "change reported"), (20, "feature first seen"), (25, "file contents read")] {
-            let y = check(&uncertain, context, &format!("{} {label}", time(secs)), Color::Reset, false, None);
-            assert!(y > previous);
-            previous = y;
-        }
+        let from = check_context_branch(&uncertain, context, (&format!("{} ", time(10)), "main", " last seen"), main_fg, false);
+        let marker = check(&uncertain, context, &format!("● {} change reported", time(15)), Color::Reset, false, None);
+        let to = check_context_branch(&uncertain, context, (&format!("{} ", time(20)), "feature", " first seen"), feature_fg, false);
+        let captured = check(&uncertain, context, &format!("{} file contents read", time(25)), Color::Reset, false, None);
+        assert!(path < from && from < marker && marker < to && to < captured);
         check(&uncertain, context, "No reliable baseline", Color::Reset, false, None);
         let from = check(&uncertain, body, "Branch switch", Color::Reset, false, None);
         let switch_row = Rect::new(body.x, from, body.width, 1);
-        check(&uncertain, switch_row, "main", Color::Green, false, None);
+        check(&uncertain, switch_row, "main", main_fg, false, None);
         check(&uncertain, switch_row, " → ", Color::Reset, false, None);
-        check(&uncertain, switch_row, "feature", Color::Green, true, None);
+        check(&uncertain, switch_row, "feature", feature_fg, true, None);
         check(&uncertain, body, "@@ range @@", Color::Cyan, false, None);
         check(&uncertain, body, "-old", Color::Red, false, None);
         check(&uncertain, body, "+new", Color::Green, false, None);
         assert!(!text(&uncertain, list).contains("Branch switch"));
+        check_context_branch(&uncertain, list, (&format!("{}  ", time(1)), "main", "  "), main_fg, false);
 
         app.handle_key(key(KeyCode::Char('j')));
-        let observed = draw(&mut app);
-        assert_eq!(check(&observed, context, "━ Branch at event: ", Color::Reset, false, None), context.y);
-        assert_eq!(check(&observed, context, "main", Color::Green, true, None), context.y);
+        let observed = context_frame(&mut app);
+        let header = ("━ Branch at event: ", "main", "");
+        assert_eq!(check_context_branch(&observed, context, header, main_fg, true), context.y);
+        let event_row = Rect::new(list.x, list.y + 1, list.width, 1);
+        check(&observed, event_row, "main", main_fg, true, Some(SELECTED_BG));
+        check(&observed, event_row, "main.rs", HIGHLIGHT_FG, true, Some(SELECTED_BG));
+        let headline = Rect::new(body.x, body.y, body.width, 1);
+        check(&observed, headline, "main", main_fg, false, None);
+        check(&observed, body, "main.rs", Color::Reset, false, None);
+        check_context_branch(&observed, body, ("Observed ref: ", "main", ""), main_fg, false);
+        app.ui.no_color = true;
+        let mono = context_frame(&mut app);
+        assert_eq!(text(&mono, context), text(&observed, context));
+        check_context_branch(&mono, context, header, Color::Reset, true);
+        assert_eq!(text(&mono, list), text(&observed, list));
+        check(&mono, event_row, "main", Color::Reset, true, Some(Color::Reset));
+        check_context_branch(&mono, body, ("Observed ref: ", "main", ""), Color::Reset, false);
+        app.ui.no_color = false;
         assert!(!text(&observed, context).contains("Observed main"));
         assert!(!text(&observed, context).contains("file contents read"));
         assert!(!text(&observed, body).contains("Branch switch"));
         app.handle_key(key(KeyCode::Enter));
-        let diff = draw(&mut app);
-        let rail = app.layout.context_area.unwrap().inner(ratatui::layout::Margin::new(1, 1));
-        assert_eq!(check(&diff, rail, "main", Color::Green, true, None), rail.y);
+        let diff = context_frame(&mut app);
+        let rail = context_inner(&app);
+        assert_eq!(check_context_branch(&diff, rail, header, main_fg, true), rail.y);
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('k')));
 
@@ -1720,39 +2218,75 @@ mod tests {
         };
         app.model.revision += 1;
         app.rebuild();
-        let same_ref = draw(&mut app);
+        let same_ref = context_frame(&mut app);
         assert!(!text(&same_ref, body).contains("Branch switch"));
         assert!(text(&same_ref, context).contains("main first seen"));
+
+        app.model.context_history.contexts.get_mut(&id(2).unwrap()).unwrap().head =
+            HeadState::Symbolic { full_ref: "refs/tags/main".into(), commit: None };
+        app.model.revision += 1;
+        app.rebuild();
+        let other_ref = context_frame(&mut app);
+        check(&other_ref, context, &format!("{} refs/tags/main", time(20)), Color::Reset, false, None);
 
         let long = "界".repeat(40);
         app.model.context_history.contexts.get_mut(&id(2).unwrap()).unwrap().head =
             HeadState::Symbolic { full_ref: format!("refs/heads/{long}"), commit: None };
         app.model.revision += 1;
         app.rebuild();
-        let wrapped = draw(&mut app);
+        app.handle_key(key(KeyCode::Char('q')));
+        let normal = context_frame(&mut app);
+        let long_fg = context_lane_fg(&app, &normal, 1);
+        app.handle_key(key(KeyCode::Enter));
+        app.ui.detail_selected = 0;
+        let wrapped = context_frame(&mut app);
         let glyphs: Vec<_> = (body.y..body.bottom()).flat_map(|y| (body.x..body.right()).map(move |x| (x, y)))
             .filter(|&pos| wrapped[pos].symbol() == "界").collect();
         assert_eq!(glyphs.len(), 40);
         assert_ne!(glyphs.first().unwrap().1, glyphs.last().unwrap().1);
         for pos in glyphs {
-            assert_eq!(wrapped[pos].fg, Color::Green);
+            assert_eq!(wrapped[pos].fg, long_fg);
             assert!(wrapped[pos].modifier.contains(Modifier::BOLD));
         }
 
         app.model.context_history.contexts.get_mut(&id(2).unwrap()).unwrap().head = feature;
         app.handle_key(key(KeyCode::Char('q')));
+        history_at(&mut app, 5);
+        let historical = context_frame(&mut app);
+        let rail = context_inner(&app);
+        check_context_branch(&historical, rail, ("━ Observed ", "main", ""), main_fg, false);
+        app.reveal(Row::ContextLane);
+        app.handle_key(key(KeyCode::Enter));
+        let coverage = context_frame(&mut app);
+        let rail = context_inner(&app);
+        check(&coverage, rail, "━ Observed coverage", Color::Reset, false, None);
+        check_context_branch(&coverage, rail, ("observed ", "main", " · unborn HEAD"), main_fg, false);
+        let overlay = app.layout.detail_area.unwrap();
+        let coverage_body = ui::detail::text_area(overlay);
+        let coverage_list = Rect::new(overlay.x + 1, coverage_body.y, coverage_body.x - overlay.x - 2, coverage_body.height);
+        let y = token(&coverage, coverage_list, "main · unborn HEAD").unwrap().0;
+        let coverage_list = Rect::new(coverage_list.x, y, coverage_list.width, 1);
+        check(&coverage, coverage_list, "main", main_fg, true, Some(SELECTED_BG));
+        check_context_branch(&coverage, coverage_body, ("observed ", "main", " · unborn HEAD"), main_fg, false);
+        app.handle_key(key(KeyCode::Char('q')));
+
         history_at(&mut app, 15);
         app.ui.selected = app.rows.iter().position(|r| *r == Row::ContextLane).unwrap();
         app.handle_key(key(KeyCode::Enter));
-        let lane = draw(&mut app);
+        let lane = context_frame(&mut app);
         let overlay = app.layout.detail_area.unwrap();
         let lane_body = ui::detail::text_area(overlay);
         let lane_list = Rect::new(overlay.x + 1, lane_body.y, lane_body.x - overlay.x - 2, lane_body.height);
         let switch_y = token(&lane, lane_list, "Branch switch").unwrap().0;
         let lane_list = Rect::new(lane_list.x, switch_y, lane_list.width, 1);
-        check(&lane, lane_list, "main", Color::Green, false, Some(SELECTED_BG));
-        check(&lane, lane_list, "feature", Color::Green, true, Some(SELECTED_BG));
+        check(&lane, lane_list, "main", main_fg, false, Some(SELECTED_BG));
+        check(&lane, lane_list, " → ", HIGHLIGHT_FG, false, Some(SELECTED_BG));
+        check(&lane, lane_list, "feature", feature_fg, true, Some(SELECTED_BG));
         assert_eq!(check(&lane, lane_body, "Branch switch", Color::Reset, false, None), lane_body.y);
+        let switch_row = Rect::new(lane_body.x, lane_body.y, lane_body.width, 1);
+        check(&lane, switch_row, "main", main_fg, false, None);
+        check(&lane, switch_row, " → ", Color::Reset, false, None);
+        check(&lane, switch_row, "feature", feature_fg, true, None);
 
         app.handle_key(key(KeyCode::Char('q')));
         command(&mut app, "history off");
@@ -1763,10 +2297,82 @@ mod tests {
         select_file(&mut app, "main.rs");
         app.handle_key(key(KeyCode::Enter));
         app.ui.detail_selected = 0;
-        let covered_by_gap = draw(&mut app);
+        let covered_by_gap = context_frame(&mut app);
         assert_eq!(check(&covered_by_gap, context, "░ Branch uncertain", Color::Reset, false, None), context.y);
         assert!(text(&covered_by_gap, context).contains("Coverage gap"));
         assert!(!text(&covered_by_gap, body).contains("Branch switch"));
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn context_branch_colours_follow_worktree_lanes() {
+        let (mut app, base) = context_app("panel-worktrees");
+        let side = app.model.roots[0].path.parent().unwrap().join("side");
+        add_linked_checkout(&app.model.roots[0].path, &side);
+        std::fs::write(side.join("main.rs"), "x\n").unwrap();
+        app.model.roots.push(antty::model::ProjectRoot { label: "side".into(), path: side.clone(), aliases: Vec::new() });
+        app.linked_worktrees = crate::linked_worktrees(&app.model);
+        antty::disk::list_now(&mut app.model);
+        let primary_id = ContextId { observer: uuid::Uuid::from_u128(7), sequence: 1 };
+        let linked_id = ContextId { observer: uuid::Uuid::from_u128(8), sequence: 1 };
+        app.model.events[0].context = EventContext::Observed(primary_id);
+        let checkout = CheckoutId(side);
+        let mut batch = ObservationBatch::new(checkout.clone(), 1);
+        batch.contexts.push(CheckoutContext {
+            id: linked_id,
+            checkout,
+            head: HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: None },
+            first_observed: ts(60),
+            last_observed: ts(70),
+        });
+        app.model.install_observation(&batch);
+        let mut linked = app.model.events[0].clone();
+        linked.scope = Scope::Project(1);
+        linked.context = EventContext::Observed(linked_id);
+        linked.start = ts(61);
+        linked.end = ts(62);
+        let linked_event = app.model.events.len();
+        app.model.push_event(linked);
+        app.rebuild();
+        app.ui.sidebar = ui::Sidebar::Off;
+        command(&mut app, "context");
+        select_file(&mut app, "main.rs");
+        let time = |secs| format!("{}  ", ts(secs).with_timezone(&chrono::Local).format("%H:%M:%S"));
+        let primary = time(2);
+        let linked = time(62);
+        let observations = [(0, primary.as_str(), "  you  write"), (linked_event, linked.as_str(), " ⎇ linked: side")];
+        let merged = context_frame(&mut app);
+        let rail = context_inner(&app);
+        for (event, prefix, suffix) in observations {
+            check_context_branch(&merged, rail, (prefix, "main", suffix), context_lane_fg(&app, &merged, event), false);
+        }
+
+        app.toggle_files_view();
+        for (event, prefix, suffix) in observations {
+            let Scope::Project(root) = app.model.events[event].scope else { unreachable!() };
+            let node = app.tree.nodes.iter().position(|node| matches!(&node.key,
+                NodeKey::File { owner: tree::FileOwner::Checkout(checkout), rel, .. }
+                    if checkout.0 == app.model.roots[root].path && rel == std::path::Path::new("main.rs")
+            )).unwrap();
+            app.reveal(Row::Node(node));
+            let separate = context_frame(&mut app);
+            let rail = context_inner(&app);
+            let fg = context_lane_fg(&app, &separate, event);
+            check_context_branch(&separate, rail, (prefix, "main", suffix), fg, false);
+            app.handle_key(key(KeyCode::Enter));
+            let detail = context_frame(&mut app);
+            check_context_branch(&detail, context_inner(&app), ("━ Branch at event: ", "main", ""), fg, true);
+            let overlay = app.layout.detail_area.unwrap();
+            let body = ui::detail::text_area(overlay);
+            let list = Rect::new(overlay.x + 1, body.y, body.x - overlay.x - 2, body.height);
+            check(&detail, list, "main", fg, true, Some(antty::tui::SELECTED_BG));
+            check_context_branch(&detail, body, ("Observed ref: ", "main", ""), fg, false);
+            if root == 1 {
+                check(&detail, body, "linked: side", Color::Reset, false, None);
+            }
+            app.handle_key(key(KeyCode::Char('q')));
+        }
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

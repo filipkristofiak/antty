@@ -38,8 +38,7 @@ Type "j"
 Sleep 300ms
 Sleep 1.25s
 
-# 3. Stats panel for a session, then the whole project
-Type "i"
+# 3. Stats starts on for a session, then the whole project
 Sleep 3s
 Type "gg"
 Sleep 2.5s

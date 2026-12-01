@@ -21,8 +21,9 @@ antty [OPTIONS]
 | `--idle-gap <IDLE_GAP>` | Idle gap (seconds) used to merge raw activity intervals into spans. Default: 30. |
 
 By default, a Git checkout includes its main and linked worktrees: sessions, file changes, and
-history from each appear together. FILES merges them by repository-relative path, with `⎇`
-and checkout labels on paths present in only some worktrees (not for content differences).
+history from each appear together. FILES merges them by repository-relative path, with
+`on disk:` listing the checkouts that contain a path when it is present in only some
+checkouts (not for content differences).
 Press `w` to switch between the merged tree and separate checkout groups; use
 `--separate-worktrees` to start in separate mode. Worktrees are discovered at startup; restart
 antty after adding one. `--no-worktrees` restores the single-checkout view. Non-Git directories
@@ -59,14 +60,23 @@ Left pane, top to bottom:
 - `MCP` — tool calls grouped by server, then tool
 
 Right pane: the Gantt timeline, aligned with the left-pane rows.
-Branch and file rows: `█` write, `r` read, `░` switching, `▒` gap, `?` unassigned,
-`≋` mixed, `⎇` work starts in another worktree. Participant rows use `█` for any activity
-(only the chosen actions while `F` filters them; the status bar then keeps `filter:… (F)`).
-In merged FILES, `work ⎇ repo,side` describes the checkouts with visible activity; the
-separate `⎇ side` suffix describes presence on disk. The timeline's bottom border spells out
-the selected file or lane at the cursor: branch (with switch bounds), time, action and author.
-With lanes off, file bars use participant colours and still show `r` for reads.
-`i` adds a stats panel on the far right (hidden below 110 columns).
+Branch and file cells use the [Git help legend](#branch--file-cells). Participant rows use
+`█` for any activity (only the chosen actions while `F` filters them; the status bar then
+keeps `filter:… (F)`). See [Lanes & worktrees](#lanes--worktrees) for checkout labels and
+the readout on the bottom border.
+The Stats rail starts on the far right at 110+ columns; its border shows `i hide` in Normal.
+Below 110 columns it stays requested but hidden, so widening the terminal reveals it.
+The rail keeps the selected-row vs all KPIs and tool mix, then shows `Events by session` for
+all visible timeline events: a header such as `206 events · 10.7/active session`, and one bar
+per PARTICIPANTS row in timeline order and colour (`you`, each shown session, `⋯ N older` for
+folded sessions, then `no session` when needed). Rows with no events in range get no bar;
+sessions that don't fit the rail merge into one `+N more` bar, and the `I` popup likewise merges
+the rows that don't fit into `+N more`. Two session titles that would cut to the same label keep
+their ends instead (`Sessi…bars`, `Sessi… avg`). Grouped bars (`⋯ N older`, `+N more`) show the
+average per active session in the group, with the group's total in parentheses, so one group
+doesn't dwarf the sessions beside it. The last row, `sessions`, shows the same for all sessions;
+its total excludes `you` and `no session` events, which the header count includes. An empty
+visible range reads `No events in view` and points to `v` in the `I` popup for all time.
 Runs of six or more columns idle across all visible sessions collapse into three display columns (` ~ `) by default, with the marker centered between two blank columns. The header shows `~<duration>` when it fits; closely spaced breaks retain a bare `~` rather than a truncated duration. Press `c` to toggle collapsing without moving the time cursor.
 
 Bottom: a status bar with key hints and current zoom/session/watch/gap-collapse state, plus the worktree view when multiple roots are shown.
@@ -85,12 +95,16 @@ With `NO_COLOR`, touched rows stay bold without the tint.
 - **Diff** — full-screen scrollable diff or detail of the selected event (`Enter` again from Detail)
 - **Picker** (`s`) — session list, sorted by start time
 - **Actions** (`F`) — choose which action types to show
-- **Stats** (`I`) — tool-call bars and totals for the selected row next to all visible activity
-- **Help** (`?` from any view) — the key table below; closing it returns to the view it was opened from
+- **Stats** (`I`) — selected row vs all visible activity, plus the full events-by-session ranking
+- **Help** (`?`) — opens [Keys](#keys) at the top in ordinary Normal mode, or goes to the
+  relevant Keys or [Git](#git) section from a contextual view. `Tab` or `Shift-Tab` switches tabs;
+  `1` selects Keys and `2` selects Git. Switching tabs starts at the top of that page.
+  `q`, `?`, or `Esc` closes Help and returns to the view it was opened from.
 
-Stats cover all time by default. Press `v` in the Stats popup to count only the time shown in
-the Gantt timeline; the side panel uses the same setting. The panel and time-range setting
-reset on launch.
+Stats start in visible-range mode; the rail and popup titles end in `· range` or `· all time`. Press `v` in the Stats popup to switch both the KPIs and
+the session breakdown between the Gantt's visible time and all time; the side panel uses the
+same setting. Filters, scope, checkout and historical cutoff apply in both modes. `i` and `v`
+reset to the defaults on launch.
 
 The `disk` row in both binaries reports the apparent size of session logs and files under
 their adjacent `<stem>/` artifact directories, in decimal units. Nested subagent logs count
@@ -167,10 +181,11 @@ terminal still move the selection.
 | `+/-` | zoom in/out |
 | `t` | cursor to now, pinned near the right edge |
 | `f` | fit all activity, latest near the right edge |
-| `c` | collapse idle stretches into ` ~ ` breaks on/off |
-| `branch & file rows` | █ write · r read · ░ switching · ▒ gap · ? unassigned · ≋ mixed · ⎇ work starts in another worktree |
-| `participant rows` | █ active, whatever the action; with F, only the chosen actions |
-| `bottom line` | selected file or lane at the cursor: branch, switch bounds, time, action, author |
+| `c` | collapse idle stretches into `~` breaks on/off |
+| `~` | collapsed idle break; `h`/`l` move across its three display columns |
+| file rows | `r` read · `█` write |
+| Git symbols | Press `2` in Help for the branch and worktree legend. |
+| participant rows | `█` active, whatever the action; with `F`, only the chosen actions. Folded sessions: `▄`/`▆`/`█` for 1/2/3+ active sessions |
 
 ### Search
 
@@ -183,15 +198,13 @@ terminal still move the selection.
 
 | Key | Action |
 | --- | --- |
-| `Space/za` | toggle dir/session or branch overflow; on a file: collapse its dir |
-| `zo/zc` | open/close dir/session or branch overflow; zc on a file or closed dir: its parent |
+| `Space/za` | toggle dir/session; on a file: collapse its dir |
+| `zo/zc` | open/close dir/session; `zc` on a file or closed dir: its parent |
 | `zO/zC` | open/close recursively |
 | `zM/zR` | collapse/expand all dirs |
 | `a` | auto-expand the focused session's files on/off |
 | `T` | touched-only |
 | `p` | fold older sessions into one row on/off; Enter on the fold row shows all |
-| `b` | branch lanes on/off; Enter on `+N more` opens the rest |
-| `w` | worktrees: merged/separate FILES view |
 
 ### Detail & diffs
 
@@ -200,7 +213,7 @@ terminal still move the selection.
 | `Enter` | open Detail for the selected row |
 | `Enter (Detail)` | full-screen diff of selected event |
 | `Ctrl-d/Ctrl-u (Detail)` | scroll the event text half a pane |
-| `e` | open file in `$EDITOR`, or the parent Neovim when `$NVIM` is set (file rows, Detail, Diff); read-only in history and linked activity, where `:edit-live` opens the live file |
+| `e` | open a live file in `$EDITOR` or the parent Neovim (`$NVIM`) from a file row, Detail or Diff; jump to a known changed line |
 | `D` | diff of selected event in delta (Detail, Diff); needs delta on PATH; offered only when the event has a known old side in its recorded context |
 
 For checkout paths, both `e` and `:edit-live` refuse symlinks, including symlinked parent directories.
@@ -212,18 +225,64 @@ For checkout paths, both `e` and `:edit-live` refuse symlinks, including symlink
 | `s` | session picker |
 | `F` | action filter: show only chosen actions; script-files toggle |
 
-### Watch the Git features
+### Stats
 
-This tour follows `auth.rs` through a checkout switch and a move using the Git-branches feature build, not the older tagged Quick start release.
+| Key | Action |
+| --- | --- |
+| `i` | Stats panel hide/show (on by default; 110+ columns) |
+| `I` | stats popup at any width; j/k move the selection underneath |
+| `v (Stats)` | visible time range (default) / all time |
+| `Events by session` | one bar per timeline row; `+N more`, `⋯ N older` and `sessions` show the average per active session, then the total in parentheses |
 
-![Animated antty walkthrough: search for auth.rs, inspect checkout evidence, compare branches and revisit recorded history](demo/git-branches.gif)
+### General
 
-[Open the animation at full size](demo/git-branches.gif) · [VHS source](demo/git-branches.tape)
+| Key | Action |
+| --- | --- |
+| `?` | open Keys at the top, or go to the relevant Keys or Git section from a contextual view |
+| `Tab/Shift-Tab`, `1`/`2` | switch Help tabs or select Keys/Git directly |
+| `j/k`, `Ctrl-d/u`, `g/G` | scroll Help by line, half page, or to the top/bottom; wheel also scrolls |
+| `q/?/Esc` (Help) | close Help and return to the view it was opened from |
+| `:q⏎, ZZ/ZQ` | quit |
+| `Ctrl-C` | hint: quit with :q⏎ |
+| `Ctrl-z` | suspend to the shell; fg resumes |
+| `:/ line` | Ctrl-U clear · Ctrl-W delete word · ↑/↓ history |
+| `q/Esc` | close overlay; Esc also cancels a count/prefix and clears the search |
 
-1. **Evidence.** Type `/auth.rs` **inside antty**: the first Enter finds the row; the second opens Detail. The tour shows an unknown checkout context, a confirmed `main` write, and a switch with no reliable baseline.
-2. **Activity and tree.** Scope to `feat/auth` and pin `main`'s tree. `index.rs` is marked `activity only`: it had activity on the feature branch but is absent from `main`'s tree.
-3. **Comparison and moves.** `rename? 100%` is Git's similarity guess, not proof of identity. The comparison links A/B activity, and move links show the recorded tool move separately from the Git candidate.
-4. **History.** At 10:14 UTC, the committed tree is exact, the overlay is partial, and `e` shows the recorded `main-edited` content read-only. During the switch the tree is unavailable; `:history off` returns to the live timeline.
+In Normal mode, letter keys act only when typed without Ctrl/Alt; unlisted Ctrl chords do nothing.
+
+With an action filter (`F`) active, PARTICIPANTS keeps `you` and sessions with at least one matching action from the main agent, a subagent, or an advisor. Expanded sessions hide subagents and advisors with no matching actions.
+
+`$EDITOR` is split on whitespace; antty adds `+<line>` when known and suspends the TUI until it exits. When `$NVIM` is non-empty, antty asks that Neovim instance to open the file instead. Unset `$EDITOR` without `$NVIM` shows an error. `NO_COLOR` (non-empty) disables foreground/background colours, retaining selection as reverse video.
+
+`D` pipes the selected event's diff to `delta --paging always` and suspends antty until delta's pager exits. delta chooses its pager from `DELTA_PAGER`, then `PAGER`, then `less`. After the pager exits, press any key to return to antty; this keeps short diffs visible even when the pager quits automatically. delta is optional; if it is not on PATH, `D` shows an error. omp edit diffs are converted from their recorded numbered lines, including when full before/after file contents are unavailable. Events without a unified diff show an error.
+
+## Git
+
+### Branch & file cells
+
+| Glyph | Meaning |
+| --- | --- |
+| `⎇` | First cell of a run in a linked worktree on a merged file row. Later cells show `r` or `█`. Not a branch switch. |
+| `r` | Read on the recorded branch. |
+| `█` | Write on the recorded branch; a write takes precedence over a read in the same cell. |
+| `░` | Activity during a recorded branch switch. The bottom line shows the switch bounds, not an exact switch time. |
+| `▒` | Activity during a gap in checkout recording. |
+| `?` | No local branch can be assigned: unknown or uncertain evidence, detached HEAD, another ref, or non-Git. |
+| `≋` | Mixed activity in one time column: different branches, checkouts or assignment states. Zoom in to inspect. |
+
+### Lanes & worktrees
+
+| Key or label | Meaning |
+| --- | --- |
+| `━ <branch>` | Activity attributed to the named local branch, not commits or coverage. Enter lists its recorded events. |
+| `? Unassigned` | Activity without a named local branch. |
+| `b` | toggle branch lanes; with lanes off, file bars use participant colours and still show `r` for reads |
+| `w` | switch merged/separate FILES views: merged lanes group by branch name; separate lanes qualify by checkout |
+| `Enter/Space/za` | on `+N more`, reveal overflow lanes; `Space/za` on BRANCHES toggles overflow |
+| `zo/zc` | open/close overflow on BRANCHES; `zo` on `+N more` opens it |
+| `on disk:` | checkouts that contain the file |
+| `work:` | checkouts with visible activity |
+| bottom line | `main ⎇ linked: side` means branch `main`, linked checkout `side`. A single event also shows time, action and author. |
 
 ### Branches & tree source
 
@@ -237,18 +296,18 @@ This tour follows `auth.rs` through a checkout switch and a move using the Git-b
 | `:tree work` | FILES shape from the working tree again |
 | `e (pinned tree)` | read-only committed content; never opens an editor |
 | `:edit-live` | open the live file of the selected row or viewer (no line jump) |
-| `:context` | selection context panel on/off (110+ columns) |
+| `:context` | Context panel on/off (off by default; 110+ columns) |
 | `Space/Enter (:scope)` | expand a checkout or branch / apply |
 
-In Normal and Detail, `i` (Stats) and `:context` opt in independently. With both on, one
-34-column sidebar stacks Context above Stats when at least 30 rows remain after the
+In Normal and Detail, Stats starts requested and `:context` opts in. With both on, one
+right sidebar stacks Context above Stats when at least 30 rows remain after the
 status bar and optional two-row strip (31 or 33 terminal rows, respectively). Otherwise,
 the last enabled panel fills the sidebar: `i` then `:context` shows Context; the reverse
 shows Stats. Making the terminal taller restores both. Below 110 columns neither is
 shown, but both requests are retained. In stacked Detail, Context follows the detail
 item while Stats measures the selected tree row. Full-screen Diff, Compare (including
 pair detail) and Content show only Context if requested, regardless of toggle order;
-Moves has no sidebar. `I` opens the independent Stats popup.
+Moves has no sidebar. `I` opens the independent Stats popup at any width.
 
 Context in Detail and full-screen Diff leads with the recorded branch at the selected
 event, when known. An uncertain event shows its recorded bounds without assigning
@@ -278,6 +337,7 @@ worktrees.
 | `:compare <A> <B>` | pinned drift in the target checkout; each side ref:<revision> or work (bounded capture) |
 | `Enter (Compare)` | inspect both typed variants and the immutable patch; h/l side, Tab text/patch, D delta |
 | `a (Compare)` | recorded activity on the selected paths: A, B or other (unmatched context) |
+| `e (Compare/pair)` | comparison is read-only; Enter on a comparison row inspects the pair |
 | `a → Detail` | linked activity is read-only: `e` refuses; `:edit-live` opens the live file |
 | `:followmoves` | move links of the selected file: tool moves, paired renames, Git candidates |
 | `Enter/Backspace (moves)` | follow the chosen link / undo the last edge; Tab history |
@@ -306,6 +366,7 @@ and links outside the active scope are labelled rather than followed.
 | `:history off` | back to the live view, previous tree source and idle breaks |
 | `0/$`, `t` (history) | move the instant like the cursor; `$` and `t` go to now |
 | `e (history)` | read-only recorded content at the instant (tree, Detail, Diff) |
+| `D (history)` | delta refuses events whose content was captured after the selected instant |
 | `Enter (context lane)` | recorded intervals, transitions and gaps of the checkout |
 
 `:history` shows one checkout as recorded at the cursor time: the committed tree of the HEAD
@@ -326,32 +387,18 @@ A selection that disappears follows one unique recorded move in the scrub direct
 nearest surviving directory. `:checkout` switches the checkout without leaving history; `:tree`
 leaves it.
 
-### Stats
+### Watch the Git features
 
-| Key | Action |
-| --- | --- |
-| `i` | stats panel on/off: tool calls and totals, selection vs all |
-| `I` | stats popup; j/k move the selection underneath |
-| `v (Stats)` | count only the Gantt's visible time range on/off |
+This tour follows `auth.rs` through a checkout switch and a move using the Git-branches feature build, not the older tagged Quick start release.
 
-### General
+![Animated antty walkthrough: search for auth.rs, inspect checkout evidence, compare branches and revisit recorded history](demo/git-branches.gif)
 
-| Key | Action |
-| --- | --- |
-| `?` | help opens at the section for the current view; closing returns there. In help: j/k, Ctrl-d/Ctrl-u, g/G scroll |
-| `:q⏎, ZZ/ZQ` | quit |
-| `Ctrl-C` | hint: quit with :q⏎ |
-| `Ctrl-z` | suspend to the shell; fg resumes |
-| `:/ line` | Ctrl-U clear · Ctrl-W delete word · ↑/↓ history |
-| `q/Esc` | close overlay; Esc also cancels a count/prefix and clears the search |
+[Open the animation at full size](demo/git-branches.gif) · [VHS source](demo/git-branches.tape)
 
-In Normal mode, letter keys act only when typed without Ctrl/Alt; unlisted Ctrl chords do nothing.
-
-With an action filter (`F`) active, PARTICIPANTS keeps `you` and sessions with at least one matching action from the main agent, a subagent, or an advisor. Expanded sessions hide subagents and advisors with no matching actions.
-
-`$EDITOR` is split on whitespace; antty adds `+<line>` when known and suspends the TUI until it exits. When `$NVIM` is non-empty, antty asks that Neovim instance to open the file instead. Unset `$EDITOR` without `$NVIM` shows an error. `NO_COLOR` (non-empty) disables foreground/background colours, retaining selection as reverse video.
-
-`D` pipes the selected event's diff to `delta --paging always` and suspends antty until delta's pager exits. delta chooses its pager from `DELTA_PAGER`, then `PAGER`, then `less`. After the pager exits, press any key to return to antty; this keeps short diffs visible even when the pager quits automatically. delta is optional; if it is not on PATH, `D` shows an error. omp edit diffs are converted from their recorded numbered lines, including when full before/after file contents are unavailable. Events without a unified diff show an error.
+1. **Evidence.** Type `/auth.rs` **inside antty**: the first Enter finds the row; the second opens Detail. The tour shows an unknown checkout context, a confirmed `main` write, and a switch with no reliable baseline.
+2. **Activity and tree.** Scope to `feat/auth` and pin `main`'s tree. `index.rs` is marked `activity only`: it had activity on the feature branch but is absent from `main`'s tree.
+3. **Comparison and moves.** `rename? 100%` is Git's similarity guess, not proof of identity. The comparison links A/B activity, and move links show the recorded tool move separately from the Git candidate.
+4. **History.** At 10:14 UTC, the committed tree is exact, the overlay is partial, and `e` shows the recorded `main-edited` content read-only. During the switch the tree is unavailable; `:history off` returns to the live timeline.
 
 ## Differences from vim
 
@@ -388,9 +435,9 @@ displayed rows, refreshed when those rows are rebuilt.
 | `[count]+/-`, `=`, `t`, `f`, `c` | Zoom, now, fit, toggle collapsed gaps |
 | `o` | Toggle recent/path-tree order |
 | `p` | Toggle folding older sessions and projects |
-| `i` | Toggle the stats panel (110+ columns wide): the selected session, project or directory vs all indexed sessions, with the selection's share of tool calls; fold rows show all |
-| `I` | Dashboard: selection vs all (projects, sessions per harness, calls, files, agent time, prompts, disk, share, tool mix), projects ranked by calls with the selected one marked `▶`, and a fixed last-7-days ranking |
-| `v`, `j/k`, wheel, `Enter`, `q/Esc/I` in the dashboard | Limit counts and stats (panel too) to the visible timeline range; move the selection underneath; open in antty; close |
+| `i` | Hide/show the stats panel (shown at 110+ columns): the selected session, project or directory vs all indexed sessions, with the selection's share of tool calls; fold rows show all |
+| `I` | Dashboard at any width: selection vs all (projects, sessions per harness, calls, files, agent time, prompts, disk, share, tool mix), projects ranked by calls with the selected one marked `▶`, and a fixed last-7-days ranking |
+| `v`, `j/k`, wheel, `Enter`, `q/Esc/I` in the dashboard | Switch counts and stats (panel too) between all time (default) and the visible timeline range; move the selection underneath; open in antty; close |
 | `F` | Action filter: list only sessions that used the checked actions (counts show sessions and events per action); their bars show only those events, and stats sum the listed sessions. `Space` toggles, `a` all, `n` none, `Enter` applies, `q/Esc` cancels; **scripts only** narrows file actions to script extensions. Check every action to clear it. Unindexed sessions are hidden while a filter is on |
 | `?` | Open help; scroll with `j/k`, `Ctrl-d/u`, or `g/G`; close with `q`, `?`, or `Esc` |
 | `Space/za` | Toggle node; on a session, close and select its project; on a fold row, reveal hidden rows |

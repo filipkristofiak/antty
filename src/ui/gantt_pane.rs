@@ -1,6 +1,7 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
+use ratatui::text::Span as TextSpan;
 use ratatui::widgets::{Block, Borders};
 
 use antty::branches::{LaneKey, Unassigned, unassigned};
@@ -212,9 +213,9 @@ enum BranchCell {
 }
 
 impl BranchCell {
-    fn segment(self, merged: bool) -> Option<(usize, usize)> {
+    fn segment(self, merged: bool, linked_worktrees: &[bool]) -> Option<(usize, usize)> {
         match self {
-            Self::Named { lane, root, .. } if merged && root != 0 => Some((lane, root)),
+            Self::Named { lane, root, .. } if merged && linked_worktrees[root] => Some((lane, root)),
             _ => None,
         }
     }
@@ -259,6 +260,12 @@ fn branch_cell(app: &AppRef, members: &[usize], bs: Ts, be: Ts) -> BranchCell {
 
 pub(super) fn branch_color(model: &Model, name: &str, root: Option<usize>) -> Color {
     palette_color((antty::branches::palette_hash(model, name, root) % super::PALETTE.len() as u64) as usize)
+}
+
+pub(super) fn branch_span(app: &AppRef, root: usize, raw_name: &str) -> TextSpan<'static> {
+    let root_key = (app.ui.files_view == FilesView::Separate).then_some(root);
+    let hue = branch_color(app.model, raw_name, root_key);
+    TextSpan::styled(super::compare::safe(raw_name), Style::default().fg(hue))
 }
 
 pub(super) fn lane_color(app: &AppRef, lane: usize) -> Option<Color> {
@@ -338,7 +345,9 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
         } else { None };
         let mark_root = merged && matches!(row, Row::Node(i) if matches!(app.tree.nodes[i].key, NodeKey::File { owner: FileOwner::Merged, .. }));
         let mut previous = match (members, app.view.column(-1)) {
-            (Some(members), Column::Time { start, end }) if mark_root => branch_cell(app, members, start, end).segment(true),
+            (Some(members), Column::Time { start, end }) if mark_root => {
+                branch_cell(app, members, start, end).segment(true, app.linked_worktrees)
+            }
             _ => None,
         };
         for (col, &column) in cols.iter().enumerate() {
@@ -348,7 +357,7 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
                 Column::GapPad { .. } => { previous = None; (' ', None) }
                 Column::Time { start, end } if let Some(members) = members => {
                     let cell = branch_cell(app, members, start, end);
-                    let segment = cell.segment(mark_root);
+                    let segment = cell.segment(mark_root, app.linked_worktrees);
                     let (glyph, color) = cell.glyph(&colors);
                     let start = segment.is_some() && previous != segment;
                     previous = segment;

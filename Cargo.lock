@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "antty"
-version = "0.4.3"
+version = "0.4.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -92,6 +92,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "unicode-segmentation",
  "unicode-width",
  "uuid",
 ]

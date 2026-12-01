@@ -52,8 +52,7 @@ Sleep 300ms
 Space
 Sleep 1.8s
 
-# 3. Stats panel: the selected row vs all activity
-Type "i"
+# 3. Stats starts on: the selected row vs all activity, plus events by session
 Sleep 1.5s
 Type "j"
 Sleep 900ms

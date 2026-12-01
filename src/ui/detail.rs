@@ -8,13 +8,13 @@ use ratatui::text::{Line, Span as TSpan};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
-use antty::context::{AttributionEvidence, ContentState, ContentUnavailable, EventContext, HeadState, TimeEvidence};
+use antty::context::{AttributionEvidence, CheckoutTransition, ContentState, ContentUnavailable, ContextId, EventContext, HeadState, TimeEvidence};
 
 use antty::model::{EventDetail, FileEvent, FsChange, Model, ParticipantKind, Scope, TouchSource, Ts};
 use antty::tree::Row;
 
-use antty::branches::{BoundsEvidence, branch_switch};
-use super::context_panel::switch_line;
+use antty::branches::{BoundsEvidence, branch_switch, local_branch, unassigned};
+use super::gantt_pane::branch_span;
 use super::{AppRef, DetailItem};
 use antty::tui::{HIGHLIGHT_FG, SELECTED_BG};
 
@@ -142,7 +142,7 @@ pub fn resolve_items(app: &AppRef) -> Vec<DetailItem> {
         }
         Row::ContextLane => match app.spec.history.as_ref() {
             Some(spec) => super::history::coverage(app.model, &spec.checkout).into_iter()
-                .map(|c| (c.start, DetailItem::Coverage { start: c.start, end: c.end, observed: c.observed, short: c.short, long: c.long, transition: c.transition }))
+                .map(|c| (c.start, DetailItem::Coverage { start: c.start, end: c.end, observed_context: c.observed_context, short: c.short, long: c.long, transition: c.transition }))
                 .collect(),
             None => Vec::new(),
         },
@@ -177,8 +177,8 @@ pub fn item_time(item: &DetailItem, app: &AppRef) -> Ts {
 pub fn closest_to(app: &AppRef, items: &[DetailItem], cursor: Ts) -> usize {
     // At a shared bound the recorded interval wins, as it does for the strip's context.
     let distance = |item: &DetailItem| match item {
-        DetailItem::Coverage { start, end, observed, .. } => {
-            ((*start - cursor).max(cursor - *end).max(chrono::TimeDelta::zero()).num_seconds(), !observed)
+        DetailItem::Coverage { start, end, observed_context, .. } => {
+            ((*start - cursor).max(cursor - *end).max(chrono::TimeDelta::zero()).num_seconds(), observed_context.is_none())
         }
         _ => ((item_time(item, app) - cursor).num_seconds().abs(), false),
     };
@@ -189,36 +189,92 @@ fn local(t: Ts) -> chrono::DateTime<chrono::Local> {
     t.with_timezone(&chrono::Local)
 }
 
-fn coverage_switch(model: &Model, transition: Option<usize>) -> Option<Line<'static>> {
-    branch_switch(model, model.context_history.transitions.get(transition?)?).map(switch_line)
+fn switch_line(app: &AppRef, transition: &CheckoutTransition) -> Option<Line<'static>> {
+    let (from, to) = branch_switch(app.model, transition)?;
+    let root = app.model.checkout_root(&transition.checkout)?;
+    Some(Line::from(vec![
+        TSpan::raw("Branch switch  "),
+        branch_span(app, root, from),
+        TSpan::raw(" → "),
+        branch_span(app, root, to).bold(),
+    ]))
+}
+
+fn coverage_switch(app: &AppRef, transition: Option<usize>) -> Option<Line<'static>> {
+    switch_line(app, app.model.context_history.transitions.get(transition?)?)
+}
+
+pub(super) fn observed_coverage(
+    app: &AppRef, id: Option<ContextId>, (start, end): (Ts, Ts), long: bool,
+) -> Option<Vec<TSpan<'static>>> {
+    let c = app.model.context_history.contexts.get(&id?)?;
+    let HeadState::Symbolic { commit, .. } = &c.head else { return None };
+    let root = app.model.checkout_root(&c.checkout)?;
+    let mut spans = Vec::with_capacity(if long { 4 } else { 2 });
+    if long {
+        spans.push(TSpan::raw("observed "));
+    }
+    spans.push(branch_span(app, root, local_branch(c)?));
+    spans.push(TSpan::raw(super::history::head_suffix(commit.as_ref())));
+    if long {
+        spans.push(TSpan::raw(format!(" · observed {}–{}", super::history::hms(start), super::history::hms(end))));
+    }
+    Some(spans)
+}
+
+pub(super) fn linked_checkout_suffix(app: &AppRef, root: usize) -> Option<String> {
+    app.linked_worktrees[root].then(|| format!(" ⎇ linked: {}", super::compare::safe(&app.model.roots[root].label)))
+}
+
+enum EventBranch<'a> {
+    Local(&'a str),
+    Plain(&'static str),
+}
+
+fn event_branch_evidence<'a>(app: &AppRef<'a>, i: usize) -> Option<(usize, EventBranch<'a>)> {
+    let Scope::Project(root) = app.model.events[i].scope else { return None };
+    let label = match app.branches.evidence(app.model, i) {
+        BoundsEvidence::Observed(c) if let Some(name) = local_branch(c) => EventBranch::Local(name),
+        evidence => EventBranch::Plain(unassigned(app.model, evidence).text()),
+    };
+    Some((root, label))
+}
+
+pub(super) fn event_branch_spans(app: &AppRef, i: usize, spans: &mut Vec<TSpan<'static>>) {
+    let Some((root, label)) = event_branch_evidence(app, i) else { return };
+    spans.push(match label {
+        EventBranch::Local(name) => branch_span(app, root, name),
+        EventBranch::Plain(label) => TSpan::raw(label),
+    });
+    if let Some(suffix) = linked_checkout_suffix(app, root) {
+        spans.push(TSpan::raw(suffix));
+    }
 }
 
 pub(super) fn event_branch(app: &AppRef, i: usize) -> Cow<'static, str> {
-    let e = &app.model.events[i];
-    let Scope::Project(root) = e.scope else { return Cow::Borrowed("") };
-    let evidence = app.branches.evidence(app.model, i);
-    let name = match evidence {
-        BoundsEvidence::Observed(c) if let Some(branch) = antty::branches::local_branch(c) => super::compare::safe(branch),
-        evidence => {
-            let reason = antty::branches::unassigned(app.model, evidence).text();
-            if root == 0 { return Cow::Borrowed(reason); }
-            reason.to_owned()
-        }
+    let Some((root, label)) = event_branch_evidence(app, i) else { return Cow::Borrowed("") };
+    let name = match label {
+        EventBranch::Local(name) => Cow::Owned(super::compare::safe(name)),
+        EventBranch::Plain(label) => Cow::Borrowed(label),
     };
-    Cow::Owned(if root == 0 { name } else {
-        format!("{name} ⎇{}", super::compare::safe(&app.model.roots[root].label))
-    })
+    if let Some(suffix) = linked_checkout_suffix(app, root) {
+        let mut name = name.into_owned();
+        name.push_str(&suffix);
+        Cow::Owned(name)
+    } else {
+        name
+    }
 }
 
 fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
     let selection = if selected { Style::default().fg(HIGHLIGHT_FG) } else { Style::default() };
     if let DetailItem::Coverage { start, end, transition, .. } = item
-        && let Some(mut line) = coverage_switch(app.model, *transition)
+        && let Some(mut line) = coverage_switch(app, *transition)
     {
         line.spans.insert(0, TSpan::raw(format!("{}  ", super::history::interval(*start, *end))));
         return line.style(selection);
     }
-    let plain = match item {
+    let line = match item {
         DetailItem::Event(idx) => {
             let e = &app.model.events[*idx];
             let target = display_target(app.model, e);
@@ -231,24 +287,32 @@ fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
                     Some(ActivityClass::Both) => "A+B",
                     _ => "other",
                 };
-                format!("[{label}] {} {} {}", local(e.start).format("%H:%M:%S"), event_kind_label(e), super::compare::safe(&target))
+                Line::from(format!("[{label}] {} {} {}", local(e.start).format("%H:%M:%S"), event_kind_label(e), super::compare::safe(&target)))
             } else {
-                let branch = event_branch(app, *idx);
-                let separator = if branch.is_empty() { "" } else { "  " };
-                format!("{}  {branch}{separator}{}  {}  {target}", local(e.start).format("%H:%M:%S"),
-                    author_label(app.model, e), event_kind_label(e))
+                let mut spans = Vec::with_capacity(4);
+                spans.push(TSpan::raw(format!("{}  ", local(e.start).format("%H:%M:%S"))));
+                event_branch_spans(app, *idx, &mut spans);
+                let separator = if spans.len() == 1 { "" } else { "  " };
+                spans.push(TSpan::raw(format!("{separator}{}  {}  {target}",
+                    author_label(app.model, e), event_kind_label(e))));
+                Line::from(spans)
             }
         }
         DetailItem::Span { who, start, .. } => {
-            format!("{}  {}  active", local(*start).format("%H:%M:%S"), app.model.participants[who.0].label)
+            Line::from(format!("{}  {}  active", local(*start).format("%H:%M:%S"), app.model.participants[who.0].label))
         }
-        DetailItem::Prompt { at, .. } => format!("{}  you  prompt", local(*at).format("%H:%M:%S")),
-        DetailItem::Coverage { start, end, short, transition, .. } => {
+        DetailItem::Prompt { at, .. } => Line::from(format!("{}  you  prompt", local(*at).format("%H:%M:%S"))),
+        DetailItem::Coverage { start, end, short, transition, observed_context, .. } => {
             let time = if transition.is_some() { super::history::interval(*start, *end) } else { super::history::hms(*start) };
-            format!("{time}  {short}")
+            if let Some(mut spans) = observed_coverage(app, *observed_context, (*start, *end), false) {
+                spans.insert(0, TSpan::raw(format!("{time}  ")));
+                Line::from(spans)
+            } else {
+                Line::from(format!("{time}  {short}"))
+            }
         }
     };
-    Line::from(plain).style(if selected { selection.add_modifier(Modifier::BOLD) } else { selection })
+    line.style(if selected { selection.add_modifier(Modifier::BOLD) } else { selection })
 }
 
 /// Color a unified-diff-shaped block of text: `+` green, `-` red, `@@` hunk headers cyan.
@@ -376,8 +440,14 @@ fn context_lines(app: &AppRef, i: usize, lines: &mut Vec<Line<'static>>, foot: &
     if let Some(c) = context {
         let head = match &c.head {
             HeadState::Symbolic { full_ref, commit } => {
-                let label = if app.ui.linked_activity.is_some() { safe_label(full_ref) } else { super::history::display_ref(full_ref) };
-                evidence_line(lines, &format!("Observed ref: {label}"), width);
+                let linked = app.ui.linked_activity.is_some();
+                if let Some((root, name)) = app.model.checkout_root(&c.checkout).zip(local_branch(c)) {
+                    let prefix = if linked { "Observed ref: refs/heads/" } else { "Observed ref: " };
+                    wrap_evidence(lines, Line::from(vec![TSpan::raw(prefix), branch_span(app, root, name)]), width);
+                } else {
+                    let label = if linked { safe_label(full_ref) } else { super::history::display_ref(full_ref) };
+                    evidence_line(lines, &format!("Observed ref: {label}"), width);
+                }
                 if commit.is_none() {
                     lines.push(Line::from("HEAD: unborn"));
                 }
@@ -398,9 +468,9 @@ fn context_lines(app: &AppRef, i: usize, lines: &mut Vec<Line<'static>>, foot: &
         evidence_line(foot, &format!("Context: {} / #{}", c.id.observer, c.id.sequence), width);
     } else if e.context == EventContext::Uncertain {
         if let BoundsEvidence::Switch(t) = evidence
-            && let Some(names) = branch_switch(app.model, t)
+            && let Some(line) = switch_line(app, t)
         {
-            wrap_evidence(lines, switch_line(names), width);
+            wrap_evidence(lines, line, width);
         }
         strong_line(lines, "Context uncertain: checkout state changed or was unobserved during this operation", width);
     } else if root.is_some() || e.observation.is_some() {
@@ -445,20 +515,28 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
             let start_hms = start.format("%H:%M:%S").to_string();
             let end_hms = local(e.end).format("%H:%M:%S").to_string();
             let completion = if start_hms == end_hms { String::new() } else { format!(" → {end_hms}") };
-            let branch = if app.ui.linked_activity.is_some() { Cow::Borrowed("") } else { event_branch(app, *idx) };
-            let separator = if branch.is_empty() { "" } else { "  " };
+            let mut headline = Vec::with_capacity(4);
+            if app.ui.linked_activity.is_none() {
+                event_branch_spans(app, *idx, &mut headline);
+            }
             let at = format!("{}{completion}", start.format("%Y-%m-%d %H:%M:%S"));
             let author = author_label(app.model, e);
             let action = event_kind_label(e);
             let event = format!("{author}  {action}  {}", display_target(app.model, e));
             use unicode_width::UnicodeWidthStr;
-            let headline_width = at.width() + branch.width() + author.width() + action.width() + 6;
-            let mut lines = if !branch.is_empty() && headline_width > usize::from(width)
-            {
-                vec![Line::from(format!("{at}  {branch}")), Line::from(event)]
+            let branch_width: usize = headline.iter().map(TSpan::width).sum();
+            let headline_width = at.width() + branch_width + author.width() + action.width() + 6;
+            let has_branch = !headline.is_empty();
+            headline.insert(0, TSpan::raw(format!("{at}  ")));
+            let mut lines = Vec::new();
+            if has_branch && headline_width > usize::from(width) {
+                wrap_evidence(&mut lines, Line::from(headline), width);
+                lines.push(Line::from(event));
             } else {
-                vec![Line::from(format!("{at}  {branch}{separator}{event}"))]
-            };
+                let separator = if has_branch { "  " } else { "" };
+                headline.push(TSpan::raw(format!("{separator}{event}")));
+                lines.push(Line::from(headline));
+            }
             let mut evidence_tail = Vec::new();
             context_lines(app, *idx, &mut lines, &mut evidence_tail, width);
             let call = e.tool_call_id.as_deref().and_then(|id| app.model.call(e.who, id));
@@ -536,13 +614,17 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
         DetailItem::Prompt { at, .. } => {
             vec![Line::from(format!("prompt sent at {}", local(*at).format("%Y-%m-%d %H:%M:%S")))]
         }
-        DetailItem::Coverage { start, end, long, transition, .. } => {
+        DetailItem::Coverage { start, end, long, transition, observed_context, .. } => {
             let wrap = |text: &str| antty::tui::wrap_words(text, usize::from(width.max(1))).into_iter().map(Line::from);
             let mut lines = Vec::new();
-            if let Some(line) = coverage_switch(app.model, *transition) {
+            if let Some(line) = coverage_switch(app, *transition) {
                 wrap_evidence(&mut lines, line, width);
             }
-            lines.extend(wrap(long));
+            if let Some(spans) = observed_coverage(app, *observed_context, (*start, *end), true) {
+                wrap_evidence(&mut lines, Line::from(spans), width);
+            } else {
+                lines.extend(wrap(long));
+            }
             lines.push(Line::from(format!("{} – {}", local(*start).format("%Y-%m-%d %H:%M:%S"), local(*end).format("%H:%M:%S"))));
             lines.extend(wrap("Checkout evidence, not an edit; bounds, not exact times."));
             lines

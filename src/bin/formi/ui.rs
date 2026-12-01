@@ -1,13 +1,17 @@
+use std::borrow::Cow;
+
 use antty::sessions::Harness;
 use antty::timeline::Column;
 use antty::tui::{
-    CURSOR_BG, HIGHLIGHT_FG, SELECTED_BG, STATS_MIN_WIDTH, STATS_PANEL_WIDTH, StatsView, bar_lines, bytes, compact,
-    fmt_span, fold_glyph, render_stats_panel, truncate,
+    CURSOR_BG, HIGHLIGHT_FG, SELECTED_BG, STATS_MIN_WIDTH, StatsView, bar_lines, bytes, compact, fit_head,
+    fmt_span, fold_glyph, render_stats_panel, sidebar_width, tree_width, truncate,
 };
 use ratatui::Frame;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{ActionRow, App, Order, Row, Summary, overlaps};
 use crate::discover::Kind;
@@ -51,9 +55,10 @@ pub const HELP: antty::tui::HelpSections = &[
     (
         "Stats",
         &[
-            ("i", "stats panel on/off: selected session, project or directory vs all indexed sessions"),
-            ("I", "dashboard: selection vs all, projects ranked by calls, last 7 days"),
-            ("In I", "v visible timeline range only · j/k move the selection · Enter open · q/Esc close"),
+            ("i", "hide/show Stats (shown at 110+ columns): selected session, project or directory vs all"),
+            ("I", "dashboard at any width: selection vs all; projects by calls and last 7 days"),
+            ("v (Dashboard)", "switch all time (default) and the visible timeline range; Stats follows"),
+            ("In I", "j/k move the selection · Enter open · q/Esc close"),
             ("F", "action filter: list only sessions that used the chosen actions; bars show those actions"),
             ("In F", "Space toggle · a all · n none · Enter apply · q/Esc cancel; scripts only narrows file actions"),
         ],
@@ -87,8 +92,7 @@ pub fn layout(root: Rect, stats_panel: bool) -> Layout {
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(1)])
         .split(root);
-    let tw = (root.width / 3).clamp(20, 40);
-    let columns = [Constraint::Length(tw), Constraint::Min(10), Constraint::Length(STATS_PANEL_WIDTH)];
+    let columns = [Constraint::Length(tree_width(root.width)), Constraint::Min(10), Constraint::Length(sidebar_width(root.width))];
     let panel = stats_panel && root.width >= STATS_MIN_WIDTH;
     let panes = Split::horizontal(&columns[..if panel { 3 } else { 2 }]).split(outer[0]);
     Layout {
@@ -108,6 +112,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     status(f, app);
     if let Some(area) = app.layout.stats {
         let (label, selection, all) = app.stats();
+        let label = selection_label(app, &label, usize::from(area.width.saturating_sub(2)));
         let view = StatsView {
             label: &label,
             selected: selection.as_ref().unwrap_or(&all),
@@ -116,7 +121,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             // Against itself the share is always 100%; only a real selection gets the row.
             share: selection.is_some(),
         };
-        render_stats_panel(f, area, &view);
+        render_stats_panel(f, area, &view, app.can_toggle_stats());
     }
     if app.dashboard {
         dashboard(f, app);
@@ -142,6 +147,89 @@ fn harness_color(h: Harness) -> Color {
 
 /// A dashboard KPI row: its name and how to format it for one side.
 type KpiRow = (&'static str, fn(&Summary) -> String);
+
+/// Fit the longest trailing path components; only cut through a basename when it alone is too wide.
+fn fit_path(path: &str, width: usize) -> Cow<'_, str> {
+    if width == 0 {
+        return Cow::Borrowed("");
+    }
+    if path.width() <= width {
+        return Cow::Borrowed(path);
+    }
+    if width == 1 {
+        return Cow::Borrowed("…");
+    }
+    let path = path.trim_end_matches('/');
+    let mut start = path.len();
+    let mut suffix_start = start;
+    let mut remaining = width - 2; // reserve `…/`
+    for (i, component) in path.rsplit('/').enumerate() {
+        let sep = usize::from(i > 0);
+        let Some(next) = remaining.checked_sub(component.width() + sep) else { break };
+        remaining = next;
+        start -= component.len() + sep;
+        if !component.is_empty() {
+            suffix_start = start;
+        }
+    }
+    if suffix_start < path.len() {
+        return Cow::Owned(format!("…/{}", &path[suffix_start..]));
+    }
+    let basename = path.rsplit('/').next().unwrap_or(path);
+    let mut remaining = width - 1;
+    let mut start = basename.len();
+    for (i, grapheme) in basename.grapheme_indices(true).rev() {
+        let Some(next) = remaining.checked_sub(grapheme.width()) else { break };
+        remaining = next;
+        start = i;
+    }
+    Cow::Owned(format!("…{}", &basename[start..]))
+}
+
+fn fit_title(title: &str, width: usize) -> Cow<'_, str> {
+    if ["/", "~/", "./", "../"].iter().any(|prefix| title.starts_with(prefix)) {
+        fit_path(title, width)
+    } else {
+        fit_head(title, width)
+    }
+}
+
+fn selection_label<'a>(app: &App, label: &'a str, width: usize) -> Cow<'a, str> {
+    match app.rows.get(app.selected) {
+        Some(Row::Node { .. }) => fit_path(label, width),
+        Some(Row::Session { .. }) => fit_title(label, width),
+        _ => fit_head(label, width),
+    }
+}
+
+fn project_row(label: &str, depth: usize, marker: char, count: usize, width: usize) -> String {
+    let marker = match width {
+        0 | 1 => "",
+        2 if marker == '▾' => "▾",
+        2 => "▸",
+        _ if marker == '▾' => "▾ ",
+        _ => "▸ ",
+    };
+    let mut count = format!(" ({count})");
+    let available = width.saturating_sub(marker.width());
+    if count.len() >= available {
+        count.clear();
+    }
+    let label_space = available - count.len();
+    let indent = depth.saturating_mul(2).min(label_space.saturating_sub(1));
+    let label = fit_path(label, label_space - indent);
+    format!("{:indent$}{marker}{label}{count}", "")
+}
+
+fn session_row(title: &str, depth: usize, timestamp: Option<antty::model::Ts>, width: usize) -> String {
+    let indent = depth.saturating_mul(2).min(width.saturating_sub(1));
+    let available = width - indent;
+    let stamp = timestamp.filter(|_| available >= 8 + " · MM-DD HH:MM".width())
+        .map(|start| format!(" · {}", start.with_timezone(&chrono::Local).format("%m-%d %H:%M")));
+    let stamp = stamp.as_deref().unwrap_or("");
+    let label = fit_title(title, available - stamp.width());
+    format!("{:indent$}{label}{stamp}", "")
+}
 
 /// The last two components of a project path: `tools/antty`.
 fn short_label(path: &std::path::Path) -> String {
@@ -197,8 +285,10 @@ fn dashboard(f: &mut Frame, app: &App) {
 
     let sel = d.selection.as_ref().unwrap_or(&d.all);
     let span = if app.stats_window { "visible range" } else { "all time" };
+    let suffix = format!(" · {span}");
+    let selected_label = selection_label(app, &d.label, usize::from(left.width).saturating_sub(suffix.width()));
     let mut lines = vec![
-        Line::from(truncate(&format!("{} · {span}", d.label), left.width.into())).bold(),
+        Line::from(format!("{selected_label}{suffix}")).bold(),
         Line::from(""),
         Line::from(format!("{:<10}{:>9}{:>9}", "", "sel", "all")),
     ];
@@ -238,12 +328,18 @@ fn dashboard(f: &mut Frame, app: &App) {
     lines.extend(bar_lines(&sel.stats.tools, left.width, remaining, 12));
     f.render_widget(Paragraph::new(lines), left);
 
-    let label = |&(p, calls): &(usize, usize)| {
-        let mark = if d.current == Some(p) { "▶" } else { " " };
-        (format!("{mark}{}", short_label(&app.projects[p].key.path)), calls)
+    let ranked_labels = |ranking: &[(usize, usize)]| {
+        let count_w = ranking.first().map_or(1, |&(_, calls)| calls.ilog10() as usize + 1);
+        let budget = usize::from(right.width).saturating_sub(count_w + 3).min(22);
+        ranking.iter().map(|&(p, calls)| {
+            let mark = if d.current == Some(p) { "▶" } else { " " };
+            let label = short_label(&app.projects[p].key.path);
+            let fitted = fit_path(&label, budget.saturating_sub(1));
+            (format!("{mark}{fitted}"), calls)
+        }).collect::<Vec<_>>()
     };
-    let ranked: Vec<_> = d.ranked.iter().map(label).collect();
-    let week: Vec<_> = d.week.iter().map(label).collect();
+    let ranked = ranked_labels(&d.ranked);
+    let week = ranked_labels(&d.week);
     // Header and blank line above each block, plus a blank line between the blocks.
     let ranked_rows = usize::from(right.height).saturating_sub(5 + week.len().clamp(1, 8));
     let mut lines = vec![Line::from("projects by calls").bold(), Line::from("")];
@@ -274,26 +370,23 @@ fn tree(f: &mut Frame, app: &App) {
         let (text, mut style) = match *row {
             Row::Node { node, depth } => {
                 let n = &app.forest.nodes[node];
-                let marker = if app.expanded.contains(&n.key) { "▾ " } else { "▸ " };
-                let text = format!("{}{marker}{} ({})", "  ".repeat(depth), n.label, n.sessions);
+                let marker = if app.expanded.contains(&n.key) { '▾' } else { '▸' };
+                let text = project_row(&n.label, depth, marker, n.sessions, width);
                 let missing = n.project.is_some_and(|p| app.projects[p].kind == Kind::Missing);
                 (text, if missing { Style::default().fg(Color::DarkGray) } else { Style::default() })
             }
             Row::Session { project, session, depth } => {
                 let s = &app.projects[project].sessions[session];
-                let mut text = format!("{}{}", "  ".repeat(depth), s.title);
-                if let Some((start, _)) = s.span {
-                    text.push_str(&format!(" · {}", start.with_timezone(&chrono::Local).format("%m-%d %H:%M")));
-                }
+                let text = session_row(&s.title, depth, s.span.map(|(start, _)| start), width);
                 (text, Style::default().fg(harness_color(s.harness)))
             }
             Row::SessionFold { project, depth } => {
                 let folded = app.projects[project].sessions.len() - app.sessions_shown(project, app.live_since);
-                (format!("{}⋯ {folded} older", "  ".repeat(depth)), Style::default().fg(Color::DarkGray))
+                (fit_head(&format!("{}⋯ {folded} older", "  ".repeat(depth)), width).into_owned(), Style::default().fg(Color::DarkGray))
             }
             Row::ProjectFold => {
                 let folded = app.forest.roots.len() - app.roots_shown(app.live_since);
-                (format!("⋯ {folded} older projects"), Style::default().fg(Color::DarkGray))
+                (fit_head(&format!("⋯ {folded} older projects"), width).into_owned(), Style::default().fg(Color::DarkGray))
             }
         };
         let y = inner.y + 2 + r as u16;
@@ -309,7 +402,7 @@ fn tree(f: &mut Frame, app: &App) {
         {
             style = style.add_modifier(Modifier::UNDERLINED);
         }
-        buf.set_string(inner.x, y, truncate(&text, width), style);
+        buf.set_string(inner.x, y, text, style);
     }
 }
 
@@ -449,4 +542,56 @@ fn status(f: &mut Frame, app: &App) {
         format!("{}{flags}", truncate(&right, width))
     };
     f.render_widget(Paragraph::new(text), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use antty::model::Ts;
+
+    #[test]
+    fn optional_rail_keeps_tree_width_and_full_status() {
+        for (cols, tree, rail, gantt) in [(80, 26, 0, 52), (109, 36, 0, 71), (110, 36, 34, 38), (150, 44, 38, 66)] {
+            let root = Rect::new(0, 0, cols, 32);
+            let shown = layout(root, true);
+            let hidden = layout(root, false);
+            assert_eq!((shown.tree.width, shown.gantt_width), (tree, gantt));
+            assert_eq!((hidden.tree.width, hidden.gantt_width), (tree, gantt + rail));
+            assert_eq!(shown.status, Rect::new(0, 31, cols, 1));
+            assert_eq!(shown.stats, (rail > 0).then(|| Rect::new(shown.gantt.right(), 0, rail, 31)));
+            assert_eq!(hidden.stats, None);
+        }
+    }
+
+    #[test]
+    fn paths_and_session_titles_fit_whole_graphemes() {
+        let cases = [
+            ("/long/team/backend", 0, ""),
+            ("/long/team/backend", 1, "…"),
+            ("/long/team/backend", 14, "…/team/backend"),
+            ("/long/team/backend", 8, "…backend"),
+            ("/long/team/backend", 7, "…ackend"),
+            ("/long/界/e\u{301}", 6, "…/界/e\u{301}"),
+            ("/long/verylong👩‍💻", 3, "…👩‍💻"),
+            ("/long/verylong👩‍💻", 2, "…"),
+        ];
+        for (path, width, expected) in cases {
+            let fitted = fit_path(path, width);
+            assert_eq!(fitted, expected);
+            assert!(fitted.width() <= width);
+        }
+        assert!(matches!(fit_path("界/e\u{301}", 4), Cow::Borrowed("界/e\u{301}")));
+        assert_eq!(project_row("/long/team/backend", 99, '▸', 2, 7), "▸ … (2)");
+        assert_eq!(project_row("/long/team/backend", 0, '▸', 2, 6), "▸ …end");
+        assert_eq!(project_row("/long/team/backend", 0, '▸', 2, 1), "…");
+        assert_eq!(session_row("../long/team/backend", 1, None, 16), "  …/team/backend");
+        let title = "fix e\u{301} parser/serialization";
+        let start = Ts::UNIX_EPOCH;
+        let stamp = format!(" · {}", start.with_timezone(&chrono::Local).format("%m-%d %H:%M"));
+        let shown = session_row(title, 1, Some(start), 10 + stamp.width());
+        assert_eq!(shown, format!("  fix e\u{301} p…{stamp}"));
+        assert_eq!(shown.width(), 10 + stamp.width());
+        let narrow = session_row(title, 1, Some(start), 9 + stamp.width());
+        assert!(narrow.starts_with("  fix e\u{301} parser/") && !narrow.contains(" · "));
+    }
 }

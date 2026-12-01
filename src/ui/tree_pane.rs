@@ -96,13 +96,13 @@ fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]
             let suffix = if !node.present_in.is_empty() && node.present_in.len() < app.model.roots.len() {
                 let labels =
                     node.present_in.iter().map(|&i| app.model.roots[i].label.as_str()).collect::<Vec<_>>().join(",");
-                format!(" ⎇ {labels}")
+                format!(" · on disk: {labels}")
             } else {
                 String::new()
             };
             let work = if app.ui.expand.show_branches && let Some(roots) = app.tree.branches.activity_roots.get(&idx) {
                 let labels = roots.iter().map(|&i| super::compare::safe(&app.model.roots[i].label)).collect::<Vec<_>>().join(",");
-                format!(" · work ⎇ {labels}")
+                format!(" · work: {labels}")
             } else { String::new() };
             if node.activity_only {
                 tail = Some(ACTIVITY_ONLY);

@@ -348,6 +348,11 @@ fn checkout_layout(root: &Path) -> Result<Option<GitLayout>, String> {
     Ok(None)
 }
 
+/// Whether this checkout has its own Git directory inside a shared repository layout.
+pub fn is_linked_worktree(root: &Path) -> bool {
+    matches!(checkout_layout(root), Ok(Some(layout)) if layout.git_dir != layout.common_dir)
+}
+
 fn unlocked(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(_) => Err(format!("Git lock present: {}", path.display())),

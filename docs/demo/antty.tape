@@ -1,17 +1,19 @@
 # antty README demo. Re-record from the repo root (needs the MesloLGS Nerd Font Mono font):
 #   cargo build --release --locked && DEMO_EXCLUDE='<regex>' vhs docs/demo/antty.tape
 # Replays exactly the six published 2026-11-22 omp session groups; DEMO_EXCLUDE is an optional veto.
+# Width 1400 gives a 150-column terminal; the Stats rail needs 140.
 Output docs/demo/antty.gif
 
 Set Shell "bash"
 Set FontFamily "MesloLGS Nerd Font Mono"
 Set FontSize 14
-Set Width 1280
+Set Width 1400
 Set Height 760
 Set Padding 12
 Set Theme "Catppuccin Mocha"
 Set TypingSpeed 90ms
 Set Framerate 24
+Set PlaybackSpeed 1.2
 Set CursorBlink false
 Env TZ "Europe/Prague"
 Env NO_COLOR ""
@@ -52,12 +54,24 @@ Sleep 300ms
 Space
 Sleep 1.8s
 
-# 3. Stats starts on: the selected row vs all activity, plus events by session
+# 3. Stats follows the selection; I ranks sessions, j moves the highlight, Enter jumps to that row
 Sleep 1.5s
 Type "j"
 Sleep 900ms
 Type "j"
 Sleep 1.2s
+Type "I"
+Wait+Screen@10s /j\/k move · Enter go/
+Sleep 1.8s
+Type "j"
+Sleep 700ms
+Type "j"
+Sleep 700ms
+Type "j"
+Sleep 1.4s
+Enter
+Wait+Screen@10s /i hide/
+Sleep 1.5s
 
 # 4. Context follows a file into Detail and full-screen Diff
 Type "/app.rs"

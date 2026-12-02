@@ -15,6 +15,7 @@ use crate::model::{
 };
 use crate::parse::{locate, mcp_label, parse_ts_iso, parse_ts_ms, push_mcp_event, push_raw_interval};
 use crate::sessions::scan_jsonl_files;
+use crate::shell::{ShellCall, push_shell};
 
 const UNTITLED: &str = "(untitled)";
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -322,6 +323,12 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Pa
                     .map(|w| w.start)
                     .unwrap_or(ts);
                 crate::remote::push_inferred(model, who, id, &script, start, ts);
+                let cwd = file_cwd(model, who);
+                push_shell(
+                    model,
+                    who,
+                    ShellCall { id, script: &script, cwd: &cwd, label: "", assigns: &[], start, end: ts },
+                );
                 model.record_call(who, id, "bash".into(), script);
             }
         }
@@ -447,19 +454,25 @@ fn ingest_item(model: &mut Model, who: ParticipantId, payload: &Value, ts: Ts) {
         }
         "CommandExecution" if item.get("source").and_then(Value::as_str) != Some("user_shell") => {
             let status = item.get("status").and_then(Value::as_str);
-            if matches!(status, Some("completed" | "failed"))
-                && let Some(id) = id
-            {
+            if !matches!(status, Some("completed" | "failed")) {
+                return;
+            }
+            let cwd =
+                item.get("cwd").and_then(Value::as_str).and_then(file_url_path).unwrap_or_else(|| file_cwd(model, who));
+            if let Some(id) = id {
                 let script =
                     argv_script(item.get("command").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]));
                 crate::remote::push_inferred(model, who, id, &script, start, end);
+                push_shell(
+                    model,
+                    who,
+                    ShellCall { id, script: &script, cwd: &cwd, label: "", assigns: &[], start, end },
+                );
                 model.record_call(who, id, "bash".into(), script);
             }
             if status != Some("completed") {
                 return;
             }
-            let cwd =
-                item.get("cwd").and_then(Value::as_str).and_then(file_url_path).unwrap_or_else(|| file_cwd(model, who));
             for cmd in item.get("parsed_cmd").and_then(Value::as_array).into_iter().flatten() {
                 if cmd.get("type").and_then(Value::as_str) != Some("read") {
                     continue;
@@ -688,6 +701,35 @@ mod tests {
     }
 
     #[test]
+    fn paginated_shell_writes_use_the_command_cwd_and_keep_heredoc_content() {
+        let mut model = Model::new(vec![PathBuf::from("/Users/x/proj")]);
+        let dir = Path::new("/nonexistent/codex/sessions");
+        let who = ensure_participant(&mut model, &dir.join("rollout-shell.jsonl"), dir);
+        for (id, status, target) in [("success", "completed", "out.txt"), ("failure", "failed", "partial.txt")] {
+            ingest(
+                &mut model,
+                who,
+                &record(
+                    9,
+                    "event_msg",
+                    json!({"type":"item_completed","item":{
+                        "type":"CommandExecution","id":id,"status":status,"cwd":"/Users/x/proj",
+                        "command":["/bin/zsh","-lc",format!("cat > {target} <<'EOF'\nx\nEOF")]
+                    }}),
+                ),
+                dir,
+            );
+        }
+        assert_eq!(model.events.len(), 2);
+        for (event, target) in model.events.iter().zip(["out.txt", "partial.txt"]) {
+            assert_eq!(event.source, TouchSource::Tool("shell".into()));
+            assert_eq!(event.scope, Scope::Project(0));
+            assert_eq!(event.rel, Path::new(target));
+            assert!(matches!(&event.detail, EventDetail::Written { content } if content == "x\n"));
+        }
+    }
+
+    #[test]
     fn command_history_modes_select_producers_and_legacy_errors_overwrite_wrappers() {
         let base = std::env::temp_dir().join(format!("antty-codex-test-remote-history-{}", std::process::id()));
         fs::create_dir_all(&base).unwrap();
@@ -754,13 +796,19 @@ mod tests {
                         11,
                         "event_msg",
                         json!({
-                            "type":"exec_command_end","call_id":"no-window","command":["ssh","other","ls"],"exit_code":1
+                            "type":"exec_command_end","call_id":"no-window",
+                            "command":["/bin/zsh","-lc","ssh other ls; echo hi > legacy.txt"],"exit_code":1
                         }),
                     ),
                     &base,
                 );
                 assert_eq!((model.events[1].start, model.events[1].end), (t(11), t(11)));
-                assert_eq!(model.call(who, "no-window").unwrap().input, "ssh other ls");
+                assert_eq!(model.call(who, "no-window").unwrap().input, "ssh other ls; echo hi > legacy.txt");
+                let write = &model.events[2];
+                assert_eq!(write.source, TouchSource::Tool("shell".into()));
+                assert_eq!(write.scope, Scope::Project(0));
+                assert_eq!(write.rel, Path::new("legacy.txt"));
+                assert_eq!((write.start, write.end), (t(11), t(11)));
             } else {
                 assert_eq!(model.call(who, "legacy").unwrap().input, "tools.exec_command({cmd: 'ssh h ls'})");
             }

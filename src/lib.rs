@@ -14,6 +14,7 @@ mod parse;
 mod remote;
 pub mod search;
 pub mod sessions;
+mod shell;
 pub mod snapshot;
 pub mod stats;
 pub mod timeline;

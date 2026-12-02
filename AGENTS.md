@@ -32,6 +32,7 @@ Plain `cargo` works wherever it's already on `PATH`.
 - `src/claude.rs` — Claude Code reader: project-dir discovery (first-`cwd` matching), transcript scan, participants, ingest.
 - `src/codex.rs` — Codex CLI reader: rollout discovery (header-`cwd` matching), title index, participants, ingest.
 - `src/remote.rs` — shell-command parsing for inferred ssh/scp/rsync/docker/kubectl targets.
+- `src/shell.rs` — shell-command tokenizing (shared with `remote.rs`) and local files/inline scripts a command writes.
 - `src/watch.rs` — recursive filesystem watcher, `.gitignore`-aware (including nested ones).
 - `src/worktree.rs` — Git worktree discovery and common-dir resolution.
 - `src/attrib.rs` — attributes watcher events to tool-call windows; persists/replays the JSONL state log.

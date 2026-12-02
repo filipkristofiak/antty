@@ -9,6 +9,8 @@ pub enum Action {
     Read,
     Write,
     Edit,
+    Shell,
+    Inline,
     Search,
     Fetch,
     Mcp,
@@ -17,11 +19,13 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Eval,
         Self::Read,
         Self::Write,
         Self::Edit,
+        Self::Shell,
+        Self::Inline,
         Self::Search,
         Self::Fetch,
         Self::Mcp,
@@ -57,6 +61,8 @@ pub fn action_key(e: &FileEvent) -> ActionKey<'_> {
             "read" => Action::Read,
             "write" => Action::Write,
             "edit" => Action::Edit,
+            "shell" => Action::Shell,
+            "inline" => Action::Inline,
             "web_search" => Action::Search,
             "mcp" => Action::Mcp,
             _ if e.kind == TouchKind::Read => Action::Read,
@@ -75,6 +81,8 @@ pub fn label(key: ActionKey<'_>) -> String {
         ActionKey::Fixed(Action::Read) => "read",
         ActionKey::Fixed(Action::Write) => "write",
         ActionKey::Fixed(Action::Edit) => "edit",
+        ActionKey::Fixed(Action::Shell) => "shell write",
+        ActionKey::Fixed(Action::Inline) => "inline script",
         ActionKey::Fixed(Action::Search) => "search",
         ActionKey::Fixed(Action::Fetch) => "fetch",
         ActionKey::Fixed(Action::Mcp) => "mcp",
@@ -94,7 +102,10 @@ impl ActionFilter {
         let (checked, file_path) = match action_key(e) {
             ActionKey::Fixed(action) => (
                 self.actions.contains(&action),
-                matches!(action, Action::Read | Action::Write | Action::Edit | Action::Fs | Action::Inferred),
+                matches!(
+                    action,
+                    Action::Read | Action::Write | Action::Edit | Action::Fs | Action::Inferred | Action::Shell
+                ),
             ),
             ActionKey::FsDuring(tool) => (self.fs_during.contains(tool), true),
         };
@@ -138,6 +149,8 @@ mod tests {
             (tool("read"), Project(0), Read, Fixed(Action::Read)),
             (tool("write"), Project(0), Write, Fixed(Action::Write)),
             (tool("edit"), Project(0), Write, Fixed(Action::Edit)),
+            (tool("shell"), Project(0), Write, Fixed(Action::Shell)),
+            (tool("inline"), Scope::Session(0), Write, Fixed(Action::Inline)),
             (tool("web_search"), Scope::WebSearch, Read, Fixed(Action::Search)),
             (tool("mcp"), Scope::Mcp, Read, Fixed(Action::Mcp)),
             (tool("unknown"), Project(0), Read, Fixed(Action::Read)),
@@ -164,6 +177,15 @@ mod tests {
         ] {
             assert_eq!(filter.matches(&event(tool(name), path, scope, kind)), expected, "{name}: {path}");
         }
+    }
+
+    #[test]
+    fn scripts_only_narrows_shell_writes_but_keeps_inline_scripts() {
+        let filter =
+            ActionFilter { actions: [Action::Shell, Action::Inline].into(), scripts_only: true, ..Default::default() };
+        assert!(!filter.matches(&event(tool("shell"), "notes.txt", Scope::Project(0), TouchKind::Write)));
+        assert!(filter.matches(&event(tool("shell"), "gen.py", Scope::Project(0), TouchKind::Write)));
+        assert!(filter.matches(&event(tool("inline"), "cell", Scope::Session(0), TouchKind::Write)));
     }
 
     #[test]

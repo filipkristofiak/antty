@@ -6,6 +6,7 @@ use crate::model::{
     self, EventDetail, FileEvent, Model, ParticipantId, ParticipantKind, Pending, ProjectRoot, Prompt, Scope,
     TouchKind, TouchSource, Ts,
 };
+use crate::shell::{ShellCall, push_shell};
 
 // ---------------------------------------------------------------------------
 // path normalization
@@ -339,12 +340,19 @@ fn eval_cell_name(args: &Value, start: Ts) -> String {
         Some("js") => "js",
         _ => "txt",
     };
-    let label: String = ["title", "i"]
+    let label = ["title", "i"]
         .into_iter()
         .filter_map(|key| args.get(key).and_then(Value::as_str))
         .map(str::trim)
         .find(|label| !label.is_empty())
-        .unwrap_or("")
+        .unwrap_or("");
+    session_cell_name(label, ext, start)
+}
+
+/// Leaf name for source captured from a tool call under its session directory.
+pub(crate) fn session_cell_name(label: &str, ext: &str, start: Ts) -> String {
+    let label: String = label
+        .trim()
         .chars()
         .map(|c| match c {
             '/' | '\\' => '-',
@@ -533,10 +541,38 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
         let tool = details.get("mcpToolName").and_then(Value::as_str).unwrap_or(raw_tool);
         model.record_call(who, &tool_call_id, mcp_label(server, tool), pending.args.to_string());
     }
+    let session_idx = model.participants[who.0].session;
+    let file_cwd = session_idx.map(|i| model.sessions[i].cwd.clone()).unwrap_or_else(|| model.roots[0].path.clone());
     if pending.tool == "bash"
         && let Some(script) = pending.args.get("command").and_then(Value::as_str)
     {
         crate::remote::push_inferred(model, who, &tool_call_id, script, pending.start, end_ts);
+        let cwd = pending.args.get("cwd").and_then(Value::as_str).map(|p| file_cwd.join(p));
+        let assigns = details
+            .pointer("/trace/history")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry.get("kind").and_then(Value::as_str) == Some("CmdExpanded"))
+            .flat_map(|entry| entry.get("assigns").and_then(Value::as_array).into_iter().flatten())
+            .filter_map(|pair| {
+                let [name, value] = pair.as_array()?.as_slice() else { return None };
+                Some((name.as_str()?.to_owned(), value.as_str()?.to_owned()))
+            })
+            .collect::<Vec<_>>();
+        push_shell(
+            model,
+            who,
+            ShellCall {
+                id: &tool_call_id,
+                script,
+                cwd: cwd.as_deref().unwrap_or(&file_cwd),
+                label: pending.args.get("i").and_then(Value::as_str).unwrap_or_default(),
+                assigns: &assigns,
+                start: pending.start,
+                end: end_ts,
+            },
+        );
     }
     if pending.tool == "eval"
         && let Some(s) = model.participants[who.0].session
@@ -566,9 +602,6 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
         push_mcp_event(model, who, &tool_call_id, server, tool, pending.start, end_ts);
         return;
     }
-
-    let session_idx = model.participants[who.0].session;
-    let file_cwd = session_idx.map(|i| model.sessions[i].cwd.clone()).unwrap_or_else(|| model.roots[0].path.clone());
 
     match pending.tool.as_str() {
         "read" => {
@@ -1620,6 +1653,55 @@ mod tests {
             other => panic!("expected Written, got {other:?}"),
         }
         assert_eq!(model.events[1].rel, root().join("session/eval").join(format!("{time} Probe.js")));
+    }
+
+    #[test]
+    fn bash_results_show_shell_writes_and_inline_scripts() {
+        use serde_json::json;
+
+        let root = std::env::temp_dir().join("antty-parse-test-project");
+        let (mut model, who) = model_with_main(root.clone());
+        let start = "2026-01-01T00:00:00Z";
+        ingest(&mut model, who, &json!({"type":"session","id":"s1","cwd":root,"timestamp":start}), 30);
+        ingest(
+            &mut model,
+            who,
+            &json!({"type":"message","timestamp":start,"message":{"role":"assistant","content":[
+                {"type":"toolCall","id":"b1","name":"bash","arguments":{
+                    "command":"cat > $D/gen.py <<'EOF'\nprint(1)\nEOF\npython3 - <<'EOF'\nprint(2)\nEOF\nnode <<'EOF'\n2 + 2\nEOF\necho hi > notes.txt",
+                    "i":"Gen files","cwd":"out"
+                }}
+            ]}}),
+            30,
+        );
+        ingest(
+            &mut model,
+            who,
+            &json!({"type":"message","message":{
+                "role":"toolResult","toolCallId":"b1","isError":true,"timestamp":1767225605000i64,
+                "details":{"trace":{"history":[
+                    {"kind":"CmdExpanded","assigns":[["D","/tmp/antty-parse-test-shell"],["D",null],["D","/ignored","extra"]]},
+                    {"kind":"Other","assigns":[["D","/ignored"]]}
+                ]}}
+            }}),
+            30,
+        );
+
+        let [write, inline, second, relative] = model.events.as_slice() else {
+            panic!("expected two writes and two scripts, got {:?}", model.events);
+        };
+        assert_eq!(write.source, TouchSource::Tool("shell".into()));
+        assert_eq!(write.scope, Scope::Session(0));
+        assert_eq!(write.rel, Path::new("/tmp/antty-parse-test-shell/gen.py"));
+        assert!(matches!(&write.detail, EventDetail::Written { content } if content == "print(1)\n"));
+        assert_eq!(inline.source, TouchSource::Tool("inline".into()));
+        assert_eq!(inline.scope, Scope::Session(0));
+        assert_eq!(inline.rel.parent().unwrap().file_name().unwrap(), "shell");
+        assert!(inline.rel.file_name().unwrap().to_str().unwrap().ends_with(" Gen files.py"));
+        assert!(matches!(&inline.detail, EventDetail::Written { content } if content == "print(2)\n"));
+        assert!(second.rel.file_name().unwrap().to_str().unwrap().ends_with(" Gen files #2.js"));
+        assert_eq!(relative.scope, Scope::Project(0));
+        assert_eq!(relative.rel, Path::new("out/notes.txt"));
     }
 
     #[test]

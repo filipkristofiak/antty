@@ -157,7 +157,7 @@ impl Attributor {
             e.kind == TouchKind::Write
                 && e.scope == Scope::Project(root)
                 && e.rel == rel
-                && matches!(e.source, TouchSource::Tool(_))
+                && matches!(&e.source, TouchSource::Tool(t) if t != "shell")
                 && e.end >= raw.at - chrono::Duration::seconds(DEDUP_TOOL_BEFORE_SECS)
                 && e.end <= raw.at + chrono::Duration::seconds(DEDUP_TOOL_AFTER_SECS)
         });
@@ -507,33 +507,33 @@ mod tests {
     }
 
     #[test]
-    fn change_reported_late_by_fsevents_still_dedups() {
+    fn late_watcher_changes_dedup_tool_edits_but_not_shell_intent() {
         // FSEvents can deliver several seconds after the tool's own write finished; the dedup
         // window must tolerate that lag (asymmetrically: only late, never early).
         let root = temp_root("dedup-late");
         let file = root.join("a.txt");
         fs::write(&file, "x").unwrap();
-        let rel = PathBuf::from("a.txt");
-        let mut model = Model::new(vec![root.clone()]);
-        let sess_file = root.join("session.jsonl");
-        let who = model.get_or_create_participant(&sess_file, ParticipantKind::Main, "main".into(), None, None);
-        let edit_end = chrono::Utc::now() - Duration::seconds(20);
-        model.events.push(FileEvent {
-            who,
-            rel: rel.clone(),
-            scope: Scope::Project(0),
-            kind: TouchKind::Write,
-            source: TouchSource::Tool("edit".into()),
-            start: edit_end - Duration::seconds(1),
-            end: edit_end,
-            tool_call_id: Some("tc-edit".into()),
-            detail: EventDetail::None,
-        });
-        let mut attributor = Attributor::disabled();
-        attributor.push(RawFs { path: file, kind: FsKind::Modified, at: edit_end + Duration::seconds(6) });
-        let now = edit_end + Duration::seconds(30);
-        attributor.classify_and_apply(&mut model, now);
-        assert_eq!(model.events.len(), 1, "the 6s-late fs echo should still be deduped against the tool write");
+        let edit_end = Ts::UNIX_EPOCH + Duration::seconds(20);
+        for (tool, expected) in [("edit", 1), ("shell", 2)] {
+            let mut model = Model::new(vec![root.clone()]);
+            let sess_file = root.join("session.jsonl");
+            let who = model.get_or_create_participant(&sess_file, ParticipantKind::Main, "main".into(), None, None);
+            model.events.push(FileEvent {
+                who,
+                rel: PathBuf::from("a.txt"),
+                scope: Scope::Project(0),
+                kind: TouchKind::Write,
+                source: TouchSource::Tool(tool.into()),
+                start: edit_end - Duration::seconds(1),
+                end: edit_end,
+                tool_call_id: Some("tc1".into()),
+                detail: EventDetail::None,
+            });
+            let mut attributor = Attributor::disabled();
+            attributor.push(RawFs { path: file.clone(), kind: FsKind::Modified, at: edit_end + Duration::seconds(6) });
+            attributor.classify_and_apply(&mut model, edit_end + Duration::seconds(30));
+            assert_eq!(model.events.len(), expected, "late watcher change after {tool}");
+        }
     }
 
     #[test]

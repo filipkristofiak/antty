@@ -653,6 +653,20 @@ mod tests {
     }
 
     #[test]
+    fn shell_intent_never_suppresses_the_observed_change() {
+        let mut f = Fixture::new();
+        f.tool_edit(Some(text("before")), TimeEvidence::Recorded);
+        f.model.events.last_mut().unwrap().source = TouchSource::Tool("shell".into());
+        let before = f.sample(100, 1, text("before"));
+        let after = f.sample(101, 7, text("after"));
+        let mut attrib = Attributor::new();
+        attrib.push(f.observed(6, FsKind::Modified, Some(before), Some(after)));
+        assert!(attrib.classify_and_apply(&mut f.model, at(10)).is_empty());
+        assert_eq!(attrib.classify_and_apply(&mut f.model, at(11)).len(), 1);
+        assert!(attrib.take_discarded().is_empty());
+    }
+
+    #[test]
     fn receipts_from_one_capture_round_are_one_change_with_its_baseline() {
         let mut f = Fixture::new();
         let before = f.sample(100, 1, text("old"));

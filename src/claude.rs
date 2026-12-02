@@ -15,6 +15,7 @@ use crate::model::{
 };
 use crate::parse::{locate, mcp_label, parse_ts_iso, push_mcp_event, push_raw_interval, split_mcp_name};
 use crate::sessions::{SessionFile, is_dotfile, is_jsonl};
+use crate::shell::{ShellCall, push_shell};
 
 /// The launch `cwd` appears within the first few lines; bound the scan so a file without one
 /// never gets read in full.
@@ -319,10 +320,28 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, block: &Value, tur:
     let Some(pending) = model.pending_tools.remove(&(who.0, id.to_string())) else { return };
     push_raw_interval(model, who, pending.start, end);
     model.close_window(who, id, end);
+    let file_cwd = model.participants[who.0]
+        .session
+        .map(|s| model.sessions[s].cwd.clone())
+        .filter(|c| !c.as_os_str().is_empty())
+        .unwrap_or_else(|| model.roots[0].path.clone());
     if pending.tool == "Bash"
         && let Some(script) = pending.args.get("command").and_then(Value::as_str)
     {
         crate::remote::push_inferred(model, who, id, script, pending.start, end);
+        push_shell(
+            model,
+            who,
+            ShellCall {
+                id,
+                script,
+                cwd: &file_cwd,
+                label: pending.args.get("description").and_then(Value::as_str).unwrap_or_default(),
+                assigns: &[],
+                start: pending.start,
+                end,
+            },
+        );
     }
     if block.get("is_error").and_then(|x| x.as_bool()) == Some(true) {
         return;
@@ -333,11 +352,6 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, block: &Value, tur:
         return;
     }
 
-    let file_cwd = model.participants[who.0]
-        .session
-        .map(|s| model.sessions[s].cwd.clone())
-        .filter(|c| !c.as_os_str().is_empty())
-        .unwrap_or_else(|| model.roots[0].path.clone());
     let input = &pending.args;
     let in_str = |k: &str| input.get(k).and_then(|x| x.as_str());
     let tur_str = |k: &str| tur.and_then(|t| t.get(k)).and_then(|x| x.as_str());
@@ -646,6 +660,38 @@ mod tests {
         assert!(matches!(event.detail, EventDetail::None));
         assert_eq!(model.call(who, "b1").unwrap().input, script);
         assert_eq!(model.tool_windows[0].end, Some(t("09")));
+    }
+
+    #[test]
+    fn bash_results_show_shell_writes_and_inline_scripts() {
+        let dir = Path::new("/cc/-proj");
+        let mut model = Model::new(vec![PathBuf::from("/Users/x/proj")]);
+        let who = ensure_participant(&mut model, &dir.join("session.jsonl"), dir);
+        ingest(
+            &mut model,
+            who,
+            &json!({"type":"assistant","timestamp":"2026-01-01T00:00:05Z","cwd":"/Users/x/proj",
+                "message":{"role":"assistant","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{
+                    "command":"python3 - <<'EOF'\nx\nEOF\necho hi > notes.txt","description":"Probe"
+                }}]}
+            }),
+        );
+        ingest(
+            &mut model,
+            who,
+            &json!({"type":"user","timestamp":"2026-01-01T00:00:09Z","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"b1","content":"ok"}
+            ]}}),
+        );
+
+        let [inline, write] = model.events.as_slice() else { panic!("expected one inline script and one shell write") };
+        assert_eq!(inline.source, TouchSource::Tool("inline".into()));
+        assert!(inline.rel.file_name().unwrap().to_str().unwrap().ends_with(" Probe.py"));
+        assert!(matches!(&inline.detail, EventDetail::Written { content } if content == "x\n"));
+        assert_eq!(write.source, TouchSource::Tool("shell".into()));
+        assert_eq!(write.scope, Scope::Project(0));
+        assert_eq!(write.rel, Path::new("notes.txt"));
+        assert!(matches!(write.detail, EventDetail::None));
     }
 
     #[test]

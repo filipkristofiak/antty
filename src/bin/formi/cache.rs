@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::discover::IDLE_GAP;
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct Header {

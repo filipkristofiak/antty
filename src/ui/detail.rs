@@ -18,6 +18,8 @@ pub fn event_kind_label(e: &FileEvent) -> &str {
         TouchSource::Tool(t) if t == "read" => "read",
         TouchSource::Tool(t) if t == "mcp" => "mcp",
         TouchSource::Tool(t) if t == "eval" => "eval",
+        TouchSource::Tool(t) if t == "shell" => "shell write",
+        TouchSource::Tool(t) if t == "inline" => "inline script",
         TouchSource::Tool(_) => "write",
         TouchSource::Window(t) => t.as_str(),
         TouchSource::Inferred => "inferred",
@@ -49,6 +51,9 @@ pub fn display_target(model: &Model, e: &FileEvent) -> String {
             }
             Some((_, rest)) if rest.starts_with("eval") => {
                 format!("eval: {}", rest.strip_prefix("eval").unwrap().display())
+            }
+            Some((_, rest)) if rest.starts_with("shell") => {
+                format!("shell: {}", rest.strip_prefix("shell").unwrap().display())
             }
             _ => tilde_display(&e.rel),
         },
@@ -185,6 +190,9 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem) -> Vec<Line<'static>> {
             let title = match (&e.source, call) {
                 (TouchSource::Window(tool), Some(_)) => Some(format!("during {tool} call:")),
                 (TouchSource::Inferred, Some(call)) => Some(format!("inferred from {} command:", call.tool)),
+                (TouchSource::Tool(t), Some(call)) if t == "shell" => {
+                    Some(format!("parsed from {} command:", call.tool))
+                }
                 (_, Some(_)) if e.scope == Scope::Mcp => Some("arguments:".into()),
                 _ => None,
             };
@@ -200,8 +208,14 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem) -> Vec<Line<'static>> {
             }
             match &e.detail {
                 EventDetail::Diff(d) => lines.extend(diff_lines(d)),
-                EventDetail::Written { content } if matches!(&e.source, TouchSource::Tool(t) if t == "eval") => {
-                    lines.push(Line::from(format!("eval cell, {} bytes", content.len())));
+                EventDetail::Written { content } if matches!(&e.source, TouchSource::Tool(t) if t == "eval" || t == "inline") =>
+                {
+                    let label = if matches!(&e.source, TouchSource::Tool(t) if t == "eval") {
+                        "eval cell"
+                    } else {
+                        "inline script"
+                    };
+                    lines.push(Line::from(format!("{label}, {} bytes", content.len())));
                     lines.extend(diff_lines(&antty::snapshot::unified("", content)));
                 }
                 EventDetail::Written { content } => {

@@ -159,12 +159,16 @@ inside a shell window. Most of the "how" lives in what the agent ran.
   exec shell commands, labelled "inferred".
 - [x] omp `eval` cells as session rows (`eval/HH:MM:SS <title>.<py|js|txt>`),
   with their code in Detail, full-screen Diff and delta.
-- [ ] Interpreter heredocs as session rows (low priority): bodies of
-  `python3 - <<'EOF'`-style bash commands, named from the call's `i` and start
-  time, with the extension from the interpreter. Covers omp and Claude Code Bash.
-  Measured at 80 heredocs against 2996 eval cells (Aug–Oct 2026), falling from 39%
-  to 2% of eval volume. Promote if that share stops falling. `-c`/`-e` one-liners
-  and `cat > file <<EOF` stay out: mostly pipe filters, and 3 cases respectively.
+- [x] Shell writes: `>`/`>>`/`tee` targets of omp `bash`, Claude Code `Bash` and
+  Codex shell commands, labelled "shell write". `cat`/`tee` heredoc bodies are
+  kept as the written content, so rewrites of one path diff against each other;
+  other redirects record only the target. `$VAR` targets resolve from plain
+  assignments in the script and, for omp, the shell trace. Parsed from the
+  command, not observed on disk.
+- [x] Inline scripts as session rows (`shell/HH:MM:SS <label>.<ext>`): heredoc
+  bodies fed to `python3 -`, `node`, `ruby`, `perl`, `deno run -`, `bash -s` and
+  similar, named from the call's description, with the extension from the
+  interpreter. `-c`/`-e` one-liners stay out: mostly pipe filters.
 - [ ] Inferred web fetches: URLs from `curl`/`wget`/`gh api`/HTTP clients in
   shell commands, shown in WEB as inferred.
 - [ ] Exploration marks: grep/glob/find/ls (and Codex `parsed_cmd`

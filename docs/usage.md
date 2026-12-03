@@ -337,8 +337,8 @@ worktrees.
 | Key | Action |
 | --- | --- |
 | `d (file row)` | compare one file without typing revisions: recorded changes, uncommitted HEAD → work now, commits from this checkout's HEAD (or pinned/recorded HEAD) |
-| `Enter/q (Compare file)` | inspect the selected list item / back one level; result: Tab patch/text, h/l side, w wrap, D delta |
-| `strip (Compare file)` | the file's recorded activity in that checkout, in branch lane colours: ▲ selected · █ edit · ○ author unknown · ░ checkout switching · r read · + several records; dim on Git pages, gone there below 113 columns; Frozen while a patch is open |
+| `Enter/q (Compare file)` | inspect the selected list item / back one level; recorded patch: w wrap, D delta; Git result: also Tab patch/text, h/l side |
+| `strip (Compare file)` | the file's recorded activity in that checkout, in branch lane colours: ▲ selected · █ edit · ○ author unknown · ░ checkout switching · r read, counted only · + several records; dim on Git pages, gone there below 113 columns; Frozen while a patch is open, new records counted first in its legend |
 | `:compare <A> <B>` | pinned drift in the target checkout; each side ref:<revision> or work (bounded capture) |
 | `Enter (Compare)` | inspect both typed variants and the immutable patch; h/l side, Tab text/patch, w wrap, D delta |
 | `a (Compare)` | recorded activity on the selected paths: A, B or other (unmatched context) |
@@ -362,8 +362,9 @@ commit touching the path is not evidence that an agent authored it. Each choice 
 question it answers: what the sessions or the watcher recorded, whether the file on disk differs
 from HEAD now, and what changed this exact path in history from HEAD. Recorded evidence is
 always what the current view admits, and the review names it (`In view: all sessions`, or the
-session, `:scope` and action filter in force), so a record missing here is not a record that
-never happened.
+session, `:scope` and kept actions such as `actions write,fs (F)`), so a record missing here is
+not a record that never happened. Reads are counted and marked `r` on the strip but are not
+listed: they show activity, not a change.
 
 The top of every Compare file page says where you are. The breadcrumb
 (`FILES › repo › Recorded changes › 10:14:00 write`) shows the path through the pages, and the
@@ -373,14 +374,14 @@ instant and the HEAD recorded there; it carries no clock of its own, and says `m
 opened` when a later Git read finds HEAD elsewhere. Below that, the file's recorded activity in
 that checkout sits on its own time scale, each event at its completion in its branch's lane
 colour: `█` edit, `○` author not established, `░` recorded while the checkout was switching,
-`r` read, `+` several records in one cell, and `▲` the recorded change you have selected or
-opened. (`?` stays the timeline's mark for an unassigned branch.) The strip gives the date and
-UTC offset (in its legend when wide, after the plot when narrow); the legend names the selected
-change (`▲ 10:14:00 write`) and explains only the glyphs the strip shows; the plot never
+`r` read (counted only), `+` several records in one cell, and `▲` the recorded change you have
+selected or opened. (`?` stays the timeline's mark for an unassigned branch.) The strip gives the
+date and UTC offset (in its legend when wide, after the plot when narrow); the legend names the
+selected change (`▲ 10:14:00 write`) and explains only the glyphs the strip shows; the plot never
 changes width. On Git pages the strip is dimmed without a legend, and below 113 columns it
 gives its row to the answer. While a recorded patch is open its strip is labelled `Frozen` and
 stays exactly as it opened, marker and lane colours included, even if records disappear; any
-record that appears since is counted in the patch heading (`2 new records since opened`) rather
+record that appears since is counted first in its legend (`2 new records since opened`) rather
 than drawn. If a refresh removes the selected change, the list highlights nothing, says so above
 the list, and offers `j/k select` until you pick one again.
 
@@ -403,12 +404,15 @@ history it was found in when that is not the HEAD on the checkout line.
 Git results lead with the answer: `No difference from HEAD in the file read at 11:15:31`,
 `Content changed in commit 1a2b3c4`, `Added in root commit fd8da43`. *HEAD → captured work*
 compares HEAD with one dated read of the file (`work captured … · not live`), not the history
-between; when the view has recorded edits on the path, a separate line lists them (`Recorded
-edits in view: 2 tool calls · 2 watcher changes · latest 10:26:01 on branch feat/auth`) so the
-two answers sit side by side. Identical sides show their text once. Result endpoints show kind
-and mode only when they changed, and a failed comparison retries with Enter. A line too long
-for the reader ends in a dim `›`; `w` wraps long lines instead. When the footer is too narrow
-for every key, it keeps `q` and `?` and drops the least needed keys first.
+between; when the view has recorded edits on the path, a separate line lists them with the view
+they come from (`Recorded edits (all sessions): 2 tool calls · 2 watcher changes · latest
+10:26:01 on branch feat/auth`) so the two answers sit side by side. A file present on disk but
+excluded from the capture is `not captured`, never `absent`, and only HEAD's text is shown.
+Identical sides show their text once. Result endpoints show kind and mode only when they
+changed, and a failed comparison retries with Enter. A line too long for the reader ends in a
+dim `›`; `w` wraps long lines instead. When the footer is too narrow for every key, it keeps `q`
+and `?` and drops the least needed keys first. With `NO_COLOR` set, `D` runs `delta` without
+colour, keeping the `+`/`-` markers.
 
 ![Animated antty walkthrough: select auth.rs, press d, choose the checkout, read the checkout and HEAD header and the file's activity strip, open a dated recorded edit with its session and tool call, compare HEAD with one read of the file, and inspect the root commit in HEAD's history](demo/file-review.gif)
 

@@ -159,8 +159,8 @@ static GIT: antty::tui::HelpSections = &[
         "Compare & moves",
         &[
             ("d (file row)", "compare one file without typing revisions: recorded changes, uncommitted HEAD → work now, commits from this checkout's HEAD (or pinned/recorded HEAD)"),
-            ("Enter/q (Compare file)", "inspect the selected list item / back one level; result: Tab patch/text, h/l side, w wrap, D delta"),
-            ("strip (Compare file)", "the file's recorded activity in that checkout, in branch lane colours: ▲ selected · █ edit · ○ author unknown · ░ checkout switching · r read · + several records; dim on Git pages, gone there below 113 columns; Frozen while a patch is open"),
+            ("Enter/q (Compare file)", "inspect the selected list item / back one level; recorded patch: w wrap, D delta; Git result: also Tab patch/text, h/l side"),
+            ("strip (Compare file)", "the file's recorded activity in that checkout, in branch lane colours: ▲ selected · █ edit · ○ author unknown · ░ checkout switching · r read, counted only · + several records; dim on Git pages, gone there below 113 columns; Frozen while a patch is open, new records counted first in its legend"),
             (":compare <A> <B>", "pinned drift in the target checkout; each side ref:<revision> or work (bounded capture)"),
             ("Enter (Compare)", "inspect both typed variants and the immutable patch; h/l side, Tab text/patch, w wrap, D delta"),
             ("a (Compare)", "recorded activity on the selected paths: A, B or other (unmatched context)"),

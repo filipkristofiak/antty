@@ -488,7 +488,7 @@ impl App {
             return;
         }
         match delta::event_patch(&self.model, &self.model.events[idx]) {
-            Ok(patch) => self.launch = Some(delta::invocation(patch)),
+            Ok(patch) => self.launch = Some(delta::invocation(patch, self.ui.no_color)),
             Err(msg) => self.ui.flash = Some(msg.into()),
         }
     }

@@ -244,10 +244,17 @@ impl PairPage {
 
     pub fn lines(&self) -> usize {
         match &self.result {
+            // One shown text is A's.
+            Some(Ok(pair)) if one_text(pair) => text_len(PairCursor { side: 0, ..self.cursor }, &pair_text(pair)),
             Some(Ok(pair)) => text_len(self.cursor, &pair_text(pair)),
             _ => 0,
         }
     }
+}
+
+/// The pair shows one text: identical sides, or a work side that was never captured.
+pub fn one_text(pair: &FilePair) -> bool {
+    matches!(pair.status, FileStatus::Identical | FileStatus::OutsideCapture(_))
 }
 
 fn pair_text(pair: &FilePair) -> PairText<'_> {
@@ -355,12 +362,12 @@ fn facts(app: &AppRef, review: &FileReview) -> Option<String> {
     Some(format!("checkout {} · {state}", root_label(app, target.root)))
 }
 
-/// Records that appeared since `patch` opened: counted on its page, never drawn on its strip.
-fn arrivals(app: &AppRef, review: &FileReview, patch: &RecordedPatch) -> String {
+/// Records that appeared since `patch` opened: counted beside its frozen strip, never drawn on it.
+fn arrivals(app: &AppRef, review: &FileReview, patch: &RecordedPatch) -> Option<String> {
     match review.recorded.members(app.model).iter().filter(|key| !patch.members.contains(key)).count() {
-        0 => String::new(),
-        1 => " · 1 new record since opened".into(),
-        n => format!(" · {n} new records since opened"),
+        0 => None,
+        1 => Some("1 new record since opened".into()),
+        n => Some(format!("{n} new records since opened")),
     }
 }
 
@@ -378,8 +385,8 @@ fn view_label(app: &AppRef) -> String {
     if !matches!(app.spec.activity, antty::projection::ActivityScope::All) {
         parts.push(format!("scope {}", super::status::scope_label(app, &app.spec.activity)));
     }
-    if model.action_filter.is_some() {
-        parts.push("filtered actions (F)".into());
+    if let Some(actions) = super::status::filter_label(app) {
+        parts.push(format!("actions {actions} (F)"));
     }
     parts.join(" · ")
 }
@@ -418,13 +425,13 @@ fn recorded_summary(recorded: &Recorded) -> String {
     parts.join(" · ")
 }
 
-/// For Git answers: the recorded edits in view and the newest one, so `unchanged` is read
-/// beside them rather than instead of them.
+/// For Git answers: the recorded edits, the view they come from, and the newest one, so
+/// `unchanged` is read beside them rather than instead of them.
 fn recorded_line(app: &AppRef, recorded: &Recorded) -> Option<String> {
     let newest = *recorded.writes.first()?;
     let branch = event_branch(app, newest).map(|b| format!(" on branch {}", safe(&b))).unwrap_or_default();
     let at = super::history::hms(app.model.events[newest].end);
-    Some(format!("Recorded edits in view: {} · latest {at}{branch}", write_summary(recorded).join(" · ")))
+    Some(format!("Recorded edits ({}): {} · latest {at}{branch}", view_label(app), write_summary(recorded).join(" · ")))
 }
 
 /// How firmly a recorded event's author is established.
@@ -597,7 +604,7 @@ fn group_list_row(app: &AppRef, recorded: &Recorded, group: &[usize], dated: boo
     let what = format!("{day}{}  {action}", parts.time);
     let who = parts.who();
     let whole = format!("{what}  {who}");
-    if whole.width() <= width { ListRow::line(whole) } else { ListRow { text: what, note: Some(who), enabled: true } }
+    if whole.width() <= width { ListRow::line(whole) } else { ListRow { text: what, note: Some(who), enabled: true, plain: false } }
 }
 
 /// The write a call page's `lead` names, and its group.
@@ -670,7 +677,7 @@ const SELECTED_WIDTH: usize = 22;
 const GIT_STRIP_MIN_WIDTH: usize = 113 - 2;
 /// Every glyph the strip can draw besides `▲`, in legend order. `○` and `░` keep the
 /// timeline's `?` for an unassigned branch: here the question is the author.
-const GLYPHS: [(char, &str); 5] = [('█', "edit"), ('○', "author unknown"), ('░', "checkout switching"), ('r', "read"), ('+', "several records")];
+const GLYPHS: [(char, &str); 5] = [('█', "edit"), ('○', "author unknown"), ('░', "checkout switching"), ('r', "read, counted only"), ('+', "several records")];
 
 /// One recorded event as the strip draws it, independent of the model so an open patch can
 /// keep its strip exactly as it opened, lane colour included.
@@ -749,12 +756,12 @@ fn paint(app: &AppRef, review: &FileReview, text: &str, base: Style) -> Line<'st
 
 /// This file's recorded activity in the reviewed checkout on its own time scale over `range`,
 /// each mark at its completion in its branch's lane colour, the `selected` one as `▲`. `label`
-/// says whether it follows the records (`Recorded`) or stays as a patch opened (`Frozen`). The
-/// legend names the dates, zone and selected event, and explains only glyphs the strip shows;
-/// the plot's width never depends on it. Glyphs carry every meaning; `faded` dims the strip,
-/// without a legend, on pages whose answer comes from Git, and drops it below
-/// `GIT_STRIP_MIN_WIDTH`.
-fn strip(marks: &[Mark], range: Option<(Ts, Ts)>, label: &str, selected: Option<String>, faded: bool, width: usize) -> Vec<Line<'static>> {
+/// says whether it follows the records (`Recorded`) or stays as a patch opened (`Frozen`), and
+/// `news` (records since) leads the legend in full brightness. The legend names the dates, zone
+/// and selected event, and explains only glyphs the strip shows; the plot's width never depends
+/// on it. Glyphs carry every meaning; `faded` dims the strip, without a legend, on pages whose
+/// answer comes from Git, and drops it below `GIT_STRIP_MIN_WIDTH`.
+fn strip(marks: &[Mark], range: Option<(Ts, Ts)>, label: &str, selected: Option<String>, news: Option<String>, faded: bool, width: usize) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthStr;
     let style = if faded { Style::default().fg(Color::DarkGray) } else { Style::default() };
     if faded && width < GIT_STRIP_MIN_WIDTH {
@@ -822,17 +829,27 @@ fn strip(marks: &[Mark], range: Option<(Ts, Ts)>, label: &str, selected: Option<
     // `▲` is explained only when something is selected.
     let mut legend: Vec<String> = selected.filter(|_| shown.contains('▲')).map(|s| ellipsis(&format!("▲ {s}"), SELECTED_WIDTH)).into_iter().collect();
     legend.extend(GLYPHS.iter().filter(|(glyph, _)| shown.contains(*glyph)).map(|(glyph, name)| format!("{glyph} {name}")));
+    let dim = Style::default().fg(Color::DarkGray);
+    let news = news.filter(|_| !faded).map(|news| Span::styled(format!("{news} · "), Style::default()));
     if inline {
         // Git pages keep the plot where Recorded pages draw it, without the legend.
-        let tail = if faded { String::new() } else { format!("   {dates} · {}", legend.join(" · ")) };
-        spans.push(Span::styled(format!(" {to}{tail}"), style));
+        if faded {
+            spans.push(Span::styled(format!(" {to}"), style));
+        } else {
+            spans.push(Span::styled(format!(" {to}   "), style));
+            spans.extend(news);
+            spans.push(Span::styled(format!("{dates} · {}", legend.join(" · ")), style));
+        }
         return vec![Line::from(spans)];
     }
     spans.push(Span::styled(format!(" {to} · {dates}"), style));
     if faded {
         return vec![Line::from(spans)];
     }
-    vec![Line::from(spans), Line::styled(ellipsis(&legend.join(" · "), width), Style::default().fg(Color::DarkGray))]
+    // The count of records since opening comes first, so a narrow legend gives up glyphs instead.
+    let lead = news.as_ref().map_or(0, |news| unicode_width::UnicodeWidthStr::width(news.content.as_ref()));
+    let key = Span::styled(ellipsis(&legend.join(" · "), width.saturating_sub(lead)), dim);
+    vec![Line::from(spans), Line::from(news.into_iter().chain([key]).collect::<Vec<_>>())]
 }
 
 /// The recorded event the current page points at: the highlighted write, or the opened patch.
@@ -940,8 +957,8 @@ fn footer(review: &FileReview, page: &Page, width: usize) -> String {
         Page::Pair(pair) => {
             let patch = pair.patch().is_some();
             let mut keys = vec!["j/k scroll"];
-            // Identical sides show one text: there is no side to switch to.
-            let one_text = matches!(&pair.result, Some(Ok(found)) if matches!(found.status, FileStatus::Identical));
+            // One shown text: there is no side to switch to.
+            let one_text = matches!(&pair.result, Some(Ok(found)) if one_text(found));
             if !(patch && pair.cursor.patch) && !one_text {
                 keys.push("h/l side");
             }
@@ -988,16 +1005,18 @@ fn boxed(f: &mut Frame, area: Rect, title: String, footer: &str) -> Rect {
     inner
 }
 
-/// A list row, optionally with a dim second line that explains it.
+/// A list row, optionally with a second line that explains it: dim unless `plain`, where the
+/// explanation is what the choice turns on.
 struct ListRow {
     text: String,
     note: Option<String>,
     enabled: bool,
+    plain: bool,
 }
 
 impl ListRow {
     fn line(text: String) -> Self {
-        Self { text, note: None, enabled: true }
+        Self { text, note: None, enabled: true, plain: false }
     }
 
     /// The row at `width`: the text on one line, the note wrapped under a two-column indent,
@@ -1005,8 +1024,8 @@ impl ListRow {
     fn lines(&self, width: usize, paint: &dyn Fn(&str, Style) -> Line<'static>) -> Vec<Line<'static>> {
         let mut lines = vec![paint(&ellipsis(&self.text, width), Style::default())];
         if let Some(note) = &self.note {
-            let dim = Style::default().fg(Color::DarkGray);
-            lines.extend(antty::tui::wrap_words(note, width.saturating_sub(2).max(1)).into_iter().map(|l| paint(&format!("  {l}"), dim)));
+            let style = if self.plain { Style::default() } else { Style::default().fg(Color::DarkGray) };
+            lines.extend(antty::tui::wrap_words(note, width.saturating_sub(2).max(1)).into_iter().map(|l| paint(&format!("  {l}"), style)));
         }
         lines
     }
@@ -1056,11 +1075,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     let strip = match page {
         _ if !anchored => Vec::new(),
         // An open patch draws the strip it opened with.
-        Page::Patch(patch) => strip(&patch.marks, patch.range, FROZEN_LABEL, Some(patch.crumb.clone()), faded, width),
+        Page::Patch(patch) => strip(&patch.marks, patch.range, FROZEN_LABEL, Some(patch.crumb.clone()), arrivals(app, review, patch), faded, width),
         _ => {
             let marked = marked_event(review);
             let marks = strip_marks(app, review, marked);
-            strip(&marks, review.recorded.range(app.model), STRIP_LABEL, marked.map(|i| event_crumb(app.model, i)), faded, width)
+            strip(&marks, review.recorded.range(app.model), STRIP_LABEL, marked.map(|i| event_crumb(app.model, i)), None, faded, width)
         }
     };
     let [trail, fact, activity, _, heading, body] = Layout::vertical([
@@ -1094,6 +1113,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
                     text: format!("{} · {evidence}", safe(&app.model.roots[choice.root].label)),
                     note: Some(path_name(&app.model.roots[choice.root].path)),
                     enabled: true,
+                    plain: false,
                 }
             }).collect();
             list(f, body, &rows, Some(*selected), &paint);
@@ -1102,10 +1122,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             f.render_widget(Paragraph::new(ellipsis("Each answers its own question; they need not agree", width)), heading);
             let view = view_label(app);
             let rows: Vec<_> = action_rows(review).into_iter().enumerate().map(|(i, row)| match row.disabled {
-                Some(why) => ListRow { text: format!("{} — unavailable", row.label), note: Some(why.to_owned()), enabled: false },
-                // The recorded lens names what this view lets it see.
-                None if i == 0 => ListRow { text: row.label, note: Some(format!("{} In view: {view}", row.source)), enabled: true },
-                None => ListRow { text: row.label, note: Some(row.source), enabled: true },
+                Some(why) => ListRow { text: format!("{} — unavailable", row.label), note: Some(why.to_owned()), enabled: false, plain: false },
+                // Each lens's question stays readable unselected: it is what the choice turns on.
+                None if i == 0 => ListRow { text: row.label, note: Some(format!("{} In view: {view}", row.source)), enabled: true, plain: true },
+                None => ListRow { text: row.label, note: Some(row.source), enabled: true, plain: true },
             }).collect();
             list(f, body, &rows, Some(*selected), &paint);
         }
@@ -1149,7 +1169,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         }
         Page::Patch(patch) => {
             // What happened first; when, who and where under it.
-            let heading_text = format!("Recorded {}{}", patch.heading.action, arrivals(app, review, patch));
+            let heading_text = format!("Recorded {}", patch.heading.action);
             f.render_widget(Paragraph::new(ellipsis(&heading_text, width)), heading);
             let dim = Style::default().fg(Color::DarkGray);
             let when = format!("{} {} {} · {}", patch.heading.day, patch.heading.time, patch.heading.zone, patch.heading.provenance());
@@ -1201,7 +1221,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
                 let reading = if list_state.opening.as_ref().is_some_and(|(_, oid)| *oid == c.oid) { "  · reading parents…" } else { "" };
                 let tips = (!c.branches.is_empty())
                     .then(|| format!("tips of local branches: {}", c.branches.iter().map(|b| safe(b)).collect::<Vec<_>>().join(", ")));
-                ListRow { text: format!("{}{date}  {}{reading}", short(&c.oid), safe(&c.subject)), note: tips, enabled: true }
+                ListRow { text: format!("{}{date}  {}{reading}", short(&c.oid), safe(&c.subject)), note: tips, enabled: true, plain: false }
             }).collect();
             if list_state.has_more {
                 rows.push(ListRow::line(if list_state.pending.is_some() { "Loading more commits…" } else { "More commits" }.into()));
@@ -1279,6 +1299,7 @@ fn render_pair(f: &mut Frame, heading: Rect, body: Rect, wide: bool, page: &Pair
         Some(Ok(pair)) => pair,
     };
     let identical = matches!(pair.status, FileStatus::Identical);
+    let outside = matches!(pair.status, FileStatus::OutsideCapture(_));
     let patch = page.cursor.patch && pair.content.patch.is_some();
     let note = if patch {
         " · patch".to_owned()
@@ -1297,10 +1318,12 @@ fn render_pair(f: &mut Frame, heading: Rect, body: Rect, wide: bool, page: &Pair
     headings.extend(recorded.iter().flat_map(|line| antty::tui::wrap_words(line, width)).map(|l| paint(&l, Style::default())));
     // Kind and mode only when they are part of the answer; an absent side always says so.
     let typed = matches!(&pair.status, FileStatus::Changed(changes) if changes.iter().any(|c| matches!(c, DriftKind::Mode | DriftKind::Type)));
-    // `>` marks the side h/l moves to; a patch or one shared text has none.
-    let sided = !patch && !identical;
+    // `>` marks the side h/l moves to; a patch or one shown text has none.
+    let sided = !patch && !one_text(pair);
     headings.extend([0, 1].map(|i| {
         let variant = match pair.entries[i].as_ref() {
+            // Present on disk but not read: nothing says it is gone.
+            None if outside && i == 1 => ": not captured".to_owned(),
             None => ": absent".to_owned(),
             Some(entry) if typed => format!(": {}", variant_title(Some(entry))),
             Some(_) => String::new(),
@@ -1314,10 +1337,11 @@ fn render_pair(f: &mut Frame, heading: Rect, body: Rect, wide: bool, page: &Pair
     }));
     let [head, text] = Layout::vertical([Constraint::Length(headings.len() as u16), Constraint::Min(0)]).areas(body);
     f.render_widget(Paragraph::new(headings), head);
-    // Sides that match say so once, with the text once.
-    if identical && !patch {
+    // Sides that match say so once, with the text once; a work side never captured leaves A's.
+    if one_text(pair) && !patch {
         let [label, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(text);
-        f.render_widget(Paragraph::new("  A and B · identical text").bold(), label);
+        let label_text = if outside { "  A only · B was not captured, so there is nothing to compare" } else { "  A and B · identical text" };
+        f.render_widget(Paragraph::new(label_text).bold(), label);
         let lines = super::compare::variant_lines(pair.entries[0].as_ref(), &pair.content.sides[0], None, page.cursor.scroll, rest.height);
         f.render_widget(super::compare::reader_text(lines, rest.width, page.cursor.wrap), rest);
         return;

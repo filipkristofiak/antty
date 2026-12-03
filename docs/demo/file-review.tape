@@ -109,7 +109,7 @@ Type "j"
 Sleep 600ms
 Enter
 Wait+Screen@20s /No difference from HEAD in the file read at/
-Wait+Screen@20s /Recorded edits in view: 2 tool calls · 2 watcher changes/
+Wait+Screen@20s /Recorded edits \(all sessions\): 2 tool calls · 2 watcher changes/
 Wait+Screen@20s /not live/
 Sleep 3s
 Type "q"

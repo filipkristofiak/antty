@@ -488,7 +488,7 @@ impl App {
                 }
             }
             Some(Page::Patch(patch)) => match (&patch.patch, key.code) {
-                (Ok(text), KeyCode::Char('D')) => self.launch = Some(crate::delta::invocation(text.clone())),
+                (Ok(text), KeyCode::Char('D')) => self.launch = Some(crate::delta::invocation(text.clone(), self.ui.no_color)),
                 (Err(_), KeyCode::Char('D')) => self.ui.flash = Some("No recorded patch for this change".into()),
                 (Ok(_), KeyCode::Char('w')) => patch.wrap = !patch.wrap,
                 (Ok(text), _) => {
@@ -561,14 +561,15 @@ impl App {
             }
             Some(Page::Pair(pair)) => {
                 let has_patch = pair.patch().is_some();
-                // Identical sides show one text: there is no other side to move to.
-                let one_text = matches!(&pair.result, Some(Ok(found)) if matches!(found.status, antty::compare::FileStatus::Identical));
+                // One shown text, or a patch with no side marker: there is no side to move to.
+                let one_text = matches!(&pair.result, Some(Ok(found)) if review::one_text(found));
+                let sideless = one_text || (pair.cursor.patch && has_patch);
                 match key.code {
                     KeyCode::Char('D') => match pair.patch() {
-                        Some(patch) => self.launch = Some(crate::delta::invocation(patch.to_owned())),
+                        Some(patch) => self.launch = Some(crate::delta::invocation(patch.to_owned(), self.ui.no_color)),
                         None => self.ui.flash = Some(if pair.pending.is_some() { "Reading this path" } else { "No text patch for this pair" }.into()),
                     },
-                    KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right if one_text => {}
+                    KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right if sideless => {}
                     _ => {
                         let max = pair.lines().saturating_sub(1);
                         let page = compare_page(self.layout.reader_area.height, self.layout.reader_area.width, pair.cursor, has_patch);

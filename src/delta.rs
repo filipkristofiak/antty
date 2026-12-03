@@ -138,13 +138,17 @@ pub fn event_patch(model: &Model, e: &FileEvent) -> Result<String, &'static str>
     Ok(format!("--- {label}\n+++ {label}\n{hunks}"))
 }
 
-pub fn invocation(patch: String) -> antty::tui::Invocation {
-    antty::tui::Invocation {
-        program: "delta".into(),
-        args: vec!["--paging".into(), "always".into()],
-        suspend: true,
-        stdin: Some(patch),
+/// `delta` paging `patch`; under `no_color` every style is plain and the `+`/`-` markers stay, so
+/// the diff still reads without colour.
+pub fn invocation(patch: String, no_color: bool) -> antty::tui::Invocation {
+    let mut args: Vec<std::ffi::OsString> = vec!["--paging".into(), "always".into()];
+    if no_color {
+        args.extend(["--syntax-theme", "none", "--keep-plus-minus-markers", "--file-decoration-style", "none", "--hunk-header-decoration-style", "none"].map(Into::into));
+        for style in ["--minus-style", "--plus-style", "--minus-emph-style", "--plus-emph-style", "--minus-non-emph-style", "--plus-non-emph-style", "--zero-style", "--file-style", "--hunk-header-style"] {
+            args.extend([style.into(), "normal".into()]);
+        }
     }
+    antty::tui::Invocation { program: "delta".into(), args, suspend: true, stdin: Some(patch) }
 }
 
 #[cfg(test)]

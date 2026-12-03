@@ -3340,7 +3340,7 @@ mod tests {
         review_write(&mut app, "main.rs", 149, "edit-late", "@@ -1 +1 @@\n-c\n+e\n");
         app.rebuild();
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("· 2 new records since opened") && strip_line(&app) == opened, "{shown}");
+        assert!(shown.contains("│2 new records since opened · ▲") && strip_line(&app) == opened, "the count leads the frozen strip's legend: {shown}");
         // Records disappear (a compaction, a narrower scope): the open patch's strip, marker
         // included, stays as it opened.
         app.model.clear_participant_data(Model::YOU);
@@ -3391,7 +3391,7 @@ mod tests {
         assert!(!shown.contains("unavailable"), "{shown}");
         app.handle_key(key(KeyCode::Enter));
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("No recorded edit to inspect in view (all sessions · filtered actions (F)). HEAD → work now and Commits are still available"), "{shown}");
+        assert!(shown.contains("No recorded edit to inspect in view (all sessions · actions read (F)). HEAD → work now and Commits are still available"), "{shown}");
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
@@ -3541,6 +3541,24 @@ mod tests {
         app.handle_key(key(KeyCode::Char(if before == 0 { 'l' } else { 'h' })));
         assert_eq!(side(&app), before, "h/l have no other text to move to");
         assert!(shown.contains("checkout repo · detached HEAD @ aaaaaaa · moved since opened"), "a later HEAD read updates the header: {shown}");
+        app.handle_key(key(KeyCode::Char('q')));
+
+        // Present on disk but excluded from the capture: never `absent`, and one text to read.
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::InspectFile { request_id: excluded, .. } = rx.try_recv().unwrap() else { panic!("pair request") };
+        let none = Arc::new(ContentState::Absent);
+        let pair = FilePair {
+            rel: "main.rs".into(),
+            endpoints: [FileEndpoint::Head(HeadState::Detached(oid('a'))), FileEndpoint::Work { captured_at: ts(9) }],
+            entries: [None, None],
+            status: FileStatus::OutsideCapture("ignored or excluded"),
+            content: PairContent { sides: [none.clone(), none], patch: None, patch_note: "" },
+        };
+        assert!(app.handle_git_result(excluded, Ok(GitAnswer::FilePair(Arc::new(pair)))));
+        let shown = screen(&app);
+        let b = shown.lines().find(|l| l.contains("B work captured")).expect("B endpoint");
+        assert!(b.contains(": not captured") && !b.contains("absent"), "{shown}");
+        assert!(shown.contains("A only · B was not captured") && !shown.contains("h/l side"), "{shown}");
         app.handle_key(key(KeyCode::Char('q')));
 
         app.handle_key(key(KeyCode::Char('j')));

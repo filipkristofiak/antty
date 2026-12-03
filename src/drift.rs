@@ -179,7 +179,7 @@ impl App {
             KeyCode::Char('e') => self.ui.flash = Some(READ_ONLY.into()),
             KeyCode::Char('D') => {
                 if let Some(patch) = pair.patch_text() {
-                    self.launch = Some(crate::delta::invocation(patch.to_owned()));
+                    self.launch = Some(crate::delta::invocation(patch.to_owned(), self.ui.no_color));
                 } else {
                     self.ui.flash = Some(if pair.pending.is_some() { "Loading pinned content" } else { "No pinned text patch" }.into());
                 }

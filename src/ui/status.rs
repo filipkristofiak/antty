@@ -46,31 +46,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     }
     // An applied action filter changes what every row shows, so like the stats state it keeps
     // its width instead of being clipped with the right-hand status text.
-    let mut filtered = String::new();
-    if let Some(filter) = &app.model.action_filter {
-        filtered.push_str(" · filter:");
-        let mut tools: Vec<_> = filter.fs_during.iter().map(String::as_str).collect();
-        tools.sort_unstable();
-        let keys = Action::ALL
-            .into_iter()
-            .filter(|a| filter.actions.contains(a))
-            .map(ActionKey::Fixed)
-            .chain(tools.into_iter().map(ActionKey::FsDuring));
-        let label_start = filtered.len();
-        for key in keys {
-            if filtered.len() != label_start {
-                filtered.push(',');
-            }
-            filtered.push_str(&label(key));
-        }
-        if filtered.len() == label_start {
-            filtered.push_str("none");
-        }
-        if filter.scripts_only {
-            filtered.push_str(",+scripts");
-        }
-        filtered.push_str(" (F)");
-    }
+    let filtered = filter_label(app).map_or_else(String::new, |actions| format!(" · filter:{actions} (F)"));
     if app.ui.view_mode() == super::Mode::FileReview {
         // The review's header names its checkout and scope; timeline telemetry would compete
         // with it. Notices and an applied filter still change what the review shows.
@@ -148,6 +124,28 @@ pub(super) fn scope_label(app: &AppRef, scope: &antty::projection::ActivityScope
         ActivityScope::Unknown => "unknown / uncertain".into(),
         ActivityScope::Outside(base) => format!("outside {}", scope_label(app, base)),
     }
+}
+
+/// The actions an applied filter keeps (`write,fs`, `none`, `+scripts`), or `None` when every
+/// action shows.
+pub(super) fn filter_label(app: &AppRef) -> Option<String> {
+    let filter = app.model.action_filter.as_ref()?;
+    let mut tools: Vec<_> = filter.fs_during.iter().map(String::as_str).collect();
+    tools.sort_unstable();
+    let mut keys: Vec<String> = Action::ALL
+        .into_iter()
+        .filter(|a| filter.actions.contains(a))
+        .map(ActionKey::Fixed)
+        .chain(tools.into_iter().map(ActionKey::FsDuring))
+        .map(label)
+        .collect();
+    if keys.is_empty() {
+        keys.push("none".into());
+    }
+    if filter.scripts_only {
+        keys.push("+scripts".into());
+    }
+    Some(keys.join(","))
 }
 
 /// The tree source. With several checkouts a pin names the checkout it replaces, and the

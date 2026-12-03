@@ -8,7 +8,7 @@ plus let-chains, used in `src/dirs.rs`).
 ## Install
 
 ```
-cargo install --locked --git https://github.com/filipkristofiak/antty --tag v0.2.27
+cargo install --locked --git https://github.com/filipkristofiak/antty --tag v0.4.27
 ```
 
 This installs two binaries into `~/.cargo/bin`: `antty` (one project's timeline) and `formi` (an overview of every project with coding-agent sessions); make sure that directory is on `PATH`. `--locked` builds with the shipped `Cargo.lock`, the dependency versions CI tested.

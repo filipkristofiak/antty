@@ -9,11 +9,14 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde_json::Value;
 
+use crate::context::{ContentFacts, ContentState, TimeEvidence};
 use crate::model::{
-    EventDetail, FileEvent, Model, ParticipantId, ParticipantKind, Pending, Prompt, Scope, Session, TouchKind,
-    TouchSource, Ts,
+    EventDetail, Model, ParticipantId, ParticipantKind, Pending, Prompt, Scope, Session, TouchKind, TouchSource, Ts,
 };
-use crate::parse::{locate, mcp_label, parse_ts_iso, push_mcp_event, push_raw_interval, split_mcp_name};
+use crate::parse::{
+    TranscriptOp, entry_time, full_text, interval_evidence, locate, locating_cwd, mcp_label, push_mcp_event,
+    push_raw_interval, recorded_cwd, remember_entry, split_mcp_name, timestamp, write_detail,
+};
 use crate::sessions::{SessionFile, is_dotfile, is_jsonl};
 use crate::shell::{ShellCall, push_shell};
 
@@ -110,7 +113,7 @@ pub fn ensure_participant(model: &mut Model, file: &Path, project_dir: &Path) ->
             Some(main),
         );
     }
-    let id = model.get_or_create_participant(file, ParticipantKind::Main, "main".to_string(), None, None);
+    let id = model.get_or_create_participant(file, ParticipantKind::Main, "agent".to_string(), None, None);
     let idx = model.sessions.len();
     model.sessions.push(Session {
         file: file.to_path_buf(),
@@ -128,7 +131,7 @@ pub fn ensure_participant(model: &mut Model, file: &Path, project_dir: &Path) ->
 
 /// Ingest one Claude Code jsonl record from `who`'s file. Unknown record types are no-ops.
 pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value) {
-    let ts = v.get("timestamp").and_then(|x| x.as_str()).and_then(parse_ts_iso);
+    let ts = entry_time(v);
     let is_main = model.participants[who.0].kind == ParticipantKind::Main;
     let session_idx = model.participants[who.0].session;
     if let Some(s) = session_idx {
@@ -160,14 +163,12 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value) {
                 model.sessions[s].title = t.to_string();
             }
         }
-        ("assistant", _) => {
-            if let Some(ts) = ts {
-                ingest_assistant(model, who, v, ts);
-            }
-        }
-        ("user", _) => {
-            if let Some(ts) = ts {
-                ingest_user(model, who, v, ts);
+        ("assistant" | "user", _) => {
+            let time = timestamp(ts, || model.last_entry_ts.get(&who.0).map_or_else(chrono::Utc::now, |(at, _)| *at));
+            if v["type"] == "assistant" {
+                ingest_assistant(model, who, v, time);
+            } else {
+                ingest_user(model, who, v, time);
             }
         }
         _ => {}
@@ -198,14 +199,14 @@ fn claude_tool_name(tool: &str) -> std::borrow::Cow<'_, str> {
 
 /// Assistant records carry no completion time, so the time since the previous user/assistant
 /// entry counts as generation activity.
-fn ingest_assistant(model: &mut Model, who: ParticipantId, v: &Value, ts: Ts) {
-    let prev = model.last_entry_ts.get(&who.0).copied();
-    if let Some(prev) = prev
-        && prev < ts
+fn ingest_assistant(model: &mut Model, who: ParticipantId, v: &Value, time: (Ts, TimeEvidence)) {
+    let (ts, time_evidence) = time;
+    if let Some(prev) = model.last_entry_ts.get(&who.0).copied()
+        && prev.0 < ts
     {
-        push_raw_interval(model, who, prev, ts);
+        push_raw_interval(model, who, prev.0, ts, interval_evidence(prev, time));
     }
-    model.last_entry_ts.insert(who.0, prev.map_or(ts, |p| p.max(ts)));
+    remember_entry(model, who, time);
     let Some(blocks) = content_blocks(v) else { return };
     for block in blocks {
         if block.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
@@ -217,22 +218,22 @@ fn ingest_assistant(model: &mut Model, who: ParticipantId, v: &Value, ts: Ts) {
             continue;
         }
         let tool = block.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        model.record_tool_call(who, id, &claude_tool_name(&tool), ts);
+        let cwd = recorded_cwd(&[&block["input"], block, v]);
+        model.record_tool_call(who, id, &claude_tool_name(&tool), ts, time_evidence, cwd.clone());
         let args = block.get("input").cloned().unwrap_or(Value::Null);
         if tool == "Bash" {
             let input = args.get("command").and_then(Value::as_str).unwrap_or("").to_string();
-            model.open_window(who, id, "bash".into(), ts, input);
+            model.open_window(who, id, "bash".into(), ts, input, time_evidence, cwd.clone());
         } else if tool.starts_with("mcp__") {
             let (server, name) = split_mcp_name(&tool);
-            model.open_window(who, id, mcp_label(&server, &name), ts, args.to_string());
+            model.open_window(who, id, mcp_label(&server, &name), ts, args.to_string(), time_evidence, cwd.clone());
         }
-        model.pending_tools.insert(key, Pending { tool, args, start: ts });
+        model.pending_tools.insert(key, Pending { tool, args, start: ts, time_evidence, cwd });
     }
 }
 
-fn ingest_user(model: &mut Model, who: ParticipantId, v: &Value, ts: Ts) {
-    let last = model.last_entry_ts.entry(who.0).or_insert(ts);
-    *last = (*last).max(ts);
+fn ingest_user(model: &mut Model, who: ParticipantId, v: &Value, time: (Ts, TimeEvidence)) {
+    remember_entry(model, who, time);
 
     let content = v.get("message").and_then(|m| m.get("content"));
     if let Some(blocks) = content.and_then(|c| c.as_array()) {
@@ -242,7 +243,7 @@ fn ingest_user(model: &mut Model, who: ParticipantId, v: &Value, ts: Ts) {
             // `toolUseResult` is record-level, so it only belongs to a lone result block.
             let tur = if results.len() == 1 { v.get("toolUseResult") } else { None };
             for block in results {
-                ingest_tool_result(model, who, block, tur, ts);
+                ingest_tool_result(model, who, block, tur, time);
             }
             return;
         }
@@ -273,7 +274,7 @@ fn ingest_user(model: &mut Model, who: ParticipantId, v: &Value, ts: Ts) {
     if text.is_empty() || text.starts_with('<') {
         return;
     }
-    model.prompts.push(Prompt { at: ts, session });
+    model.prompts.push(Prompt { at: time.0, session, time_evidence: time.1 });
 }
 
 /// Hunks of a `structuredPatch` rendered as unified-diff text; empty if absent.
@@ -292,54 +293,60 @@ fn patch_text(sp: Option<&Value>) -> String {
     out
 }
 
-/// Replay `(old, new, replace_all)` edits over `original`, as Claude Code's Edit/MultiEdit do.
-fn apply_edits(original: &str, edits: &[(String, String, bool)]) -> String {
-    let mut s = original.to_string();
-    for (old, new, replace_all) in edits {
+/// Derive full text only from the original file and a complete, applicable edit recipe.
+fn apply_edits(original: &str, input: &Value, multi: bool) -> Option<String> {
+    let edits = if multi { input.get("edits")?.as_array()?.as_slice() } else { std::slice::from_ref(input) };
+    if edits.is_empty() {
+        return None;
+    }
+    let mut text = original.to_owned();
+    for edit in edits {
+        let old = edit.get("old_string")?.as_str()?;
+        let new = edit.get("new_string")?.as_str()?;
         if old.is_empty() {
-            // Edit with an empty `old_string` creates an empty file's content.
-            if s.is_empty() {
-                s = new.clone();
+            if !text.is_empty() {
+                return None;
             }
-        } else if *replace_all {
-            s = s.replace(old.as_str(), new);
+            text.push_str(new);
+        } else if !text.contains(old) {
+            return None;
+        } else if edit.get("replace_all").and_then(Value::as_bool) == Some(true) {
+            text = text.replace(old, new);
         } else {
-            s = s.replacen(old.as_str(), new, 1);
+            text = text.replacen(old, new, 1);
         }
     }
-    s
+    Some(text)
 }
 
-fn edit_triple(e: &Value) -> (String, String, bool) {
-    let s = |k: &str| e.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-    (s("old_string"), s("new_string"), e.get("replace_all").and_then(|x| x.as_bool()).unwrap_or(false))
-}
-
-fn ingest_tool_result(model: &mut Model, who: ParticipantId, block: &Value, tur: Option<&Value>, end: Ts) {
-    let Some(id) = block.get("tool_use_id").and_then(|x| x.as_str()) else { return };
+fn ingest_tool_result(
+    model: &mut Model,
+    who: ParticipantId,
+    block: &Value,
+    tur: Option<&Value>,
+    (end, end_evidence): (Ts, TimeEvidence),
+) {
+    let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else { return };
     let Some(pending) = model.pending_tools.remove(&(who.0, id.to_string())) else { return };
-    push_raw_interval(model, who, pending.start, end);
-    model.close_window(who, id, end);
-    let file_cwd = model.participants[who.0]
-        .session
-        .map(|s| model.sessions[s].cwd.clone())
-        .filter(|c| !c.as_os_str().is_empty())
-        .unwrap_or_else(|| model.roots[0].path.clone());
+    let end = if end_evidence == TimeEvidence::Fallback { pending.start } else { end };
+    let start = if pending.time_evidence == TimeEvidence::Fallback { end } else { pending.start };
+    let time_evidence = interval_evidence((start, pending.time_evidence), (end, end_evidence));
+    let operation = TranscriptOp { who, id: Some(id), start, end, time_evidence };
+    push_raw_interval(model, who, start, end, time_evidence);
+    model.close_window(who, id, end, time_evidence);
+    let file_cwd = locating_cwd(model, who, pending.cwd.as_deref()).to_path_buf();
     if pending.tool == "Bash"
         && let Some(script) = pending.args.get("command").and_then(Value::as_str)
     {
-        crate::remote::push_inferred(model, who, id, script, pending.start, end);
+        crate::remote::push_inferred(model, operation, script);
         push_shell(
             model,
-            who,
             ShellCall {
-                id,
+                operation,
                 script,
                 cwd: &file_cwd,
                 label: pending.args.get("description").and_then(Value::as_str).unwrap_or_default(),
                 assigns: &[],
-                start: pending.start,
-                end,
             },
         );
     }
@@ -348,76 +355,62 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, block: &Value, tur:
     }
     if pending.tool.starts_with("mcp__") {
         let (server, tool) = split_mcp_name(&pending.tool);
-        push_mcp_event(model, who, id, &server, &tool, pending.start, end);
+        push_mcp_event(model, operation, &server, &tool);
         return;
     }
 
     let input = &pending.args;
     let in_str = |k: &str| input.get(k).and_then(|x| x.as_str());
     let tur_str = |k: &str| tur.and_then(|t| t.get(k)).and_then(|x| x.as_str());
-    let start = pending.start;
-    let event = |rel: PathBuf, scope: Scope, kind: TouchKind, tool: &str, detail: EventDetail| FileEvent {
-        who,
-        rel,
-        scope,
-        kind,
-        source: TouchSource::Tool(tool.to_string()),
-        start,
-        end,
-        tool_call_id: Some(id.to_string()),
-        detail,
+    let event = |rel, scope, kind, tool: &str, detail| {
+        operation.event(rel, scope, kind, TouchSource::Tool(tool.to_owned()), detail)
+    };
+    let original = tur_str("originalFile");
+    let before = || {
+        original
+            .map(|text| full_text(Some(text)))
+            .or_else(|| (tur_str("type") == Some("create")).then_some(ContentState::Absent))
+    };
+    let write = |rel, scope, tool, after| {
+        let diff = patch_text(tur.and_then(|t| t.get("structuredPatch")));
+        let detail = write_detail(&after, Some(diff));
+        let mut event = event(rel, scope, TouchKind::Write, tool, detail);
+        event.content = Some(ContentFacts { before: before(), after });
+        event
     };
 
     match pending.tool.as_str() {
         "Read" => {
             let Some(path) = in_str("file_path") else { return };
             let Some((scope, rel)) = locate(model, who, path, &file_cwd) else { return };
-            model.events.push(event(rel, scope, TouchKind::Read, "read", EventDetail::None));
+            model.push_event(event(rel, scope, TouchKind::Read, "read", EventDetail::None));
         }
         "Write" => {
             let Some(path) = tur_str("filePath").or_else(|| in_str("file_path")) else { return };
             let Some((scope, rel)) = locate(model, who, path, &file_cwd) else { return };
-            let content = in_str("content").or_else(|| tur_str("content")).unwrap_or("").to_string();
-            let detail = if let Some(original) = tur_str("originalFile") {
-                model.record_snapshot(scope, &rel, start, original.to_string());
-                model.record_snapshot(scope, &rel, end, content.clone());
-                let diff = patch_text(tur.and_then(|t| t.get("structuredPatch")));
-                EventDetail::Diff(if diff.is_empty() { crate::snapshot::unified(original, &content) } else { diff })
-            } else {
-                model.record_snapshot(scope, &rel, end, content.clone());
-                EventDetail::Written { content }
-            };
-            model.events.push(event(rel, scope, TouchKind::Write, "write", detail));
+            let after = full_text(tur_str("content").or_else(|| in_str("content")));
+            model.push_event(write(rel, scope, "write", after));
         }
         "Edit" | "MultiEdit" => {
             let Some(path) = tur_str("filePath").or_else(|| in_str("file_path")) else { return };
             let Some((scope, rel)) = locate(model, who, path, &file_cwd) else { return };
-            let edits: Vec<(String, String, bool)> = if pending.tool == "Edit" {
-                vec![edit_triple(input)]
+            let after = if let Some(new) = tur_str("newText") {
+                full_text(Some(new))
             } else {
-                input.get("edits").and_then(|x| x.as_array()).into_iter().flatten().map(edit_triple).collect()
+                let base = original.or_else(|| (tur_str("type") == Some("create")).then_some(""));
+                base.and_then(|text| apply_edits(text, input, pending.tool == "MultiEdit"))
+                    .map_or_else(|| full_text(None), |text| ContentState::Text(text.into()))
             };
-            let snapshots = tur_str("originalFile").map(|original| (original, apply_edits(original, &edits)));
-            if let Some((original, new)) = &snapshots {
-                model.record_snapshot(scope, &rel, start, original.to_string());
-                model.record_snapshot(scope, &rel, end, new.clone());
-            }
-            let mut diff = patch_text(tur.and_then(|t| t.get("structuredPatch")));
-            if diff.is_empty()
-                && let Some((original, new)) = &snapshots
-            {
-                diff = crate::snapshot::unified(original, new);
-            }
-            model.events.push(event(rel, scope, TouchKind::Write, "edit", EventDetail::Diff(diff)));
+            model.push_event(write(rel, scope, "edit", after));
         }
         "NotebookEdit" => {
             let Some(path) = in_str("notebook_path") else { return };
             let Some((scope, rel)) = locate(model, who, path, &file_cwd) else { return };
-            model.events.push(event(rel, scope, TouchKind::Write, "edit", EventDetail::None));
+            model.push_event(write(rel, scope, "edit", full_text(None)));
         }
         "WebFetch" => {
             let Some(url) = in_str("url") else { return };
-            model.events.push(event(PathBuf::from(url), Scope::WebFetch, TouchKind::Read, "read", EventDetail::None));
+            model.push_event(event(PathBuf::from(url), Scope::WebFetch, TouchKind::Read, "read", EventDetail::None));
         }
         "WebSearch" => {
             let Some(query) = in_str("query") else { return };
@@ -435,7 +428,7 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, block: &Value, tur:
                     Some((title.to_string(), url.to_string()))
                 })
                 .collect();
-            model.events.push(event(
+            model.push_event(event(
                 PathBuf::from(query),
                 Scope::WebSearch,
                 TouchKind::Read,
@@ -450,6 +443,7 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, block: &Value, tur:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parse::parse_ts_iso;
     use serde_json::json;
 
     fn t(s: &str) -> Ts {
@@ -541,8 +535,11 @@ mod tests {
             other => panic!("expected a diff, got {other:?}"),
         }
         assert_eq!(
-            model.snapshots[0][Path::new("a.rs")],
-            vec![(t("05.000"), "old\n".to_string()), (t("06.000"), "new\n".to_string())]
+            e.content,
+            Some(ContentFacts {
+                before: Some(ContentState::Text("old\n".into())),
+                after: ContentState::Text("new\n".into())
+            })
         );
 
         assert_eq!(model.tool_windows.len(), 1);
@@ -687,7 +684,7 @@ mod tests {
         let [inline, write] = model.events.as_slice() else { panic!("expected one inline script and one shell write") };
         assert_eq!(inline.source, TouchSource::Tool("inline".into()));
         assert!(inline.rel.file_name().unwrap().to_str().unwrap().ends_with(" Probe.py"));
-        assert!(matches!(&inline.detail, EventDetail::Written { content } if content == "x\n"));
+        assert!(matches!(&inline.detail, EventDetail::Written { content } if &**content == "x\n"));
         assert_eq!(write.source, TouchSource::Tool("shell".into()));
         assert_eq!(write.scope, Scope::Project(0));
         assert_eq!(write.rel, Path::new("notes.txt"));

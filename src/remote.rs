@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use crate::model::{EventDetail, FileEvent, Model, ParticipantId, Scope, TouchKind, TouchSource, Ts};
+use crate::model::{EventDetail, Model, Scope, TouchKind, TouchSource};
+use crate::parse::TranscriptOp;
 use crate::shell::{basename, commands, unwrap_prefixes};
 
 /// Remote targets, deduplicated by target and access kind in first-seen order.
@@ -12,19 +13,15 @@ pub fn targets(script: &str) -> Vec<(String, TouchKind)> {
     found
 }
 
-pub(crate) fn push_inferred(model: &mut Model, who: ParticipantId, id: &str, script: &str, start: Ts, end: Ts) {
+pub(crate) fn push_inferred(model: &mut Model, operation: TranscriptOp<'_>, script: &str) {
     for (rel, kind) in targets(script) {
-        model.events.push(FileEvent {
-            who,
-            rel: PathBuf::from(rel),
-            scope: Scope::Remote,
+        model.push_event(operation.event(
+            PathBuf::from(rel),
+            Scope::Remote,
             kind,
-            source: TouchSource::Inferred,
-            start,
-            end,
-            tool_call_id: Some(id.into()),
-            detail: EventDetail::None,
-        });
+            TouchSource::Inferred,
+            EventDetail::None,
+        ));
     }
 }
 

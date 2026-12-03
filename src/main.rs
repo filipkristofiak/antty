@@ -1,14 +1,22 @@
 mod cli;
+mod commands;
 mod delta;
+mod drift;
 mod editor;
+mod file_review;
+mod historical;
 mod keys;
 mod ui;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use antty::context::ObservationBatch;
+use antty::context_log::{self, WatchRecord};
 use antty::filter::{Action, ActionFilter, ActionKey, action_key};
+use antty::git::{self, Observer, ObserverCommand};
 use antty::{attrib, disk, index, model, search, sessions, timeline, tree, watch, worktree};
 use crossterm::event::{self, Event, KeyEventKind};
 use ratatui::layout::Rect;
@@ -18,46 +26,49 @@ use cli::Args;
 use model::{Model, Ts};
 use sessions::{Harness, Msg};
 use timeline::View;
-use tree::{Row, Tree};
+use tree::{FilesSource, NodeKey, Row, Tree};
 use ui::{ActionRow, AppRef, Mode, UiState};
 
-/// Earliest/latest timestamp for fit, restricted to matching events when filtered.
-fn model_time_range(model: &Model) -> Option<(Ts, Ts)> {
-    if model.action_filter.is_some() {
-        return model
-            .events
-            .iter()
-            .filter(|e| model.event_visible(e))
-            .map(|e| (e.start, e.end))
-            .reduce(|(min, max), (start, end)| (min.min(start), max.max(end)));
-    }
+use antty::git::TreeEntry;
+use antty::projection::{ActivityProjection, ProjectionSpec, TreeSource};
+
+/// Earliest/latest timestamp for fit. Filtered or scoped views use only their own activity;
+/// the default view also spans whole sessions.
+fn model_time_range(model: &Model, projection: &ActivityProjection) -> Option<(Ts, Ts)> {
     let mut min: Option<Ts> = None;
     let mut max: Option<Ts> = None;
-    let bump = |t: Ts, min: &mut Option<Ts>, max: &mut Option<Ts>| {
-        *min = Some(min.map_or(t, |m| m.min(t)));
-        *max = Some(max.map_or(t, |m| m.max(t)));
+    let mut bump = |t: Ts| {
+        min = Some(min.map_or(t, |m| m.min(t)));
+        max = Some(max.map_or(t, |m| m.max(t)));
     };
-    for s in &model.sessions {
-        bump(s.start, &mut min, &mut max);
-        if let Some(e) = s.end {
-            bump(e, &mut min, &mut max);
+    for (_, e) in projection.visible_events(model) {
+        bump(e.start);
+        bump(e.end);
+    }
+    if model.action_filter.is_none() {
+        for s in projection.spans(model) {
+            bump(s.start);
+            bump(s.end);
+        }
+        for (i, p) in model.prompts.iter().enumerate() {
+            if projection.prompt(i) {
+                bump(p.at);
+            }
+        }
+        if projection.is_unrestricted() {
+            for s in &model.sessions {
+                bump(s.start);
+                if let Some(e) = s.end {
+                    bump(e);
+                }
+            }
+            for e in &model.events {
+                bump(e.start);
+                bump(e.end);
+            }
         }
     }
-    for e in &model.events {
-        bump(e.start, &mut min, &mut max);
-        bump(e.end, &mut min, &mut max);
-    }
-    for s in &model.spans {
-        bump(s.start, &mut min, &mut max);
-        bump(s.end, &mut min, &mut max);
-    }
-    for p in &model.prompts {
-        bump(p.at, &mut min, &mut max);
-    }
-    match (min, max) {
-        (Some(a), Some(b)) => Some((a, b)),
-        _ => None,
-    }
+    min.zip(max)
 }
 
 /// Scroll a `height`-row viewport over `len` rows by `delta`, returning `(scroll, selected)`.
@@ -88,8 +99,15 @@ fn nth_activity(times: &[Ts], cursor: Ts, forward: bool, n: usize) -> Option<Ts>
     }
 }
 
+fn linked_worktrees(model: &Model) -> Vec<bool> {
+    model.roots.iter().map(|root| git::is_linked_worktree(&root.path)).collect()
+}
+
 struct App {
     model: Model,
+    /// Linked Git checkout flags in model-root order, sampled at startup.
+    linked_worktrees: Vec<bool>,
+    branches: antty::branches::BranchIndex,
     tree: Tree,
     rows: Vec<Row>,
     view: View,
@@ -105,17 +123,37 @@ struct App {
     disk_tx: Option<mpsc::Sender<usize>>,
     walk_pending: std::collections::HashSet<usize>,
     walk_stale: std::collections::HashSet<usize>,
-    pending_seed: Option<(Ts, Vec<(std::path::PathBuf, String)>)>,
+    observer: Option<Observer>,
+    observer_roots: Vec<(std::path::PathBuf, Vec<std::path::PathBuf>)>,
+    pending_observations: Vec<ObservationBatch>,
+    startup_watch_records: Vec<WatchRecord>,
     needs_rebuild: bool,
+    branch_hint_shown: bool,
+    /// A live observer batch has been applied; the branch-lane hint waits for one.
+    observations_applied: bool,
     state_dir: std::path::PathBuf,
     index_spec: index::Spec,
     tx: mpsc::SyncSender<Msg>,
+    /// What the views show; the default is today's whole working tree and all activity.
+    spec: ProjectionSpec,
+    projection: ActivityProjection,
+    /// The committed tree behind `TreeSource::Pinned`, once resolved.
+    pinned: Option<std::sync::Arc<Vec<TreeEntry>>>,
+    git_tx: Option<mpsc::Sender<antty::git::GitRequest>>,
+    /// Latest request per operation; superseded replies are ignored.
+    git_pending: Option<(u64, ui::GitOp)>,
+    git_next: u64,
+    /// Checkout root that `:scope ref`, `:tree` and `:edit-live` target; `:checkout` changes it.
+    target: usize,
+    /// `:history` state; the requested instant itself lives in `spec.history`.
+    history: Option<ui::history::HistoryState>,
 }
 
 impl App {
     fn rebuild(&mut self) {
         self.needs_rebuild = false;
         let row = self.selected_row();
+        let branch_key = self.selected_branch_key(row);
         // A `Row::Node` index is only stable within the current tree; capture its `key` (stable
         // across a rebuild, unlike the index `Tree::build` reassigns) so the selection can be
         // relocated by identity afterward. Participant/Section rows need no such translation.
@@ -123,19 +161,142 @@ impl App {
             Some(Row::Node(idx)) => Some(self.tree.nodes[idx].key.clone()),
             _ => None,
         };
+        let shown_before = self.history.as_ref().and_then(|h| h.shown.as_ref().map(|s| s.at));
+        self.sync_history();
         self.model.recolor();
-        self.tree = Tree::build(&self.model, self.ui.files_view);
-        self.view.set_activity(timeline::visible_activity(&self.model));
+        self.rebuild_projection();
+        self.branches.refresh(&self.model);
+        self.maybe_branch_hint();
+        self.tree = self.build_tree();
+        self.ui.invalidate_context();
+        self.view.set_activity(timeline::visible_activity(&self.model, &self.projection));
         // A background data refresh, not a cursor movement: recompute `auto_open` from the
         // *existing* `auto_focus` (see `refresh_rows`) rather than re-deriving it from `row` —
         // otherwise every incoming tail line while parked on a session row would undo a `zM`
         // that had just cleared it.
-        self.ui.expand.refresh_auto_open(&self.model, &self.tree);
+        self.ui.expand.refresh_auto_open(&self.model, &self.tree, &self.projection);
         let relocated_row = match row {
-            Some(Row::Node(_)) => node_key.as_deref().and_then(|k| self.tree.find_by_key(k)).map(Row::Node),
+            _ if self.history.is_some()
+                && (matches!(row, Some(Row::Node(_))) || self.history.as_ref().is_some_and(|h| h.want.is_some())) =>
+            {
+                let restore = self
+                    .history
+                    .as_mut()
+                    .and_then(|h| h.want.take())
+                    .filter(|(_, placed)| *placed == row)
+                    .map(|(k, _)| k);
+                let key = restore.or(node_key);
+                let exact = key
+                    .as_ref()
+                    .and_then(|k| self.tree.find_by_key(k))
+                    .filter(|&i| !self.tree.nodes[i].activity_only)
+                    .map(Row::Node);
+                let relocated = exact
+                    .or_else(|| {
+                        let to = self.spec.history.as_ref()?.at;
+                        self.history_relocate(key.as_ref()?, shown_before.unwrap_or(to), to)
+                    })
+                    .or(row.filter(|r| !matches!(r, Row::Node(_))));
+                let current = self.history.as_ref().zip(self.spec.history.as_ref()).is_some_and(|(h, s)| h.current(s));
+                if exact.is_none()
+                    && !current
+                    && let (Some(h), Some(key)) = (self.history.as_mut(), key)
+                {
+                    h.want = Some((key, relocated));
+                }
+                relocated
+            }
+            Some(Row::Branch(_)) => self.relocate_branch(branch_key.as_ref()),
+            Some(Row::Node(_)) => node_key.as_ref().and_then(|k| self.tree.find_by_key(k)).map(Row::Node),
             other => other,
         };
         self.finish_row_update(relocated_row);
+        self.refresh_file_review();
+    }
+
+    fn rebuild_projection(&mut self) {
+        let (checkout, cutoff) = match &self.spec.history {
+            Some(spec) => (Some(&spec.checkout), Some(spec.at)),
+            None => (None, None),
+        };
+        self.projection = ActivityProjection::build(&self.model, &self.spec.activity, checkout, cutoff, self.idle_gap);
+        self.refresh_drift();
+    }
+
+    /// Checkout index a pinned source replaces, when one is active and resolved.
+    fn pinned_root(&self) -> Option<usize> {
+        if let Some(spec) = &self.spec.history {
+            return self.model.checkout_root(&spec.checkout);
+        }
+        match &self.spec.source {
+            TreeSource::Pinned { checkout, .. } => self.model.checkout_root(checkout),
+            TreeSource::Working => None,
+        }
+    }
+
+    fn build_tree(&self) -> Tree {
+        let shown = self.history.as_ref().and_then(|h| h.shown.as_ref()).map_or(&[][..], |s| s.entries.as_slice());
+        let source = match (self.pinned_root(), &self.pinned) {
+            (Some(root), _) if self.spec.history.is_some() => FilesSource::Historical { root, entries: shown },
+            (Some(root), Some(entries)) => FilesSource::Pinned { root, entries },
+            _ => FilesSource::Working,
+        };
+        let mut tree = Tree::build(&self.model, self.ui.files_view, &self.projection, source);
+        tree.branches = antty::branches::BranchBand::build(
+            &self.model,
+            &self.branches,
+            &self.projection,
+            self.ui.files_view,
+            &tree.nodes,
+        );
+        tree
+    }
+
+    fn selected_branch_key(&self, row: Option<Row>) -> Option<antty::branches::LaneKey> {
+        let Some(Row::Branch(i)) = row else { return None };
+        self.tree.branches.lanes.get(i).map(|lane| lane.key.clone())
+    }
+
+    fn relocate_branch(&self, key: Option<&antty::branches::LaneKey>) -> Option<Row> {
+        Some(
+            key.and_then(|key| self.tree.branches.equivalent(key, self.target))
+                .map_or(Row::Section("branches"), Row::Branch),
+        )
+    }
+
+    fn maybe_branch_hint(&mut self) {
+        // A live observer's first batch can land after loading settles; wait for it.
+        if !self.branch_hint_shown
+            && self.ui.loading.is_none()
+            && self.ui.expand.show_branches
+            && (self.observer.is_none() || self.observations_applied)
+            && !self.branches.has_mapped_context(&self.model)
+            && self.ui.status_extra.is_none()
+            && self.ui.flash.is_none()
+            && self.projection.visible_events(&self.model).any(|(_, e)| matches!(e.scope, model::Scope::Project(_)))
+        {
+            self.branch_hint_shown = true;
+            self.ui.flash = Some("branch lanes need recorded checkout context".into());
+        }
+    }
+
+    fn toggle_branch_lanes(&mut self) {
+        self.ui.expand.show_branches = !self.ui.expand.show_branches;
+        self.finish_row_update(self.selected_row());
+        self.maybe_branch_hint();
+    }
+
+    fn set_branch_overflow(&mut self, open: bool) {
+        if self.tree.branches.named_count() <= antty::branches::LANE_LIMIT {
+            return;
+        }
+        let row = if open && self.selected_row() == Some(Row::BranchFold) {
+            Some(Row::Branch(antty::branches::LANE_LIMIT))
+        } else {
+            self.selected_row()
+        };
+        self.ui.expand.all_branches = open;
+        self.finish_row_update(row);
     }
 
     fn toggle_files_view(&mut self) {
@@ -144,6 +305,7 @@ impl App {
             return;
         }
         let other = self.selected_row();
+        let branch_key = self.selected_branch_key(other);
         let key = match other {
             Some(Row::Node(idx)) => Some(self.tree.nodes[idx].key.clone()),
             _ => None,
@@ -152,10 +314,13 @@ impl App {
             tree::FilesView::Merged => tree::FilesView::Separate,
             tree::FilesView::Separate => tree::FilesView::Merged,
         };
-        self.tree = Tree::build(&self.model, self.ui.files_view);
-        self.ui.expand.refresh_auto_open(&self.model, &self.tree);
-        if let Some(idx) = key.as_deref().and_then(|k| tree::equivalent_node(&self.tree, self.model.roots.len(), k)) {
+        self.tree = self.build_tree();
+        self.ui.invalidate_context();
+        self.ui.expand.refresh_auto_open(&self.model, &self.tree, &self.projection);
+        if let Some(idx) = key.as_ref().and_then(|k| tree::equivalent_node(&self.model, &self.tree, k)) {
             self.reveal(Row::Node(idx));
+        } else if branch_key.is_some() {
+            self.finish_row_update(self.relocate_branch(branch_key.as_ref()));
         } else {
             self.finish_row_update(if key.is_some() { None } else { other });
         }
@@ -168,7 +333,7 @@ impl App {
     /// same logical row selected even if the toggle shifted its position.
     fn refresh_rows(&mut self) {
         let row = self.selected_row();
-        self.ui.expand.refresh_auto_open(&self.model, &self.tree);
+        self.ui.expand.refresh_auto_open(&self.model, &self.tree, &self.projection);
         self.finish_row_update(row);
     }
 
@@ -177,7 +342,7 @@ impl App {
     /// rows and keep `row` selected even if that shifted its position.
     fn land_on(&mut self, row: Option<Row>) {
         self.wheel_view = false;
-        self.ui.expand.refocus(&self.model, &self.tree, row);
+        self.ui.expand.refocus(&self.model, &self.tree, &self.projection, row);
         self.finish_row_update(row);
     }
 
@@ -191,7 +356,18 @@ impl App {
             budget: self.session_budget,
             live_since: chrono::Utc::now() - chrono::Duration::hours(antty::tui::LIVE_HOURS),
         });
-        self.rows = tree::build_rows(&self.model, &self.tree, &self.ui.expand);
+        self.rows = tree::build_rows(&self.model, &self.tree, &self.projection, &self.ui.expand);
+        if self.history.is_some() {
+            self.rows.insert(0, Row::ContextLane);
+        }
+        let row = match row {
+            Some(r @ (Row::Branch(_) | Row::BranchFold | Row::Section("branches"))) if !self.rows.contains(&r) => {
+                [Row::BranchFold, Row::Section("branches"), Row::Section("participants")]
+                    .into_iter()
+                    .find(|r| self.rows.contains(r))
+            }
+            _ => row,
+        };
         if let Some(r) = row
             && let Some(pos) = self.rows.iter().position(|x| *x == r)
         {
@@ -224,10 +400,12 @@ impl App {
 
     fn update_layout(&mut self, root: Rect) {
         let mode = self.ui.view_mode();
-        self.layout = ui::compute_layout(root, mode, self.ui.stats_panel);
+        let strip = !self.spec.is_default();
+        self.layout = ui::compute_layout(root, mode, self.ui.sidebar, strip);
+        self.refresh_compare_context();
         // Detail shrinks the body without changing how many sessions should be listed.
         let normal_body = if mode == Mode::Detail {
-            ui::compute_layout(root, Mode::Normal, false).body_height
+            ui::compute_layout(root, Mode::Normal, ui::Sidebar::Off, strip).body_height
         } else {
             self.layout.body_height
         };
@@ -282,12 +460,26 @@ impl App {
     }
 
     fn as_ref(&self) -> AppRef<'_> {
-        AppRef { model: &self.model, tree: &self.tree, rows: &self.rows, view: &self.view, ui: &self.ui }
+        AppRef {
+            model: &self.model,
+            linked_worktrees: &self.linked_worktrees,
+            branches: &self.branches,
+            tree: &self.tree,
+            rows: &self.rows,
+            view: &self.view,
+            ui: &self.ui,
+            projection: &self.projection,
+            spec: &self.spec,
+            git_pending: self.git_pending.as_ref().map(|(_, op)| op),
+            history: self.history.as_ref(),
+            target: self.target,
+        }
     }
 
     fn fit(&mut self) {
         let now = chrono::Utc::now();
-        let (mut min, mut max) = model_time_range(&self.model).unwrap_or((now - chrono::Duration::hours(1), now));
+        let (mut min, mut max) =
+            model_time_range(&self.model, &self.projection).unwrap_or((now - chrono::Duration::hours(1), now));
         if max < min {
             std::mem::swap(&mut min, &mut max);
         }
@@ -301,9 +493,9 @@ impl App {
         self.rows.get(self.ui.selected).copied()
     }
 
-    fn open_in_editor(&mut self, target: Result<(std::path::PathBuf, Option<usize>), &'static str>) {
+    fn open_in_editor(&mut self, target: Result<(PathBuf, Option<usize>), String>) {
         match target {
-            Err(msg) => self.ui.flash = Some(msg.into()),
+            Err(msg) => self.ui.flash = Some(msg),
             Ok((path, _)) if !path.is_file() => {
                 self.ui.flash = Some(format!("no longer on disk: {}", path.display()));
             }
@@ -321,53 +513,79 @@ impl App {
             self.ui.flash = Some("no diff for this item".into());
             return;
         };
+        if let Some(at) = ui::detail::withheld(&self.as_ref(), &self.model.events[idx]) {
+            self.ui.flash = Some(format!("content captured after {}: not shown in history", ui::history::hms(at)));
+            return;
+        }
         match delta::event_patch(&self.model, &self.model.events[idx]) {
-            Ok(patch) => self.launch = Some(delta::invocation(patch)),
+            Ok(patch) => self.launch = Some(delta::invocation(patch, self.ui.no_color)),
             Err(msg) => self.ui.flash = Some(msg.into()),
         }
     }
 
-    fn selected_file_target(&self) -> Result<(std::path::PathBuf, Option<usize>), &'static str> {
-        let Some(Row::Node(idx)) = self.selected_row() else { return Err("not a file") };
+    fn selected_file_target(&self) -> Result<(PathBuf, Option<usize>), String> {
+        let Some(Row::Node(idx)) = self.selected_row() else { return Err("not a file".into()) };
         let node = &self.tree.nodes[idx];
         if node.is_dir {
-            return Err("not a file");
+            return Err("not a file".into());
         }
-        let (path, project_root) = if let Some(rel) = node.key.strip_prefix(tree::MERGED_FILES_PREFIX) {
-            let root = (0..self.model.roots.len()).find(|&i| self.model.roots[i].path.join(rel).exists()).unwrap_or(0);
-            (self.model.roots[root].path.join(rel), Some(root))
-        } else if let Some((root, rel)) = tree::parse_files_key(&node.key) {
-            (self.model.roots[root].path.join(rel), None)
-        } else if let Some(&idx) = node.events.first() {
-            (editor::event_path(&self.model, &self.model.events[idx]).ok_or("not a local file")?, None)
-        } else {
-            return Err("not a file");
+        let (path, project_root) = match &node.key {
+            NodeKey::File { owner: tree::FileOwner::Merged, rel, .. } => {
+                let mut best_error: Option<String> = None;
+                let target = self.model.roots.iter().enumerate().find_map(|(i, root)| {
+                    match commands::live_file(&root.path, rel) {
+                        Ok(path) => Some((i, path)),
+                        Err(why) => {
+                            if best_error.as_ref().is_none_or(|first| {
+                                first.starts_with("no live file") && !why.starts_with("no live file")
+                            }) {
+                                best_error = Some(why);
+                            }
+                            None
+                        }
+                    }
+                });
+                let (root, path) = target.ok_or_else(|| best_error.unwrap_or_else(|| "not a local file".into()))?;
+                (path, Some(root))
+            }
+            NodeKey::File { owner: tree::FileOwner::Checkout(checkout), rel, .. } => {
+                (commands::live_file(&checkout.0, rel)?, self.model.checkout_root(checkout))
+            }
+            NodeKey::Other(_) => match node.events.first() {
+                Some(&idx) => {
+                    (editor::event_path(&self.model, &self.model.events[idx]).ok_or("not a local file")?, None)
+                }
+                None => return Err("not a file".into()),
+            },
         };
         let mut events: Vec<_> = node
             .events
             .iter()
+            .filter(|&&idx| self.projection.visible(&self.model, idx))
             .map(|&idx| &self.model.events[idx])
-            .filter(|e| {
-                self.model.event_visible(e) && project_root.is_none_or(|root| e.scope == model::Scope::Project(root))
-            })
+            .filter(|e| project_root.is_none_or(|root| e.scope == model::Scope::Project(root)))
             .collect();
         events.sort_by_key(|e| std::cmp::Reverse(e.end));
         let line = events.into_iter().find_map(|e| editor::event_line(&self.model, e));
         Ok((path, line))
     }
 
-    fn detail_target(&self) -> Result<(std::path::PathBuf, Option<usize>), &'static str> {
+    fn detail_target(&self) -> Result<(PathBuf, Option<usize>), String> {
         let Some(ui::DetailItem::Event(idx)) = ui::detail::selected_item(&self.as_ref()) else {
-            return Err("not a file");
+            return Err("not a file".into());
         };
         let e = &self.model.events[idx];
-        let path = editor::event_path(&self.model, e).ok_or("not a local file")?;
+        let path = match e.scope {
+            model::Scope::Project(i) => commands::live_file(&self.model.roots[i].path, &e.rel)?,
+            _ => editor::event_path(&self.model, e).ok_or("not a local file")?,
+        };
         Ok((path, editor::event_line(&self.model, e)))
     }
 
     /// Open the ancestors needed to show a match in its current forest.
     fn reveal(&mut self, row: Row) {
         match row {
+            Row::Branch(_) => self.ui.expand.all_branches = true,
             Row::Node(idx) => {
                 let mut top = idx;
                 while let Some(parent) = self.tree.nodes[top].parent {
@@ -395,7 +613,7 @@ impl App {
     }
 
     fn search_step(&mut self, query: &str, forward: bool, n: usize) -> bool {
-        let full = search::full_rows(&self.model, &self.tree, self.ui.expand.touched_only);
+        let full = search::full_rows(&self.model, &self.tree, &self.projection, &self.ui.expand);
         let matches: Vec<usize> = full
             .iter()
             .enumerate()
@@ -423,7 +641,7 @@ impl App {
     }
 
     fn show_folded_sessions(&mut self) {
-        let (_, folded) = tree::session_rows(&self.model, &self.ui.expand);
+        let (_, folded) = tree::session_rows(&self.model, &self.projection, &self.ui.expand);
         self.ui.fold_sessions = false;
         self.land_on(folded.first().map(|&s| Row::Participant(self.model.sessions[s].main, 0)));
     }
@@ -452,6 +670,8 @@ impl App {
                 }
             }
             Some(Row::Fold) => return self.show_folded_sessions(),
+            Some(Row::BranchFold) => return self.set_branch_overflow(true),
+            Some(Row::Section("branches")) => return self.set_branch_overflow(!self.ui.expand.all_branches),
             _ => {}
         }
         self.refresh_rows();
@@ -459,6 +679,9 @@ impl App {
 
     fn fold(&mut self, open: bool, recursive: bool) {
         let Some(row) = self.selected_row() else { return };
+        if matches!(row, Row::BranchFold | Row::Section("branches")) {
+            return self.set_branch_overflow(open);
+        }
         if row == Row::Fold {
             if open {
                 self.show_folded_sessions();
@@ -475,6 +698,10 @@ impl App {
     }
 
     fn enter_detail(&mut self) {
+        if self.selected_row() == Some(Row::BranchFold) {
+            self.set_branch_overflow(true);
+            return;
+        }
         if self.selected_row() == Some(Row::Fold) {
             self.show_folded_sessions();
             return;
@@ -493,6 +720,9 @@ impl App {
     /// Put the gantt time cursor on the selected Detail item (scrolling the gantt if needed), so
     /// the main timeline follows navigation in the Detail list. No-op when the list is empty.
     fn sync_cursor_to_detail(&mut self) {
+        if self.ui.linked_activity.is_some() || self.history.is_some() {
+            return;
+        }
         let Some(t) = ({
             let app_ref = self.as_ref();
             ui::detail::selected_item(&app_ref).map(|it| ui::detail::item_time(&it, &app_ref))
@@ -520,10 +750,73 @@ impl App {
         self.ui.picker_cursor = 0;
     }
 
+    fn comparison(&self) -> ui::stats::Comparison<'_> {
+        ui::stats::Comparison::new(&self.as_ref(), self.layout.gantt_width)
+    }
+
+    fn open_stats(&mut self) {
+        self.ui.stats_cursor = self.comparison().rank_index(self.selected_row());
+        self.ui.stats_scroll.set(0);
+        self.ui.mode = Mode::Stats;
+    }
+
+    fn move_stats_cursor(&mut self, delta: isize) {
+        let len = self.comparison().rank_len();
+        self.ui.stats_cursor = (len > 0).then(|| match self.ui.stats_cursor {
+            None if delta > 0 => 0,
+            None => len - 1,
+            Some(c) => c.min(len - 1).saturating_add_signed(delta).min(len - 1),
+        });
+    }
+
+    fn enter_stats_row(&mut self) {
+        let Some(cursor) = self.ui.stats_cursor else { return };
+        let target = self.comparison().rank_target(cursor);
+        match target {
+            ui::stats::RankTarget::Row(row) => {
+                self.reveal(row);
+                self.ui.mode = Mode::Normal;
+            }
+            ui::stats::RankTarget::Unfold => {
+                self.show_folded_sessions();
+                self.ui.stats_cursor = self.comparison().rank_index(self.selected_row());
+            }
+            ui::stats::RankTarget::Nothing => {}
+        }
+    }
+
     fn open_help(&mut self) {
+        use ui::help::HelpTab::{Git, Keys};
+
         self.ui.help_return = self.ui.mode;
+        let historical = self.history.is_some();
+        let (tab, section) = match self.ui.mode {
+            Mode::Detail | Mode::Diff if self.ui.linked_activity.is_some() => (Git, Some("Compare & moves")),
+            Mode::Detail | Mode::Diff | Mode::Content if historical => (Git, Some("History")),
+            Mode::Detail | Mode::Diff => (Keys, Some("Detail & diffs")),
+            Mode::Content | Mode::Context => (Git, Some("Branches & tree source")),
+            Mode::Compare | Mode::CompareDetail | Mode::Moves | Mode::FileReview => (Git, Some("Compare & moves")),
+            Mode::Picker | Mode::Actions => (Keys, Some("Pickers & filters")),
+            Mode::Stats => (Keys, Some("Stats")),
+            Mode::Normal if historical => (Git, Some("History")),
+            Mode::Normal
+                if matches!(self.selected_row(), Some(Row::Branch(_) | Row::BranchFold | Row::Section("branches"))) =>
+            {
+                (Git, Some("Lanes & worktrees"))
+            }
+            Mode::Normal
+                if self.ui.expand.show_branches
+                    && matches!(self.selected_row(), Some(Row::Node(i))
+                if !self.tree.nodes[i].is_dir && self.tree.nodes[i].events.iter().any(|&e| self.tree.branches.lane_of(e).is_some())) =>
+            {
+                (Git, Some("Branch & file cells"))
+            }
+            _ => (Keys, None),
+        };
+        self.ui.help_tab = tab;
+        self.ui.help_scroll =
+            section.map_or(0, |title| antty::tui::help_section_scroll(tab.sections(), self.layout.help_area, title));
         self.ui.mode = Mode::Help;
-        self.ui.help_scroll = 0;
     }
 
     fn apply_picker(&mut self) {
@@ -614,18 +907,22 @@ impl App {
             Row::Node(idx) => self.tree.nodes[idx]
                 .events
                 .iter()
-                .filter(|&&i| self.model.event_visible(&self.model.events[i]))
+                .filter(|&&i| self.projection.visible(&self.model, i))
                 .map(|&i| self.model.events[i].start)
                 .collect(),
             Row::Participant(pid, _) if self.model.action_filter.is_some() => self
-                .model
-                .events
-                .iter()
-                .filter(|e| e.who == pid && self.model.event_visible(e))
-                .map(|e| e.start)
+                .projection
+                .visible_events(&self.model)
+                .filter(|(_, e)| e.who == pid)
+                .map(|(_, e)| e.start)
                 .collect(),
-            Row::Participant(pid, _) => self.model.spans.iter().filter(|s| s.who == pid).map(|s| s.start).collect(),
-            Row::Section(_) | Row::Fold => Vec::new(),
+            Row::Participant(pid, _) => {
+                self.projection.spans(&self.model).iter().filter(|s| s.who == pid).map(|s| s.start).collect()
+            }
+            Row::Branch(i) if self.projection.revision == self.model.revision => {
+                self.tree.branches.lanes[i].events.iter().map(|&i| self.model.events[i].start).collect()
+            }
+            Row::Section(_) | Row::Fold | Row::BranchFold | Row::Branch(_) | Row::ContextLane => Vec::new(),
         };
         times.sort();
         times.dedup();
@@ -633,6 +930,108 @@ impl App {
         if let Some(t) = candidate {
             self.view.cursor = t;
             self.view.clamp_to_view(self.layout.gantt_width.max(1) as usize);
+        }
+    }
+
+    fn request_disk_refresh(&mut self, root: usize) {
+        if let Some(tx) = &self.disk_tx {
+            if self.walk_pending.insert(root) {
+                let _ = tx.send(root);
+            } else {
+                self.walk_stale.insert(root);
+            }
+        }
+    }
+
+    fn apply_observation(&mut self, batch: ObservationBatch) {
+        self.model.install_observation(&batch);
+        self.observations_applied = true;
+        self.needs_rebuild = true;
+        if !batch.transitions.is_empty()
+            && let Some(root) = self.model.checkout_root(&batch.checkout)
+        {
+            self.request_disk_refresh(root);
+        }
+        for observed in batch.observed {
+            if (matches!(observed.raw.kind, watch::FsKind::Created | watch::FsKind::Removed)
+                || observed.rename.is_some())
+                && let Some((root, _)) = self.model.project_rel(&observed.raw.path)
+            {
+                self.request_disk_refresh(root);
+            }
+            if let Some(pair) = &observed.rename
+                && let Some(root) = self.model.checkout_root(&pair.to.checkout)
+                && pair.to.checkout != pair.from.checkout
+            {
+                self.request_disk_refresh(root);
+            }
+            self.attributor.push(observed);
+        }
+        if !self.model.dirty_spans.is_empty() {
+            sessions::flush_dirty_spans(&mut self.model, self.idle_gap);
+            self.needs_rebuild = true;
+        }
+    }
+
+    fn persist_attribution(&mut self, records: Vec<WatchRecord>) {
+        let discarded = self.attributor.take_discarded();
+        if let Some(observer) = &self.observer {
+            for record in records {
+                let _ = observer.commands.send(ObserverCommand::PersistWatch(Box::new(record)));
+            }
+            for (checkout, evidence) in discarded {
+                let _ = observer.commands.send(ObserverCommand::DiscardWatch { checkout, evidence });
+            }
+        }
+    }
+
+    fn stop_observer(&mut self, rx: &mpsc::Receiver<Msg>) -> Result<(), String> {
+        let Some(observer) = self.observer.as_ref() else { return Ok(()) };
+        let commands = observer.commands.clone();
+        let disconnected = || "checkout observer stopped before journal flush".to_owned();
+        commands.send(ObserverCommand::StopIntake).map_err(|_| disconnected())?;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(Msg::ObserverStopped) => break,
+                Ok(msg) => {
+                    self.handle_message(msg);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let observer = self.observer.as_ref().expect("observer installed");
+                    if matches!(observer.flushed.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
+                        return Err(disconnected());
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(disconnected()),
+            }
+        }
+        for batch in std::mem::take(&mut self.pending_observations) {
+            self.apply_observation(batch);
+        }
+        let records = self.attributor.finish(&mut self.model);
+        self.persist_attribution(records);
+        commands.send(ObserverCommand::FlushAndStop).map_err(|_| disconnected())?;
+        let observer = self.observer.take().expect("observer installed");
+        loop {
+            match observer.flushed.try_recv() {
+                Ok(result) => {
+                    if let Err(reason) = &result {
+                        self.handle_message(Msg::JournalFlushed(Err(reason.clone())));
+                    }
+                    return result;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => return Err(disconnected()),
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(msg) => {
+                    self.handle_message(msg);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return observer.flushed.recv().map_err(|_| disconnected())?;
+                }
+            }
         }
     }
 
@@ -661,33 +1060,25 @@ impl App {
                 }
                 false
             }
-            Msg::Fs(raw) => {
-                if matches!(raw.kind, watch::FsKind::Created | watch::FsKind::Removed)
-                    && let Some(tx) = &self.disk_tx
-                    && let Some((r, _)) = self.model.project_rel(&raw.path)
-                {
-                    if self.walk_pending.insert(r) {
-                        let _ = tx.send(r);
-                    } else {
-                        self.walk_stale.insert(r);
-                    }
+            Msg::Observation(batch) => {
+                if self.ui.loading.is_some() {
+                    self.pending_observations.push(batch);
+                    false
+                } else {
+                    self.apply_observation(batch);
+                    self.layout.context_area.is_some() || matches!(self.ui.view_mode(), Mode::Detail | Mode::Diff)
                 }
-                self.attributor.push(raw);
-                false
             }
             Msg::Tick => {
                 if self.ui.loading.is_some() {
                     return self.ui.view_mode() == Mode::Picker;
                 }
-                let pushed = self.attributor.classify_and_apply(&mut self.model, chrono::Utc::now());
-                if pushed > 0 {
-                    self.needs_rebuild = true;
-                }
-                if let Some(e) = self.attributor.persist_error.take() {
-                    self.ui.status_extra = Some(e);
-                    return true;
-                }
-                self.ui.view_mode() == Mode::Picker || pushed > 0
+                let before = self.model.events.len();
+                let records = self.attributor.classify_and_apply(&mut self.model, chrono::Utc::now());
+                self.persist_attribution(records);
+                let pushed = self.model.events.len() != before;
+                self.needs_rebuild |= pushed;
+                self.ui.view_mode() == Mode::Picker || pushed
             }
             Msg::Disk { snapshot, walked } => {
                 self.model.disk = *snapshot;
@@ -705,17 +1096,25 @@ impl App {
             }
             Msg::Footprints(measured) => {
                 self.model.footprints.extend(measured);
-                self.ui.stats_panel || self.ui.view_mode() == Mode::Stats
+                self.layout.stats_area.is_some() || self.ui.view_mode() == Mode::Stats
             }
-            Msg::Seed { at, files } => {
-                if self.ui.loading.is_some() {
-                    self.pending_seed = Some((at, files));
-                } else {
-                    for (rel, content) in files {
-                        self.model.record_snapshot(model::Scope::Project(0), &rel, at, content);
-                    }
+            Msg::JournalLoaded(replay) => {
+                for batch in &replay.batches {
+                    self.model.install_observation(batch);
                 }
-                false
+                self.startup_watch_records = replay.records;
+                if !replay.notices.is_empty() {
+                    self.ui.add_evidence_notice(replay.notices.join("; "));
+                }
+                if !self.observer_roots.is_empty() {
+                    self.observer = Some(git::spawn_observer(
+                        std::mem::take(&mut self.observer_roots),
+                        self.state_dir.clone(),
+                        self.tx.clone(),
+                    ));
+                }
+                self.needs_rebuild = true;
+                true
             }
             Msg::Progress { done, total } => {
                 let previous = self.ui.loading.map_or(0, |(done, _)| done);
@@ -726,20 +1125,24 @@ impl App {
                 self.ui.status_extra = Some(s);
                 true
             }
-            Msg::Cached(model) => {
+            Msg::Cached(mut model) => {
                 let disk = std::mem::take(&mut self.model.disk);
                 let footprints = std::mem::take(&mut self.model.footprints);
                 let session_roots = std::mem::take(&mut self.model.session_roots);
+                let harness_roots = std::mem::take(&mut self.model.harness_roots);
+                model.adopt_observations_from(&mut self.model);
                 self.model = *model;
+                self.branches = Default::default();
                 self.model.disk = disk;
                 self.model.footprints = footprints;
                 self.model.session_roots = session_roots;
+                self.model.harness_roots = harness_roots;
                 self.needs_rebuild = true;
                 true
             }
             Msg::Loaded { found, tails } => {
                 self.ui.loading = None;
-                if !found {
+                if !found && self.ui.status_extra.is_none() {
                     let root = &self.model.roots[0].path;
                     self.ui.status_extra = Some(if self.model.roots.len() == 1 {
                         format!("no agent sessions for {}", root.display())
@@ -763,20 +1166,24 @@ impl App {
                     }
                     Err(e) => self.ui.status_extra = Some(format!("index not saved: {e}")),
                 }
-                if let Some((at, files)) = self.pending_seed.take() {
-                    for (rel, content) in files {
-                        self.model.record_snapshot(model::Scope::Project(0), &rel, at, content);
-                    }
-                }
+                sessions::flush_dirty_spans(&mut self.model, self.idle_gap);
                 if let Some(e) = attrib::replay(&mut self.model, &self.state_dir) {
-                    self.ui.status_extra = Some(e);
+                    self.ui.add_evidence_notice(e);
+                }
+                for record in std::mem::take(&mut self.startup_watch_records) {
+                    attrib::apply_record(&mut self.model, record);
+                }
+                for batch in std::mem::take(&mut self.pending_observations) {
+                    self.apply_observation(batch);
                 }
                 self.fit();
                 self.needs_rebuild = true;
                 true
             }
-            Msg::WatchError(e) => {
-                self.ui.status_extra = Some(format!("watch: {e}"));
+            Msg::GitResult { request_id, result } => self.handle_git_result(request_id, result),
+            Msg::ObserverStopped | Msg::JournalFlushed(Ok(())) => false,
+            Msg::JournalFlushed(Err(e)) => {
+                self.ui.status_extra = Some(format!("checkout journal not flushed: {e}"));
                 true
             }
         }
@@ -788,10 +1195,12 @@ fn main() -> anyhow::Result<()> {
 
     let roots = if args.no_worktrees { vec![args.project.clone()] } else { worktree::discover(&args.project) };
     let mut model = Model::new(roots.clone());
+    let linked_worktrees = linked_worktrees(&model);
     model.session_roots = vec![args.omp_dir.clone(), args.claude_dir.clone()];
     let mut sources = Vec::new();
     let harnesses =
         [(Harness::Omp, &args.omp_dir), (Harness::Claude, &args.claude_dir), (Harness::Codex, &args.codex_dir)];
+    model.harness_roots = harnesses.iter().map(|(harness, dir)| (*harness, (*dir).clone())).collect();
     for root in &roots {
         for (harness, dir) in &harnesses {
             sources.push(sessions::TailSource {
@@ -803,8 +1212,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    let attributor = Attributor::new(&args.state_dir, &roots);
-    let status_extra = attributor.persist_error.clone();
+    let attributor = Attributor::new();
     let source_count = sources.len();
     let index_spec = index::Spec {
         path: index::path_for(&args.state_dir, &args.project),
@@ -814,35 +1222,46 @@ fn main() -> anyhow::Result<()> {
     };
 
     let (tx, rx) = mpsc::sync_channel::<Msg>(256);
-    let _tailer = sessions::spawn_tailer(sources, Some(index_spec.clone()), tx.clone());
+    {
+        let state_dir = args.state_dir.clone();
+        let spec = index_spec.clone();
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let replay = context_log::load(&state_dir, &spec.roots);
+            if tx.send(Msg::JournalLoaded(replay)).is_ok() {
+                sessions::spawn_tailer(sources, Some(spec), tx);
+            }
+        });
+    }
 
     let disk_roots: Vec<_> = roots.iter().enumerate().map(|(i, r)| (r.clone(), model.nested_roots(i))).collect();
-    let lister_tx = disk::spawn_lister(disk_roots.clone(), !args.no_watch, tx.clone());
+    let lister_tx = disk::spawn_lister(disk_roots.clone(), tx.clone());
     let disk_tx = (!args.no_watch).then_some(lister_tx);
-    if !args.no_watch {
-        watch::spawn_watchers(disk_roots, tx.clone());
-    }
+    let observer_roots = if args.no_watch { Vec::new() } else { disk_roots };
 
     let mut ui_state = UiState::new(!args.no_watch);
     ui_state.loading = Some((0, source_count));
     ui_state.files_view = if args.separate_worktrees { tree::FilesView::Separate } else { tree::FilesView::Merged };
-    ui_state.status_extra = status_extra;
     ui_state.no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
     if roots.len() > 1 {
         for i in 0..roots.len() {
-            ui_state.expand.dir_overrides.insert(tree::files_key_prefix(i), true);
+            ui_state.expand.dir_overrides.insert(NodeKey::checkout_root(&model, i), true);
         }
     }
 
     let mut terminal = ratatui::init();
     let size = terminal.size()?;
     let root_rect = Rect::new(0, 0, size.width, size.height);
-    let layout = ui::compute_layout(root_rect, ui_state.view_mode(), ui_state.stats_panel);
+    let layout = ui::compute_layout(root_rect, ui_state.view_mode(), ui_state.sidebar, false);
 
-    let tree = Tree::build(&model, ui_state.files_view);
+    let projection = ActivityProjection::unrestricted(&model);
+    let tree = Tree::build(&model, ui_state.files_view, &projection, FilesSource::Working);
+    let git_tx = Some(antty::git::spawn_queries(tx.clone()));
     let session_budget = ui::session_budget(layout.body_height);
     let mut app = App {
         model,
+        linked_worktrees,
+        branches: Default::default(),
         tree,
         rows: Vec::new(),
         view: View::new(!args.no_collapse_gaps),
@@ -857,30 +1276,47 @@ fn main() -> anyhow::Result<()> {
         disk_tx,
         walk_pending: Default::default(),
         walk_stale: Default::default(),
-        pending_seed: None,
+        observer: None,
+        observer_roots,
+        pending_observations: Vec::new(),
+        startup_watch_records: Vec::new(),
         needs_rebuild: false,
+        branch_hint_shown: false,
+        observations_applied: false,
         state_dir: args.state_dir,
         index_spec,
         tx,
+        spec: ProjectionSpec::default(),
+        projection,
+        pinned: None,
+        git_tx,
+        git_pending: None,
+        git_next: 0,
+        target: 0,
+        history: None,
     };
     app.refresh_rows();
-    app.view.set_activity(timeline::visible_activity(&app.model));
+    app.view.set_activity(timeline::visible_activity(&app.model, &app.projection));
     app.fit();
 
     let mut mouse = antty::tui::MouseCapture::default();
     let result = mouse
         .set(!args.no_mouse)
         .map_err(anyhow::Error::from)
-        .and_then(|()| run_loop(&mut terminal, &mut app, rx, &mut mouse, root_rect));
+        .and_then(|()| run_loop(&mut terminal, &mut app, &rx, &mut mouse, root_rect));
+    let flushed = app.stop_observer(&rx);
     drop(mouse);
     ratatui::restore();
+    if let Err(e) = flushed {
+        eprintln!("checkout journal not flushed: {e}");
+    }
     result
 }
 
 fn run_loop(
     terminal: &mut ratatui::DefaultTerminal,
     app: &mut App,
-    rx: mpsc::Receiver<Msg>,
+    rx: &mpsc::Receiver<Msg>,
     mouse: &mut antty::tui::MouseCapture,
     mut root: Rect,
 ) -> anyhow::Result<()> {
@@ -930,7 +1366,7 @@ fn run_loop(
                     // change the rows that the very next key sees.
                     Event::Key(key) if key.kind == KeyEventKind::Press => {
                         app.apply_wheel(wheel.take());
-                        let layout_before = (app.ui.view_mode(), app.ui.stats_panel);
+                        let layout_before = (app.ui.view_mode(), app.ui.sidebar);
                         if app.handle_key(key) {
                             return Ok(());
                         }
@@ -945,7 +1381,7 @@ fn run_loop(
                         if suspended {
                             app.ui.flash = mouse.hand_off(|| antty::tui::suspend(terminal))?;
                         }
-                        if layout_before != (app.ui.view_mode(), app.ui.stats_panel) {
+                        if layout_before != (app.ui.view_mode(), app.ui.sidebar) {
                             app.update_layout(root);
                         }
                         app.clamp_view();
@@ -993,7 +1429,8 @@ fn run_loop(
 
         let size = terminal.size()?;
         let current_root = Rect::new(0, 0, size.width, size.height);
-        if root != current_root {
+        // Messages as well as keys can switch the context strip on or off.
+        if root != current_root || app.layout.strip_area.is_some() == app.spec.is_default() {
             root = current_root;
             app.update_layout(root);
         }

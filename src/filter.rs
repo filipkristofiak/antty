@@ -133,6 +133,12 @@ mod tests {
             end: Ts::UNIX_EPOCH,
             tool_call_id: None,
             detail: EventDetail::None,
+            context: Default::default(),
+            time_evidence: crate::context::TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
         }
     }
 

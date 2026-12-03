@@ -172,7 +172,7 @@ inside a fold.
 
 ## Stats and dashboard
 
-- **Stats panel `i`:** selection vs all, as in antty. A session row uses that
+- **Stats panel `i`:** shown by default at 140+ columns; `i` hides or shows it. Selection vs all, as in antty. A session row uses that
   session; a project row sums its sessions' models; a directory row in tree
   order sums its projects; fold rows show all. Only indexed sessions count.
   Distinct files read/written are a union of path sets keyed by the owning
@@ -182,9 +182,9 @@ inside a fold.
   The `disk` row sums the indexed sessions' log and artifact sizes.
 - **Dashboard `I`:** left column is selection vs all (projects, sessions per
   harness, calls, files, agent time, prompts, disk, share, tool mix); right column
-  is projects ranked by calls and a fixed "last 7 days" block. `v` limits
-  everything except the 7-day block to the visible timeline range: sessions
-  count when their bars reach into it, and the stats panel follows too.
+  is projects ranked by calls and a fixed "last 7 days" block. `v` switches
+  everything except the 7-day block between all time (default) and the visible
+  timeline range: sessions count when their bars reach into it, and the stats panel follows too.
 - The panel rendering lives in `antty::tui` (`render_stats_panel`,
   `render_stats_column`), shared by both binaries.
 - **Action filter `F`:** which projects and sessions used web, MCP, eval, …

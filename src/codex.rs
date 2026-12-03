@@ -10,10 +10,14 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
+use crate::context::{ContentFacts, ContentState, TimeEvidence};
 use crate::model::{
-    EventDetail, FileEvent, Model, ParticipantId, ParticipantKind, Prompt, Scope, Session, TouchKind, TouchSource, Ts,
+    EventDetail, Model, ParticipantId, ParticipantKind, Prompt, Scope, Session, TouchKind, TouchSource, Ts,
 };
-use crate::parse::{locate, mcp_label, parse_ts_iso, parse_ts_ms, push_mcp_event, push_raw_interval};
+use crate::parse::{
+    TranscriptOp, entry_time, full_text, interval_evidence, locate, locating_cwd, mcp_label, parse_ts_ms,
+    push_mcp_event, push_raw_interval, recorded_cwd, timestamp, write_detail,
+};
 use crate::sessions::scan_jsonl_files;
 use crate::shell::{ShellCall, push_shell};
 
@@ -162,7 +166,7 @@ pub fn ensure_participant(model: &mut Model, file: &Path, project_dir: &Path) ->
     let session_id =
         meta.map(|m| m.id).unwrap_or_else(|| file.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned());
     let title = thread_name(project_dir, &session_id).unwrap_or_else(|| UNTITLED.to_owned());
-    let id = model.get_or_create_participant(file, ParticipantKind::Main, "main".to_owned(), None, None);
+    let id = model.get_or_create_participant(file, ParticipantKind::Main, "agent".to_owned(), None, None);
     let idx = model.sessions.len();
     model.sessions.push(Session {
         file: file.to_path_buf(),
@@ -212,9 +216,12 @@ fn uses_history(model: &Model, who: ParticipantId, mode: HistoryMode) -> bool {
 
 /// Ingest one Codex rollout record from `who`'s file. Unknown record types are no-ops.
 pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Path) {
-    let Some(ts) = v.get("timestamp").and_then(Value::as_str).and_then(parse_ts_iso) else { return };
+    let recorded = entry_time(v);
+    let prev = model.last_entry_ts.get(&who.0).copied();
+    let time = timestamp(recorded, || prev.map_or_else(chrono::Utc::now, |(at, _)| at));
+    let (ts, time_evidence) = time;
     let session_idx = model.participants[who.0].session;
-    if let Some(s) = session_idx {
+    if let (Some(s), Some(ts)) = (session_idx, recorded) {
         let session = &mut model.sessions[s];
         session.last_seen = session.last_seen.max(ts);
         session.start = session.start.min(ts);
@@ -225,17 +232,19 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Pa
     let started = ty == "event_msg" && matches!(pty, "task_started" | "turn_started");
     let ended = ty == "event_msg" && matches!(pty, "task_complete" | "turn_complete" | "turn_aborted");
     if started {
-        model.last_entry_ts.insert(who.0, ts);
-    } else if let Some(prev) = model.last_entry_ts.get(&who.0).copied() {
-        if prev < ts {
-            push_raw_interval(model, who, prev, ts);
+        model.last_entry_ts.insert(who.0, time);
+    } else if let Some(prev) = prev {
+        if prev.0 < ts {
+            push_raw_interval(model, who, prev.0, ts, interval_evidence(prev, time));
         }
-        model.last_entry_ts.insert(who.0, ts);
+        model.last_entry_ts.insert(who.0, time);
     }
     if ended {
         model.last_entry_ts.remove(&who.0);
         for window in model.tool_windows.iter_mut().filter(|w| w.who == who && w.end.is_none()) {
             window.end = Some(ts);
+            // This is a turn boundary, not an observed completion of the call.
+            window.time_evidence = TimeEvidence::Fallback;
         }
         if model.participants[who.0].kind == ParticipantKind::Main
             && let Some(s) = session_idx
@@ -243,13 +252,6 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Pa
         {
             model.sessions[s].title = title;
         }
-    }
-    // History-mode completion records can describe these same calls with other IDs.
-    if ty == "response_item"
-        && let Some(tool) = codex_tool_name(pty, payload)
-        && let Some(id) = payload.get("call_id").or_else(|| payload.get("id")).and_then(Value::as_str)
-    {
-        model.record_tool_call(who, id, tool, ts);
     }
     match (ty, pty) {
         ("session_meta", _) if model.participants[who.0].kind == ParticipantKind::Main => {
@@ -262,11 +264,11 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Pa
             }
         }
         ("event_msg", "item_completed") if uses_history(model, who, HistoryMode::Paginated) => {
-            ingest_item(model, who, payload, ts);
+            ingest_item(model, who, v, payload, time);
         }
         ("event_msg", "user_message") if uses_history(model, who, HistoryMode::Legacy) => {
             if let Some(text) = payload.get("message").and_then(Value::as_str) {
-                push_prompt(model, who, text, ts);
+                push_prompt(model, who, text, time);
             }
         }
         ("event_msg", "patch_apply_end")
@@ -274,10 +276,12 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Pa
                 && payload.get("success").and_then(Value::as_bool) != Some(false)
                 && !matches!(payload.get("status").and_then(Value::as_str), Some("failed" | "declined")) =>
         {
-            file_changes(model, who, &payload["changes"], payload.get("call_id").and_then(Value::as_str), ts, ts);
+            let operation = legacy_operation(model, who, payload, time);
+            let cwd = recorded_cwd(&[payload, v]).or_else(|| call_cwd(model, operation).map(Path::to_path_buf));
+            file_changes(model, operation, &payload["changes"], cwd.as_deref());
         }
         ("event_msg", "web_search_end") if uses_history(model, who, HistoryMode::Legacy) => {
-            web_search(model, who, payload, payload.get("call_id").and_then(Value::as_str), ts, ts);
+            web_search(model, legacy_operation(model, who, payload, time), payload);
         }
         ("event_msg", "mcp_tool_call_begin") if uses_history(model, who, HistoryMode::Legacy) => {
             if let Some(id) = payload.get("call_id").and_then(Value::as_str) {
@@ -286,19 +290,14 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Pa
                 let tool = invocation.get("tool").and_then(Value::as_str).unwrap_or("");
                 let args = &invocation["arguments"];
                 let input = if args.is_null() { String::new() } else { args.to_string() };
-                model.open_window(who, id, mcp_label(server, tool), ts, input);
+                let cwd = recorded_cwd(&[args, invocation, payload, v]);
+                model.open_window(who, id, mcp_label(server, tool), ts, input, time_evidence, cwd);
             }
         }
         ("event_msg", "mcp_tool_call_end") if uses_history(model, who, HistoryMode::Legacy) => {
             if let Some(id) = payload.get("call_id").and_then(Value::as_str) {
-                let start = model
-                    .tool_windows
-                    .iter()
-                    .rev()
-                    .find(|w| w.who == who && w.tool_call_id == id)
-                    .map(|w| w.start)
-                    .unwrap_or(ts);
-                model.close_window(who, id, ts);
+                let operation = legacy_operation(model, who, payload, time);
+                model.close_window(who, id, ts, operation.time_evidence);
                 let result = &payload["result"];
                 if result.get("Err").is_some()
                     || result.get("Ok").and_then(|ok| ok.get("isError")).and_then(Value::as_bool) == Some(true)
@@ -308,74 +307,70 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Pa
                 let invocation = &payload["invocation"];
                 let server = invocation.get("server").and_then(Value::as_str).unwrap_or("");
                 let tool = invocation.get("tool").and_then(Value::as_str).unwrap_or("");
-                push_mcp_event(model, who, id, server, tool, start, ts);
+                push_mcp_event(model, operation, server, tool);
             }
         }
         ("event_msg", "exec_command_end") if uses_history(model, who, HistoryMode::Legacy) => {
             if let Some(id) = payload.get("call_id").and_then(Value::as_str) {
                 let script =
                     argv_script(payload.get("command").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]));
-                let start = model
-                    .tool_windows
-                    .iter()
-                    .rev()
-                    .find(|w| w.who == who && w.tool_call_id == id)
-                    .map(|w| w.start)
-                    .unwrap_or(ts);
-                crate::remote::push_inferred(model, who, id, &script, start, ts);
-                let cwd = file_cwd(model, who);
-                push_shell(
-                    model,
-                    who,
-                    ShellCall { id, script: &script, cwd: &cwd, label: "", assigns: &[], start, end: ts },
-                );
+                let operation = legacy_operation(model, who, payload, time);
+                crate::remote::push_inferred(model, operation, &script);
+                let cwd = locating_cwd(model, who, None).to_path_buf();
+                push_shell(model, ShellCall { operation, script: &script, cwd: &cwd, label: "", assigns: &[] });
                 model.record_call(who, id, "bash".into(), script);
             }
         }
-        ("response_item", "custom_tool_call" | "function_call")
-            if payload.get("name").and_then(Value::as_str).is_some_and(|name| SHELL_TOOLS.contains(&name)) =>
-        {
-            if let Some(id) = payload.get("call_id").and_then(Value::as_str) {
-                model.open_window(who, id, "bash".into(), ts, codex_call_input(payload));
-            }
-        }
-        ("response_item", "local_shell_call") => {
-            if let Some(id) = payload.get("call_id").and_then(Value::as_str) {
-                model.open_window(who, id, "bash".into(), ts, codex_call_input(payload));
-            }
-        }
-        ("response_item", "custom_tool_call_output" | "function_call_output") => {
-            if let Some(id) = payload.get("call_id").and_then(Value::as_str) {
-                model.close_window(who, id, ts);
-            }
-        }
+        ("response_item", _) => ingest_response(model, who, v, payload, pty, time),
         _ => {}
     }
 }
 
-fn codex_call_input(payload: &Value) -> String {
-    match payload.get("type").and_then(Value::as_str) {
-        Some("custom_tool_call") => payload.get("input").and_then(Value::as_str).unwrap_or("").to_string(),
-        Some("function_call") => {
-            let raw = payload.get("arguments").and_then(Value::as_str).unwrap_or("");
-            let Ok(args) = serde_json::from_str::<Value>(raw) else {
-                return raw.to_string();
-            };
-            if let Some(cmd) = args.get("cmd").and_then(Value::as_str) {
-                cmd.to_string()
-            } else if let Some(command) = args.get("command").and_then(Value::as_array) {
-                command.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")
-            } else {
-                args.get("command").and_then(Value::as_str).unwrap_or("").to_string()
+fn ingest_response(
+    model: &mut Model,
+    who: ParticipantId,
+    entry: &Value,
+    payload: &Value,
+    pty: &str,
+    (ts, time_evidence): (Ts, TimeEvidence),
+) {
+    let Some(id) = payload.get("call_id").or_else(|| payload.get("id")).and_then(Value::as_str) else {
+        return;
+    };
+    if matches!(pty, "custom_tool_call_output" | "function_call_output") {
+        model.close_window(who, id, ts, time_evidence);
+        return;
+    }
+    // History-mode completion records may describe this invocation with a different ID;
+    // only response items count as tool calls in the existing stats.
+    let Some(tool) = codex_tool_name(pty, payload) else { return };
+    let raw_args = &payload["arguments"];
+    let decoded = raw_args.as_str().and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    let args = decoded.as_ref().unwrap_or(raw_args);
+    let cwd = recorded_cwd(&[args, &payload["action"], payload, entry]);
+    model.record_tool_call(who, id, tool, ts, time_evidence, cwd.clone());
+    if tool == "bash" {
+        let input = match pty {
+            "custom_tool_call" => payload["input"].as_str().unwrap_or_default().to_owned(),
+            "function_call" => {
+                if let Some(command) = args.get("command").and_then(Value::as_array) {
+                    command.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")
+                } else {
+                    args["cmd"]
+                        .as_str()
+                        .or_else(|| args["command"].as_str())
+                        .or_else(|| args.as_str())
+                        .unwrap_or_default()
+                        .to_owned()
+                }
             }
-        }
-        Some("local_shell_call") => payload
-            .get("action")
-            .and_then(|action| action.get("command"))
-            .and_then(Value::as_array)
-            .map(|command| command.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
-            .unwrap_or_default(),
-        _ => String::new(),
+            "local_shell_call" => payload["action"]["command"]
+                .as_array()
+                .map(|command| command.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        model.open_window(who, id, "bash".into(), ts, input, time_evidence, cwd);
     }
 }
 
@@ -393,52 +388,60 @@ fn argv_script(argv: &[Value]) -> String {
     argv.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")
 }
 
-fn push_prompt(model: &mut Model, who: ParticipantId, text: &str, ts: Ts) {
+fn push_prompt(model: &mut Model, who: ParticipantId, text: &str, (ts, time_evidence): (Ts, TimeEvidence)) {
     if model.participants[who.0].kind == ParticipantKind::Main
         && !text.trim().is_empty()
         && let Some(session) = model.participants[who.0].session
     {
-        model.prompts.push(Prompt { at: ts, session });
+        model.prompts.push(Prompt { at: ts, session, time_evidence });
     }
 }
 
-fn file_cwd(model: &Model, who: ParticipantId) -> PathBuf {
-    model.participants[who.0]
-        .session
-        .map(|s| model.sessions[s].cwd.clone())
-        .filter(|cwd| !cwd.as_os_str().is_empty())
-        .unwrap_or_else(|| model.roots[0].path.clone())
+fn call_start(model: &Model, who: ParticipantId, id: Option<&str>) -> Option<(Ts, TimeEvidence)> {
+    let id = id?;
+    let window = model.tool_windows.iter().rev().find(|w| w.who == who && w.tool_call_id == id);
+    if let Some(window) = window.filter(|w| w.time_evidence == TimeEvidence::Recorded) {
+        return Some((window.start, window.time_evidence));
+    }
+    let call = model.tool_calls.get(&(who.0, id.to_owned()));
+    call.map(|c| (c.start, c.time_evidence)).or_else(|| window.map(|w| (w.start, w.time_evidence)))
 }
 
-struct EventCtx<'a> {
+fn call_cwd<'a>(model: &'a Model, operation: TranscriptOp<'_>) -> Option<&'a Path> {
+    let id = operation.id?;
+    model.tool_calls.get(&(operation.who.0, id.to_owned())).and_then(|call| call.cwd.as_deref()).or_else(|| {
+        model
+            .tool_windows
+            .iter()
+            .rev()
+            .find(|w| w.who == operation.who && w.tool_call_id == id)
+            .and_then(|w| w.cwd.as_deref())
+    })
+}
+
+fn legacy_operation<'a>(
+    model: &Model,
     who: ParticipantId,
-    id: Option<&'a str>,
-    start: Ts,
-    end: Ts,
+    payload: &'a Value,
+    end: (Ts, TimeEvidence),
+) -> TranscriptOp<'a> {
+    let id = payload.get("call_id").and_then(Value::as_str);
+    let start = call_start(model, who, id).unwrap_or((end.0, TimeEvidence::Fallback));
+    TranscriptOp { who, id, start: start.0, end: end.0, time_evidence: interval_evidence(start, end) }
 }
 
-impl EventCtx<'_> {
-    fn event(&self, rel: PathBuf, scope: Scope, kind: TouchKind, tool: &str, detail: EventDetail) -> FileEvent {
-        FileEvent {
-            who: self.who,
-            rel,
-            scope,
-            kind,
-            source: TouchSource::Tool(tool.to_owned()),
-            start: self.start,
-            end: self.end,
-            tool_call_id: self.id.map(str::to_owned),
-            detail,
-        }
-    }
-}
-
-fn ingest_item(model: &mut Model, who: ParticipantId, payload: &Value, ts: Ts) {
+fn ingest_item(model: &mut Model, who: ParticipantId, entry: &Value, payload: &Value, time: (Ts, TimeEvidence)) {
     let item = &payload["item"];
     let id = item.get("id").and_then(Value::as_str);
-    let start = payload.get("started_at_ms").and_then(Value::as_i64).map(parse_ts_ms).unwrap_or(ts);
-    let end = payload.get("completed_at_ms").and_then(Value::as_i64).map(parse_ts_ms).unwrap_or(ts);
-    let ctx = EventCtx { who, id, start, end };
+    let millis = |field| payload.get(field).and_then(Value::as_i64).and_then(parse_ts_ms);
+    let end = millis("completed_at_ms").map_or(time, |at| (at, TimeEvidence::Recorded));
+    let start = millis("started_at_ms")
+        .map(|at| (at, TimeEvidence::Recorded))
+        .or_else(|| call_start(model, who, id))
+        .unwrap_or((end.0, TimeEvidence::Fallback));
+    let operation = TranscriptOp { who, id, start: start.0, end: end.0, time_evidence: interval_evidence(start, end) };
+    let cwd = recorded_cwd(&[&item["arguments"], item, payload, entry])
+        .or_else(|| call_cwd(model, operation).map(Path::to_path_buf));
     match item.get("type").and_then(Value::as_str).unwrap_or("") {
         "UserMessage" => {
             let text = item
@@ -450,24 +453,19 @@ fn ingest_item(model: &mut Model, who: ParticipantId, payload: &Value, ts: Ts) {
                 .filter_map(|part| part.get("text").and_then(Value::as_str))
                 .collect::<Vec<_>>()
                 .join("\n");
-            push_prompt(model, who, &text, ts);
+            push_prompt(model, who, &text, time);
         }
         "CommandExecution" if item.get("source").and_then(Value::as_str) != Some("user_shell") => {
             let status = item.get("status").and_then(Value::as_str);
             if !matches!(status, Some("completed" | "failed")) {
                 return;
             }
-            let cwd =
-                item.get("cwd").and_then(Value::as_str).and_then(file_url_path).unwrap_or_else(|| file_cwd(model, who));
+            let cwd = locating_cwd(model, who, cwd.as_deref()).to_path_buf();
             if let Some(id) = id {
                 let script =
                     argv_script(item.get("command").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]));
-                crate::remote::push_inferred(model, who, id, &script, start, end);
-                push_shell(
-                    model,
-                    who,
-                    ShellCall { id, script: &script, cwd: &cwd, label: "", assigns: &[], start, end },
-                );
+                crate::remote::push_inferred(model, operation, &script);
+                push_shell(model, ShellCall { operation, script: &script, cwd: &cwd, label: "", assigns: &[] });
                 model.record_call(who, id, "bash".into(), script);
             }
             if status != Some("completed") {
@@ -480,71 +478,98 @@ fn ingest_item(model: &mut Model, who: ParticipantId, payload: &Value, ts: Ts) {
                 if let Some(path) = cmd.get("path").and_then(Value::as_str)
                     && let Some((scope, rel)) = locate(model, who, path, &cwd)
                 {
-                    model.events.push(ctx.event(rel, scope, TouchKind::Read, "read", EventDetail::None));
+                    model.push_event(operation.event(
+                        rel,
+                        scope,
+                        TouchKind::Read,
+                        TouchSource::Tool("read".into()),
+                        EventDetail::None,
+                    ));
                 }
             }
         }
         "FileChange" if !matches!(item.get("status").and_then(Value::as_str), Some("failed" | "declined")) => {
-            file_changes(model, who, &item["changes"], id, start, end);
+            file_changes(model, operation, &item["changes"], cwd.as_deref());
         }
         "McpToolCall" if matches!(item.get("status").and_then(Value::as_str), Some("completed" | "failed")) => {
             if let Some(id) = id {
                 let server = item.get("server").and_then(Value::as_str).unwrap_or("");
                 let tool = item.get("tool").and_then(Value::as_str).unwrap_or("");
-                model.open_window(who, id, mcp_label(server, tool), start, item["arguments"].to_string());
-                model.close_window(who, id, end);
+                model.open_window(
+                    who,
+                    id,
+                    mcp_label(server, tool),
+                    start.0,
+                    item["arguments"].to_string(),
+                    start.1,
+                    cwd,
+                );
+                model.close_window(who, id, end.0, operation.time_evidence);
                 if item.get("status").and_then(Value::as_str) == Some("completed") {
-                    push_mcp_event(model, who, id, server, tool, start, end);
+                    push_mcp_event(model, operation, server, tool);
                 }
             }
         }
-        "WebSearch" => web_search(model, who, item, id, start, end),
+        "WebSearch" => web_search(model, operation, item),
         _ => {}
     }
 }
 
-fn file_changes(model: &mut Model, who: ParticipantId, changes: &Value, id: Option<&str>, start: Ts, end: Ts) {
+fn file_changes(model: &mut Model, operation: TranscriptOp<'_>, changes: &Value, cwd: Option<&Path>) {
     let Some(changes) = changes.as_object() else { return };
-    let cwd = file_cwd(model, who);
-    let ctx = EventCtx { who, id, start, end };
+    let cwd = locating_cwd(model, operation.who, cwd).to_path_buf();
     for (path, change) in changes {
-        let Some((scope, rel)) = locate(model, who, path, &cwd) else { continue };
+        let Some((scope, rel)) = locate(model, operation.who, path, &cwd) else { continue };
         let kind = change.get("type").and_then(Value::as_str).unwrap_or("");
-        let (tool, detail) = match kind {
+        let to = change.get("move_path").and_then(Value::as_str).filter(|_| kind == "update");
+        let (tool, detail, content) = match kind {
             "add" => {
-                let content = change.get("content").and_then(Value::as_str).unwrap_or("").to_owned();
-                model.record_snapshot(scope, &rel, end, content.clone());
-                ("write", EventDetail::Written { content })
+                let after = full_text(change.get("content").and_then(Value::as_str));
+                let detail = write_detail(&after, None);
+                ("write", detail, Some(ContentFacts { before: Some(ContentState::Absent), after }))
             }
             "delete" => {
-                if let Some(content) = change.get("content").and_then(Value::as_str) {
-                    model.record_snapshot(scope, &rel, start, content.to_owned());
-                }
-                ("edit", EventDetail::Removed)
+                let before = change.get("content").and_then(Value::as_str).map(|text| full_text(Some(text)));
+                ("edit", EventDetail::Removed, Some(ContentFacts { before, after: ContentState::Absent }))
             }
             "update" => {
-                ("edit", EventDetail::Diff(change.get("unified_diff").and_then(Value::as_str).unwrap_or("").to_owned()))
+                let after = if to.is_some() { ContentState::Absent } else { full_text(None) };
+                let diff = change.get("unified_diff").and_then(Value::as_str).map(str::to_owned);
+                ("edit", write_detail(&after, diff), Some(ContentFacts { before: None, after }))
             }
             _ => continue,
         };
-        model.events.push(ctx.event(rel.clone(), scope, TouchKind::Write, tool, detail));
-        if kind == "update"
-            && let Some(to) = change.get("move_path").and_then(Value::as_str)
-            && let Some((_, to_rel)) = locate(model, who, to, &cwd)
-        {
-            model.events.push(ctx.event(rel, scope, TouchKind::Write, "edit", EventDetail::Moved { to: to_rel }));
+        let mut event = operation.event(rel, scope, TouchKind::Write, TouchSource::Tool(tool.into()), detail);
+        event.content = content;
+        let moved = to.and_then(|to| locate(model, operation.who, to, &cwd)).map(|(to_scope, to)| {
+            let to = crate::moves::FileTarget { scope: to_scope, rel: to };
+            operation.event(
+                event.rel.clone(),
+                scope,
+                TouchKind::Write,
+                TouchSource::Tool("edit".into()),
+                EventDetail::Moved { to },
+            )
+        });
+        model.push_event(event);
+        if let Some(moved) = moved {
+            model.push_event(moved);
         }
     }
 }
 
-fn web_search(model: &mut Model, who: ParticipantId, obj: &Value, id: Option<&str>, start: Ts, end: Ts) {
+fn web_search(model: &mut Model, operation: TranscriptOp<'_>, obj: &Value) {
     let action = &obj["action"];
     if matches!(action.get("type").and_then(Value::as_str), Some("open_page" | "find_in_page"))
         && let Some(url) = action.get("url").and_then(Value::as_str).filter(|url| !url.is_empty())
     {
-        let ctx = EventCtx { who, id, start, end };
-        model.events.push(ctx.event(PathBuf::from(url), Scope::WebFetch, TouchKind::Read, "read", EventDetail::None));
-        return;
+        model.push_event(operation.event(
+            PathBuf::from(url),
+            Scope::WebFetch,
+            TouchKind::Read,
+            TouchSource::Tool("read".into()),
+            EventDetail::None,
+        ));
     }
     let query = obj
         .get("query")
@@ -560,43 +585,20 @@ fn web_search(model: &mut Model, who: ParticipantId, obj: &Value, id: Option<&st
                 .filter(|q| !q.is_empty())
         });
     if let Some(query) = query {
-        let ctx = EventCtx { who, id, start, end };
-        model.events.push(ctx.event(
+        model.push_event(operation.event(
             PathBuf::from(query.replace(['\n', '\r'], " ")),
             Scope::WebSearch,
             TouchKind::Read,
-            "web_search",
+            TouchSource::Tool("web_search".into()),
             EventDetail::Search { sources: Vec::new() },
         ));
     }
 }
 
-fn file_url_path(s: &str) -> Option<PathBuf> {
-    let Some(encoded) = s.strip_prefix("file://") else {
-        return Path::new(s).is_absolute().then(|| PathBuf::from(s));
-    };
-    let bytes = encoded.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
-        {
-            decoded.push((hi * 16 + lo) as u8);
-            i += 3;
-        } else {
-            decoded.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(decoded).ok().map(PathBuf::from)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse::flush_dirty_spans;
+    use crate::parse::{flush_dirty_spans, parse_ts_iso};
     use serde_json::json;
     use std::io::Write;
 
@@ -725,7 +727,7 @@ mod tests {
             assert_eq!(event.source, TouchSource::Tool("shell".into()));
             assert_eq!(event.scope, Scope::Project(0));
             assert_eq!(event.rel, Path::new(target));
-            assert!(matches!(&event.detail, EventDetail::Written { content } if content == "x\n"));
+            assert!(matches!(&event.detail, EventDetail::Written { content } if &**content == "x\n"));
         }
     }
 
@@ -888,14 +890,16 @@ mod tests {
         let b = events("b.rs");
         assert_eq!(b.len(), 2);
         assert!(matches!(&b[0].detail, EventDetail::Diff(diff) if diff == "@@ -1 +1 @@"));
-        assert!(matches!(&b[1].detail, EventDetail::Moved { to } if to == Path::new("c.rs")));
-        assert!(matches!(&events("new.rs")[0].detail, EventDetail::Written { content } if content == "hi\n"));
+        assert!(
+            matches!(&b[1].detail, EventDetail::Moved { to } if *to == crate::moves::FileTarget::project(0, "c.rs"))
+        );
+        assert!(matches!(&events("new.rs")[0].detail, EventDetail::Written { content } if &**content == "hi\n"));
         assert!(matches!(&events("gone.rs")[0].detail, EventDetail::Removed));
-        assert!(matches!(&events("legacy.rs")[0].detail, EventDetail::Written { content } if content == "legacy"));
+        assert!(matches!(&events("legacy.rs")[0].detail, EventDetail::Written { content } if &**content == "legacy"));
         assert_eq!(events("rust tui")[0].scope, Scope::WebSearch);
         assert!(matches!(&events("rust tui")[0].detail, EventDetail::Search { sources } if sources.is_empty()));
         assert_eq!(events("https://example.com")[0].scope, Scope::WebFetch);
-        assert_eq!(model.snapshot_before(Scope::Project(0), Path::new("new.rs"), t(20)), Some("hi\n"));
+        assert_eq!(events("new.rs")[0].content.as_ref().and_then(|c| c.before.clone()), Some(ContentState::Absent));
         assert_eq!(model.tool_windows.len(), 1);
         assert_eq!(model.call(who, "c1").unwrap().tool, "bash");
         assert_eq!(model.tool_windows[0].start, t(2));

@@ -23,7 +23,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         f.render_widget(Paragraph::new(text).style(Style::default().fg(Color::Red)), area);
         return;
     }
-    let hints = "Nav (j/k/h/l) | Zoom (+/-) | Now (t) | Fit (f) | Detail (⏎) | Sessions (s) | Help (?) | Quit (:q)";
+    const HINTS: &str =
+        "Nav (j/k/h/l) | Zoom (+/-) | Now (t) | Fit (f) | Detail (⏎) | Sessions (s) | Help (?) | Quit (:q)";
+    // First, so a narrow terminal keeps it: the file-first entry to compare.
+    let file_row = app.ui.mode == super::Mode::Normal
+        && super::file_review::reviewable(app.tree, app.rows.get(app.ui.selected).copied()).is_some();
+    let hints = if file_row { format!("Compare file (d) | {HINTS}") } else { HINTS.to_owned() };
     let mut right = format!(
         "{} · {} sessions · watch:{} · follow:{} · gaps:{}",
         app.view.zoom_label(),
@@ -41,31 +46,16 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             antty::tree::FilesView::Separate => " · worktrees:separate",
         });
     }
-    if let Some(filter) = &app.model.action_filter {
-        right.push_str(" · filter:");
-        let mut tools: Vec<_> = filter.fs_during.iter().map(String::as_str).collect();
-        tools.sort_unstable();
-        let keys = Action::ALL
-            .into_iter()
-            .filter(|a| filter.actions.contains(a))
-            .map(ActionKey::Fixed)
-            .chain(tools.into_iter().map(ActionKey::FsDuring));
-        let label_start = right.len();
-        for key in keys {
-            if right.len() != label_start {
-                right.push(',');
-            }
-            right.push_str(&label(key));
-        }
-        if right.len() == label_start {
-            right.push_str("none");
-        }
-        if filter.scripts_only {
-            right.push_str(",+scripts");
-        }
-    }
-    if let Some(err) = &app.ui.status_extra {
-        right = format!("{right} · {err}");
+    // An applied action filter changes what every row shows, so like the stats state it keeps
+    // its width instead of being clipped with the right-hand status text.
+    let filtered = filter_label(app).map_or_else(String::new, |actions| format!(" · filter:{actions} (F)"));
+    if app.ui.view_mode() == super::Mode::FileReview {
+        // The review's header names its checkout and scope; timeline telemetry would compete
+        // with it. Notices and an applied filter still change what the review shows.
+        let notices = [app.ui.evidence_notice.as_deref(), app.ui.status_extra.as_deref(), filtered.strip_prefix(" · ")];
+        let text = notices.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        f.render_widget(Paragraph::new(truncate(&text, width)), area);
+        return;
     }
     if let Some(query) = &app.ui.search {
         right = format!("/{query} · {right}");
@@ -78,22 +68,165 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         right = format!("{showcmd} · {right}");
     }
     // Keep the stats state readable even when the narrow layout clips the other status text.
-    let stats = match (app.ui.stats_window, app.ui.stats_panel && area.width < antty::tui::STATS_MIN_WIDTH) {
-        (true, true) => " · stats:range · stats:narrow",
-        (true, false) => " · stats:range",
-        (false, true) => " · stats:narrow",
-        (false, false) => "",
+    let stats =
+        match (app.ui.stats_window, app.ui.sidebar.stats_requested() && area.width < antty::tui::STATS_MIN_WIDTH) {
+            (true, true) => " · stats:range · stats:narrow",
+            (true, false) => " · stats:range",
+            (false, true) => " · stats:narrow",
+            (false, false) => "",
+        };
+    let room = width.saturating_sub(stats.chars().count() + filtered.chars().count());
+    // Notices (damaged journals, failed saves) outrank the static hints, so they keep their width.
+    let joined;
+    let notice = match (&app.ui.evidence_notice, &app.ui.status_extra) {
+        (Some(evidence), Some(status)) => {
+            joined = format!("{evidence} · {status}");
+            Some(joined.as_str())
+        }
+        (evidence, status) => evidence.as_deref().or(status.as_deref()),
     };
-    let width = width.saturating_sub(stats.chars().count());
-    let left = truncate(hints, width);
+    let notice = match notice {
+        Some(err) if err.chars().count() + 3 < room => format!(" · {err}"),
+        Some(err) => truncate(err, room),
+        None => String::new(),
+    };
+    let width = room.saturating_sub(notice.chars().count());
+    let left = truncate(&hints, width);
     let left_len = left.chars().count();
     let right_len = right.chars().count();
-    let mut text = if left_len + right_len + 2 <= width {
+    let mut text = if width == 0 {
+        String::new()
+    } else if left_len + right_len + 2 <= width {
         let pad = width - left_len - right_len;
         format!("{left}{}{right}", " ".repeat(pad))
     } else {
         truncate(&format!("{left}  {right}"), width)
     };
+    text.push_str(&notice);
+    text.push_str(&filtered);
     text.push_str(stats);
+    f.render_widget(Paragraph::new(text), area);
+}
+
+fn checkout_label(app: &AppRef, c: &antty::context::CheckoutId) -> String {
+    app.model.checkout_root(c).map_or_else(|| c.0.display().to_string(), |i| app.model.roots[i].label.clone())
+}
+
+pub(super) fn scope_label(app: &AppRef, scope: &antty::projection::ActivityScope) -> String {
+    use antty::projection::ActivityScope;
+    match scope {
+        ActivityScope::All => "all activity".into(),
+        ActivityScope::Checkout(c) => format!("checkout {}", checkout_label(app, c)),
+        ActivityScope::ObservedRef { checkout: c, full_ref } => {
+            format!("{} {}", checkout_label(app, c), full_ref.strip_prefix("refs/heads/").unwrap_or(full_ref))
+        }
+        ActivityScope::Context(id) => {
+            let c = app.model.context_history.contexts.get(id);
+            format!("{} interval #{}", c.map_or_else(|| "?".into(), |c| checkout_label(app, &c.checkout)), id.sequence)
+        }
+        ActivityScope::Unknown => "unknown / uncertain".into(),
+        ActivityScope::Outside(base) => format!("outside {}", scope_label(app, base)),
+    }
+}
+
+/// The actions an applied filter keeps (`write,fs`, `none`, `+scripts`), or `None` when every
+/// action shows.
+pub(super) fn filter_label(app: &AppRef) -> Option<String> {
+    let filter = app.model.action_filter.as_ref()?;
+    let mut tools: Vec<_> = filter.fs_during.iter().map(String::as_str).collect();
+    tools.sort_unstable();
+    let mut keys: Vec<String> = Action::ALL
+        .into_iter()
+        .filter(|a| filter.actions.contains(a))
+        .map(ActionKey::Fixed)
+        .chain(tools.into_iter().map(ActionKey::FsDuring))
+        .map(label)
+        .collect();
+    if keys.is_empty() {
+        keys.push("none".into());
+    }
+    if filter.scripts_only {
+        keys.push("+scripts".into());
+    }
+    Some(keys.join(","))
+}
+
+/// The tree source. With several checkouts a pin names the checkout it replaces, and the
+/// separate view says which other checkout groups still show (and `e` opens) live files.
+fn source_label(app: &AppRef, oid: bool) -> String {
+    use antty::projection::TreeSource;
+    let TreeSource::Pinned { checkout, label, commit, .. } = &app.spec.source else { return "working".to_owned() };
+    let at = if oid { format!(" @ {}", &commit.as_str()[..7]) } else { String::new() };
+    if app.model.roots.len() < 2 {
+        return format!("{label}{at} [pinned]");
+    }
+    let pinned = checkout_label(app, checkout);
+    let live = match app.ui.files_view {
+        antty::tree::FilesView::Merged => String::new(),
+        antty::tree::FilesView::Separate => match app.model.roots.len() - 1 {
+            1 => {
+                let pinned_root = app.model.checkout_root(checkout);
+                let other = (0..app.model.roots.len()).find(|&i| Some(i) != pinned_root);
+                format!(" · {} live", other.map_or("other", |i| app.model.roots[i].label.as_str()))
+            }
+            n => format!(" · {n} others live"),
+        },
+    };
+    format!("{pinned} {label}{at} [pinned]{live}")
+}
+
+/// Two lines while a non-default scope or source is active: what is selected, then how to
+/// reset it and what it leaves out. Reset text comes first so narrow terminals keep it.
+pub fn render_strip(f: &mut Frame, area: Rect, app: &AppRef) {
+    use antty::projection::ActivityScope;
+    let width = usize::from(area.width);
+    let hidden_lanes = app.tree.branches.hidden;
+    let lanes = if hidden_lanes == 0 { String::new() } else { format!(" · lanes {hidden_lanes}") };
+    if let Some([first, second]) = super::history::strip_lines(app) {
+        let scope = match &app.spec.activity {
+            ActivityScope::All => String::new(),
+            scope => format!(" · scope {}", scope_label(app, scope)),
+        };
+        let text = vec![
+            ratatui::text::Line::from(truncate(&format!("{first}{scope}"), width))
+                .style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)),
+            ratatui::text::Line::from(truncate(&format!("{second}{lanes}"), width)),
+        ];
+        f.render_widget(Paragraph::new(text), area);
+        return;
+    }
+    let target = &app.model.roots[app.target.min(app.model.roots.len() - 1)].label;
+    let scope = scope_label(app, &app.spec.activity);
+    // The commit OID is the first thing a narrow terminal gives up.
+    let first = [true, false]
+        .map(|oid| format!("checkout {target} · scope {scope} · tree {}", source_label(app, oid)))
+        .into_iter()
+        .reduce(|full, short| if full.chars().count() <= width { full } else { short })
+        .unwrap_or_default();
+    let p = app.projection;
+    let empty = !p.is_unrestricted() && p.visible_events(app.model).next().is_none() && p.spans(app.model).is_empty();
+    // Known activity the scope leaves out: the selection itself while viewing what is outside it.
+    let known = match &app.spec.activity {
+        ActivityScope::Outside(_) => "selection",
+        ActivityScope::Unknown => "known",
+        _ => "outside",
+    };
+    let mut second = if empty {
+        "No recorded activity in this scope · :scope unknown · :scope all".to_owned()
+    } else {
+        format!(
+            ":scope all · :tree work reset │ hidden: {known} {} · unknown {} · uncertain {}",
+            p.outside, p.unknown, p.uncertain
+        )
+    };
+    second.push_str(&lanes);
+    if let Some(super::GitOp::Tree { revision, .. }) = app.git_pending {
+        second = format!("resolving {revision}… · {second}");
+    }
+    let text = vec![
+        ratatui::text::Line::from(truncate(&first, width))
+            .style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)),
+        ratatui::text::Line::from(truncate(&second, width)),
+    ];
     f.render_widget(Paragraph::new(text), area);
 }

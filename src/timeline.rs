@@ -39,25 +39,30 @@ impl Column {
 }
 
 /// Merged, sorted visible-activity intervals as inclusive epoch-second pairs.
-pub fn visible_activity(model: &Model) -> Vec<(i64, i64)> {
-    let mut activity: Vec<_> = model
-        .events
-        .iter()
-        .filter(|e| model.event_visible(e))
-        .map(|e| (e.start.timestamp().min(e.end.timestamp()), e.start.timestamp().max(e.end.timestamp())))
+pub fn visible_activity(model: &Model, projection: &crate::projection::ActivityProjection) -> Vec<(i64, i64)> {
+    let mut activity: Vec<_> = projection
+        .visible_events(model)
+        .map(|(_, e)| (e.start.timestamp().min(e.end.timestamp()), e.start.timestamp().max(e.end.timestamp())))
         .collect();
     if model.action_filter.is_none() {
         activity.extend(
-            model
-                .spans
+            projection
+                .spans(model)
                 .iter()
                 .filter(|s| model.visible(s.who))
                 .map(|s| (s.start.timestamp().min(s.end.timestamp()), s.start.timestamp().max(s.end.timestamp()))),
         );
-        activity.extend(model.prompts.iter().filter(|p| model.session_visible(p.session)).map(|p| {
-            let at = p.at.timestamp();
-            (at, at)
-        }));
+        activity.extend(
+            model
+                .prompts
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| projection.prompt(*i) && model.session_visible(p.session))
+                .map(|(_, p)| {
+                    let at = p.at.timestamp();
+                    (at, at)
+                }),
+        );
     }
     activity.sort_unstable();
     let mut merged: Vec<(i64, i64)> = Vec::with_capacity(activity.len());
@@ -301,12 +306,23 @@ impl View {
             self.origin = self.col_start(self.display_col(self.grid(self.cursor)) - (w - 1));
         }
     }
+
+    /// Whether any activity interval overlaps the `width` visible columns.
+    pub fn activity_in_view(&self, width: usize) -> bool {
+        let start = self.column(0).range().0.timestamp();
+        let end = self.column(width.max(1) as i64 - 1).range().1.timestamp();
+        self.activity.iter().any(|&(a, b)| a < end && b >= start)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::{Duration, TimeZone, Utc};
+
+    fn visible_activity(model: &Model) -> Vec<(i64, i64)> {
+        super::visible_activity(model, &crate::projection::ActivityProjection::unrestricted(model))
+    }
 
     fn fitted(min: Ts, max: Ts, width: usize) -> View {
         let mut view = View::new(true);
@@ -434,11 +450,17 @@ mod tests {
                 end: at(end),
                 tool_call_id: None,
                 detail: EventDetail::None,
+                context: Default::default(),
+                time_evidence: crate::context::TimeEvidence::Recorded,
+                content: None,
+                observation: None,
+                rename: None,
+                unavailable_author: None,
             });
         }
         model.spans.push(Span { who: Model::YOU, start: at(15), end: at(50) });
         model.spans.push(Span { who: agent, start: at(430), end: at(480) });
-        model.prompts.push(Prompt { session: 0, at: at(480) });
+        model.prompts.push(Prompt { session: 0, at: at(480), time_evidence: crate::context::TimeEvidence::Recorded });
         assert_eq!(visible_activity(&model), vec![(t0, t0 + 50), (t0 + 420, t0 + 480)]);
 
         // The picker represents "show none" with an impossible session index; YOU remains visible.

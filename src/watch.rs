@@ -1,29 +1,28 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::SyncSender;
 
-use chrono::Utc;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use notify::Event;
 use notify::event::{EventKind, ModifyKind, RenameMode};
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::{Deserialize, Serialize};
 
 use crate::model::Ts;
-use crate::sessions::Msg;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FsKind {
     Created,
     Modified,
     Removed,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawFs {
     pub path: PathBuf,
     pub kind: FsKind,
     pub at: Ts,
+    pub generation: u64,
+    pub rename: Option<PathBuf>,
 }
 
 /// One `.gitignore`'s rules, rooted at the directory that contains it. A project can have many
@@ -144,179 +143,23 @@ impl GitignoreSet {
     }
 }
 
-fn send(tx: &SyncSender<Msg>, path: PathBuf, kind: FsKind, at: Ts) {
-    let _ = tx.send(Msg::Fs(RawFs { path, kind, at }));
-}
-
-fn handle_event(gi: &GitignoreSet, event: Event, tx: &SyncSender<Msg>) {
-    let at = Utc::now();
-    match event.kind {
-        EventKind::Create(_) => {
-            for path in event.paths {
-                if path.is_dir() || gi.is_ignored(&path, false) {
-                    continue;
-                }
-                send(tx, path, FsKind::Created, at);
-            }
+/// Decode only what the backend actually said. In particular, a paired rename is one
+/// notification; unpaired or unspecified rename events cannot supply a move link.
+pub(crate) fn file_events(event: Event, mut emit: impl FnMut(PathBuf, FsKind, Option<PathBuf>)) {
+    let kind = match event.kind {
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => FsKind::Created,
+        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => FsKind::Removed,
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if event.paths.len() == 2 => {
+            let mut paths = event.paths.into_iter();
+            let from = paths.next().unwrap();
+            emit(from, FsKind::Removed, paths.next());
+            return;
         }
-        EventKind::Modify(ModifyKind::Name(mode)) => {
-            let paths = event.paths;
-            match mode {
-                RenameMode::Both if paths.len() == 2 => {
-                    let from = paths[0].clone();
-                    let to = paths[1].clone();
-                    if !gi.is_ignored(&from, false) {
-                        send(tx, from, FsKind::Removed, at);
-                    }
-                    if to.is_file() && !gi.is_ignored(&to, false) {
-                        send(tx, to, FsKind::Created, at);
-                    }
-                }
-                RenameMode::From => {
-                    for path in paths {
-                        if gi.is_ignored(&path, false) {
-                            continue;
-                        }
-                        send(tx, path, FsKind::Removed, at);
-                    }
-                }
-                RenameMode::To => {
-                    for path in paths {
-                        if path.is_dir() || gi.is_ignored(&path, false) {
-                            continue;
-                        }
-                        send(tx, path, FsKind::Created, at);
-                    }
-                }
-                _ => {
-                    for path in paths {
-                        if gi.is_ignored(&path, false) {
-                            continue;
-                        }
-                        if path.exists() {
-                            if !path.is_dir() {
-                                send(tx, path, FsKind::Created, at);
-                            }
-                        } else {
-                            send(tx, path, FsKind::Removed, at);
-                        }
-                    }
-                }
-            }
-        }
-        EventKind::Modify(_) => {
-            for path in event.paths {
-                if path.is_dir() || gi.is_ignored(&path, false) {
-                    continue;
-                }
-                send(tx, path, FsKind::Modified, at);
-            }
-        }
-        EventKind::Remove(_) => {
-            for path in event.paths {
-                if gi.is_ignored(&path, false) {
-                    continue;
-                }
-                send(tx, path, FsKind::Removed, at);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Prepare each checkout's watcher in parallel without blocking the UI thread.
-pub fn spawn_watchers(roots: Vec<(PathBuf, Vec<PathBuf>)>, tx: SyncSender<Msg>) {
-    std::thread::spawn(move || {
-        let next = AtomicUsize::new(0);
-        let disconnected = AtomicBool::new(false);
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(roots.len());
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                let roots = &roots;
-                let next = &next;
-                let disconnected = &disconnected;
-                let tx = &tx;
-                scope.spawn(move || {
-                    while !disconnected.load(Ordering::Relaxed) {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some((root, nested)) = roots.get(i) else { break };
-                        if let Err(e) = spawn_watcher(root.clone(), nested.clone(), tx.clone())
-                            && tx.send(Msg::WatchError(e.to_string())).is_err()
-                        {
-                            disconnected.store(true, Ordering::Relaxed);
-                            return;
-                        }
-                    }
-                });
-            }
-        });
-    });
-}
-
-/// Start the filesystem watcher. Startup errors are returned; later failures are sent to the UI.
-pub fn spawn_watcher(root: PathBuf, exclude: Vec<PathBuf>, tx: SyncSender<Msg>) -> notify::Result<()> {
-    start(root, exclude, tx, RecommendedWatcher::kind() == notify::WatcherKind::Inotify)
-}
-
-fn start(root: PathBuf, exclude: Vec<PathBuf>, tx: SyncSender<Msg>, per_dir: bool) -> notify::Result<()> {
-    let gitignore = GitignoreSet::build(&root, exclude);
-    let (events_tx, events_rx) = std::sync::mpsc::channel::<notify::Result<Event>>();
-    let mut watcher = notify::recommended_watcher(events_tx)?;
-    if per_dir {
-        watcher.watch(&root, RecursiveMode::NonRecursive)?;
-        let mut reported = false;
-        for dir in gitignore.watch_dirs(&root).into_iter().skip(1) {
-            if let Err(e) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
-                if !reported {
-                    let _ = tx.send(Msg::WatchError(e.to_string()));
-                    reported = true;
-                }
-                if matches!(e.kind, notify::ErrorKind::MaxFilesWatch) {
-                    break;
-                }
-            }
-        }
-    } else {
-        watcher.watch(&root, RecursiveMode::Recursive)?;
-    }
-    std::thread::Builder::new()
-        .name("antty-watch".into())
-        .spawn(move || {
-            // Add watches here, not in notify's callback: inotify's watch() waits for a reply
-            // from the event-loop thread running that callback.
-            let mut watcher = watcher;
-            for result in events_rx {
-                match result {
-                    Ok(event) => {
-                        if per_dir {
-                            watch_new_dirs(&mut watcher, &gitignore, &event, &tx);
-                        }
-                        handle_event(&gitignore, event, &tx);
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Msg::WatchError(e.to_string()));
-                    }
-                }
-            }
-        })
-        .map_err(notify::Error::io)?;
-    Ok(())
-}
-
-fn watch_new_dirs(watcher: &mut RecommendedWatcher, gi: &GitignoreSet, event: &Event, tx: &SyncSender<Msg>) {
-    if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))) {
-        return;
-    }
-    for path in &event.paths {
-        if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) || gi.is_ignored(path, true) {
-            continue;
-        }
-        for dir in gi.watch_dirs(path) {
-            if let Err(e) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
-                let _ = tx.send(Msg::WatchError(e.to_string()));
-                return;
-            }
-        }
+        EventKind::Modify(_) | EventKind::Any => FsKind::Modified,
+        _ => return,
+    };
+    for path in event.paths {
+        emit(path, kind, None);
     }
 }
 

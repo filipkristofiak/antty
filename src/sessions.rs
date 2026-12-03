@@ -7,9 +7,9 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use crate::context::ObservationBatch;
 use crate::footprint;
 use crate::model::{Model, ParticipantId, ParticipantKind, Session};
-use crate::watch::RawFs;
 
 /// Which agent harness wrote a session log, and so which on-disk format to read it with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -122,17 +122,21 @@ impl RootIndex {
 pub enum Msg {
     Records { harness: Harness, project_dir: PathBuf, participant_file: PathBuf, records: Vec<serde_json::Value> },
     Reset(PathBuf),
-    Fs(RawFs),
+    Observation(ObservationBatch),
     Tick,
-    WatchError(String),
+    ObserverStopped,
+    JournalFlushed(Result<(), String>),
+    JournalLoaded(crate::context_log::Replay),
+    GitResult { request_id: u64, result: Result<crate::git::GitAnswer, String> },
     Disk { snapshot: Box<crate::disk::DiskSnapshot>, walked: Vec<usize> },
     Footprints(Vec<(PathBuf, u64)>),
-    Seed { at: crate::model::Ts, files: Vec<(PathBuf, String)> },
     Progress { done: usize, total: usize },
     Loaded { found: bool, tails: Result<Vec<crate::index::CachedTail>, String> },
     Cached(Box<Model>),
     Notice(String),
 }
+
+pub use crate::parse::flush_dirty_spans;
 
 pub struct FileRole {
     pub kind: ParticipantKind,
@@ -158,7 +162,7 @@ fn classify_file(path: &Path, project_dir: &Path) -> FileRole {
     if file_name == "__advisor.jsonl" {
         FileRole { kind: ParticipantKind::Advisor, label: "advisor".to_string(), parent_file }
     } else if parent_file.is_none() {
-        FileRole { kind: ParticipantKind::Main, label: "main".to_string(), parent_file: None }
+        FileRole { kind: ParticipantKind::Main, label: "agent".to_string(), parent_file: None }
     } else {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(file_name).to_string();
         FileRole { kind: ParticipantKind::Subagent, label: stem, parent_file }
@@ -174,7 +178,7 @@ fn ensure_omp_participant(model: &mut Model, file: &Path, project_dir: &Path) ->
     let role = classify_file(file, project_dir);
     match role.kind {
         ParticipantKind::Main => {
-            let id = model.get_or_create_participant(file, ParticipantKind::Main, "main".to_string(), None, None);
+            let id = model.get_or_create_participant(file, ParticipantKind::Main, "agent".to_string(), None, None);
             let idx = model.sessions.len();
             model.sessions.push(Session {
                 file: file.to_path_buf(),

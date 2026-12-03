@@ -360,6 +360,7 @@ pub struct App {
 
 impl App {
     pub fn new(projects: Vec<ProjectView>, home: PathBuf, roots: [(Harness, PathBuf); 3]) -> Self {
+        let stats_panel = true;
         let mut app = Self {
             projects: Vec::new(),
             source: projects,
@@ -380,13 +381,13 @@ impl App {
             wheel_view: false,
             no_mouse: false,
             view: antty::timeline::View::new(true),
-            layout: crate::ui::layout(ratatui::layout::Rect::default(), false),
+            layout: crate::ui::layout(ratatui::layout::Rect::default(), stats_panel),
             flash: None,
             index_status: Some("indexing".into()),
             cmdline: None,
             search: None,
             help: None,
-            stats_panel: false,
+            stats_panel,
             dashboard: false,
             stats_window: false,
             models: HashMap::new(),
@@ -402,6 +403,14 @@ impl App {
         app.refresh_activity();
         app.rebuild_at(app.live_since);
         app
+    }
+
+    pub fn can_toggle_stats(&self) -> bool {
+        self.cmdline.is_none()
+            && self.help.is_none()
+            && self.actions.is_none()
+            && !self.dashboard
+            && self.pending.is_none()
     }
 
     /// Rebuild `projects` from `source` under the action filter. Unindexed sessions have no
@@ -611,7 +620,8 @@ impl App {
             let project = &self.projects[project];
             let info = &project.sessions[session];
             if let Some(model) = self.models.get(&info.file) {
-                tally.add(model, &Subject::All, window, Some(&project.key.path));
+                let all = antty::projection::ActivityProjection::unrestricted(model);
+                tally.add(model, &all, &Subject::All, window, Some(&project.key.path));
             }
             if let Some(bytes) = info.disk
                 && window.is_none_or(|(ws, we)| overlaps(info.bars(), ws, we))
@@ -923,8 +933,7 @@ impl App {
                 before != self.scroll
             }
             WheelPane::Help => {
-                let page = self.layout.help.height.saturating_sub(2);
-                let max = (antty::tui::help_line_count(crate::ui::HELP) as u16).saturating_sub(page);
+                let max = antty::tui::help_max_scroll(crate::ui::HELP, self.layout.help);
                 let Some(scroll) = &mut self.help else { return false };
                 let next = (i64::from((*scroll).min(max)) + delta).clamp(0, i64::from(max)) as u16;
                 next != std::mem::replace(scroll, next)
@@ -1036,8 +1045,7 @@ impl App {
             return self.handle_key_command(key);
         }
         if let Some(scroll) = &mut self.help {
-            let page = self.layout.help.height.saturating_sub(2);
-            if antty::tui::help_key(key, scroll, page, crate::ui::HELP) {
+            if antty::tui::help_key(key, scroll, self.layout.help, crate::ui::HELP) {
                 self.help = None;
                 if key.code == KeyCode::Esc {
                     self.search = None;
@@ -1391,7 +1399,7 @@ mod tests {
             let session = &app.projects[p].sessions[s];
             let mut model = Model::new(vec![session.cwd.clone()]);
             let who = model.get_or_create_participant(&session.file, ParticipantKind::Main, "main".into(), None, None);
-            model.record_tool_call(who, id, tool, at);
+            model.record_tool_call(who, id, tool, at, antty::context::TimeEvidence::Recorded, None);
             model.events.push(FileEvent {
                 who,
                 rel: "src/main.rs".into(),
@@ -1402,6 +1410,12 @@ mod tests {
                 end: at,
                 tool_call_id: Some(id.into()),
                 detail: EventDetail::None,
+                context: Default::default(),
+                time_evidence: antty::context::TimeEvidence::Recorded,
+                content: None,
+                observation: None,
+                rename: None,
+                unavailable_author: None,
             });
             app.models.insert(session.file.clone(), Arc::new(model));
         }
@@ -1477,10 +1491,20 @@ mod tests {
     #[test]
     fn dashboard_ranks_projects_and_moves_the_selection_underneath() {
         let mut app = App::new(vec![project(0, [10, 20]), project(1, [30])], PathBuf::new(), roots());
+        let size = ratatui::layout::Rect::new(0, 0, 150, 32);
+        app.layout = crate::ui::layout(size, app.stats_panel);
         let now = chrono::Utc::now();
         seed_events(&mut app, "read", &[(0, 0, "a", Ts::UNIX_EPOCH), (0, 1, "b", Ts::UNIX_EPOCH), (1, 0, "c", now)]);
         app.handle_key(KeyEvent::from(KeyCode::Char('I')));
         assert!(app.dashboard);
+        let dashboard = antty::tui::centered_rect(80, 80, size);
+        let buf = frame(&app);
+        assert!(frame_row(&buf, dashboard, dashboard.y + 1).contains("all time"));
+        let displayed = (dashboard.y..dashboard.bottom()).map(|y| frame_row(&buf, dashboard, y)).collect::<Vec<_>>();
+        assert!(displayed.iter().any(|line| line.contains("projects by calls")));
+        assert!(displayed.iter().any(|line| line.contains("last 7 days")));
+        assert!(!displayed.iter().any(|line| line.contains("Events by session")));
+        assert!(!frame_row(&buf, app.layout.stats.unwrap(), 0).contains("i hide"));
         let d = app.dashboard();
         assert_eq!((d.ranked, d.week, d.current), (vec![(0, 2), (1, 1)], vec![(1, 1)], Some(0)));
         let summary = d.selection.unwrap();
@@ -1495,8 +1519,112 @@ mod tests {
 
         app.handle_key(KeyEvent::from(KeyCode::Char('v')));
         assert!(app.stats_window && app.stats_range().is_some());
+        assert!(frame_row(&frame(&app), dashboard, dashboard.y + 1).contains("visible range"));
         app.handle_key(KeyEvent::from(KeyCode::Char('q')));
         assert!(!app.dashboard);
+    }
+
+    fn frame(app: &App) -> ratatui::buffer::Buffer {
+        let size = app.layout.status;
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.width, size.bottom())).unwrap();
+        t.draw(|f| crate::ui::draw(f, app)).unwrap();
+        t.backend().buffer().clone()
+    }
+
+    fn frame_row(buf: &ratatui::buffer::Buffer, area: ratatui::layout::Rect, y: u16) -> String {
+        (area.x..area.right()).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    #[test]
+    fn default_stats_request_survives_width_changes_and_dashboard_stays_available() {
+        use ratatui::layout::Rect;
+
+        let mut app = App::new(vec![project(0, [10])], PathBuf::new(), roots());
+        let resize = |app: &mut App, width| {
+            app.layout = crate::ui::layout(Rect::new(0, 0, width, 32), app.stats_panel);
+        };
+        let press = |app: &mut App, c| app.handle_key(KeyEvent::from(KeyCode::Char(c)));
+        assert!(app.stats_panel);
+        assert!(app.stats_range().is_none());
+
+        for (width, visible) in [(140, true), (139, false), (140, true)] {
+            resize(&mut app, width);
+            assert_eq!(app.layout.stats.is_some(), visible);
+            assert_eq!(frame_text(&app).contains("i hide"), visible);
+        }
+        press(&mut app, ':');
+        assert!(!frame_text(&app).contains("i hide"));
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        press(&mut app, 'i');
+        for width in [140, 139, 150] {
+            resize(&mut app, width);
+            assert!(!app.stats_panel && app.layout.stats.is_none());
+        }
+        resize(&mut app, 80);
+        press(&mut app, 'I');
+        assert!(app.dashboard);
+        let size = Rect::new(0, 0, 80, 32);
+        let popup = antty::tui::centered_rect(80, 80, size);
+        assert!(frame_row(&frame(&app), popup, popup.y).contains("Dashboard"));
+        assert!(!app.stats_window);
+        press(&mut app, 'q');
+        press(&mut app, 'i');
+        resize(&mut app, 140);
+        assert!(frame_text(&app).contains("i hide"));
+    }
+
+    fn frame_text(app: &App) -> String {
+        let buf = frame(app);
+        (0..buf.area.height).map(|y| frame_row(&buf, buf.area, y) + "\n").collect()
+    }
+
+    #[test]
+    fn long_project_paths_show_distinct_tails_without_changing_search_or_launch() {
+        use ratatui::{layout::Rect, style::Modifier};
+
+        let make = |i, end| {
+            let path =
+                PathBuf::from("/long-hidden-prefix-that-does-not-fit/in-the-tree-or-the-stats-rail/team").join(end);
+            let mut p = project(i, [10 + i as i64]);
+            p.key.path = path.clone();
+            p.drill = Drill::Local(path.clone());
+            p.sessions[0].cwd = path.clone();
+            p.sessions[0].drill = Drill::Local(path);
+            p
+        };
+        let mut app = App::new(vec![make(0, "backend"), make(1, "frontend")], PathBuf::new(), roots());
+        app.layout = crate::ui::layout(Rect::new(0, 0, 140, 32), true);
+        app.search = Some("long-hidden-prefix".into());
+        let tree = app.layout.tree;
+        let rail = app.layout.stats.unwrap();
+        let buf = frame(&app);
+        for (y, name) in [(3, "backend"), (4, "frontend")] {
+            let line = frame_row(&buf, tree, y);
+            assert!(line.starts_with(&format!("│▸ …/team/{name} (1)")), "{line}");
+            assert!(line.ends_with('│'), "{line}");
+            assert!(buf[(tree.x + 1, y)].modifier.contains(Modifier::UNDERLINED));
+        }
+        let label = frame_row(&buf, rail, 1);
+        assert!(label.starts_with("│…/team/backend"), "{label}");
+        assert!(!label.contains("hidden-prefix"), "{label}");
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.launch.take().unwrap().args[1].as_os_str(), app.projects[0].key.path.as_os_str());
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('o')));
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        let buf = frame(&app);
+        for (y, name) in [(4, "backend"), (5, "frontend")] {
+            let line = frame_row(&buf, tree, y);
+            assert!(line.starts_with(&format!("│  ▸ {name} (1)")), "{line}");
+            assert!(line.ends_with('│'), "{line}");
+            assert!(buf[(tree.x + 3, y)].modifier.contains(Modifier::UNDERLINED));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Char('j')));
+        app.handle_key(KeyEvent::from(KeyCode::Char('I')));
+        let buf = frame(&app);
+        let dashboard = antty::tui::centered_rect(80, 80, Rect::new(0, 0, 140, 32));
+        let title = frame_row(&buf, dashboard, dashboard.y + 1);
+        assert!(title.contains("…/team/backend · all time"), "{title}");
     }
 
     #[test]

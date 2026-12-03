@@ -90,21 +90,43 @@ fn numbered_hunks(diff: &str) -> Option<String> {
     Some(out)
 }
 
+/// Whether `event_patch` can produce a patch, without diffing recorded texts.
+pub fn patch_available(model: &Model, e: &FileEvent) -> bool {
+    match &e.detail {
+        EventDetail::Fs { diff: Some(d), .. } => !d.is_empty(),
+        EventDetail::Removed if e.content.is_none() => false,
+        EventDetail::Written { .. } | EventDetail::Fs { diff: None, .. } | EventDetail::Removed => {
+            matches!((model.event_before(e).and_then(|s| s.patch_text()), e.after_text()),
+                (Some(old), Some(new)) if old != new)
+        }
+        EventDetail::Diff(d) if has_unified_hunk(d) => true,
+        EventDetail::Diff(d) => numbered_hunks(d).is_some_and(|h| !h.is_empty()),
+        _ => false,
+    }
+}
+
+fn has_unified_hunk(diff: &str) -> bool {
+    diff.lines().any(|line| line.starts_with("@@"))
+}
+
 /// Unified diff with `---`/`+++` headers for `e`, for delta's stdin.
 pub fn event_patch(model: &Model, e: &FileEvent) -> Result<String, &'static str> {
     let hunks = match &e.detail {
-        EventDetail::Written { content } => {
-            let prev = model.snapshot_before_with_ts(e.scope, &e.rel, e.start).map_or("", |(_, s)| s);
-            snapshot::unified(prev, content)
-        }
         EventDetail::Fs { diff: Some(d), .. } => d.clone(),
-        EventDetail::Diff(d) if d.lines().any(|line| line.starts_with("@@")) => d.clone(),
+        EventDetail::Written { .. } | EventDetail::Fs { diff: None, .. } | EventDetail::Removed => {
+            if matches!(e.detail, EventDetail::Removed) && e.content.is_none() {
+                return Err("no diff for this event");
+            }
+            let prev =
+                model.event_before(e).and_then(|s| s.patch_text()).ok_or("baseline unavailable in this context")?;
+            let after = e.after_text().ok_or("result content unavailable in this context")?;
+            snapshot::unified(prev, after)
+        }
+        EventDetail::Diff(d) if has_unified_hunk(d) => d.clone(),
         EventDetail::Diff(d) => numbered_hunks(d).ok_or("no unified diff for this event")?,
-        EventDetail::Fs { diff: None, .. }
-        | EventDetail::Moved { .. }
-        | EventDetail::Removed
-        | EventDetail::Search { .. }
-        | EventDetail::None => return Err("no diff for this event"),
+        EventDetail::Moved { .. } | EventDetail::Search { .. } | EventDetail::None => {
+            return Err("no diff for this event");
+        }
     };
     if hunks.is_empty() {
         return Err("no changes to show");
@@ -116,13 +138,38 @@ pub fn event_patch(model: &Model, e: &FileEvent) -> Result<String, &'static str>
     Ok(format!("--- {label}\n+++ {label}\n{hunks}"))
 }
 
-pub fn invocation(patch: String) -> antty::tui::Invocation {
-    antty::tui::Invocation {
-        program: "delta".into(),
-        args: vec!["--paging".into(), "always".into()],
-        suspend: true,
-        stdin: Some(patch),
+/// `delta` paging `patch`; under `no_color` every style is plain and the `+`/`-` markers stay, so
+/// the diff still reads without colour.
+pub fn invocation(patch: String, no_color: bool) -> antty::tui::Invocation {
+    let mut args: Vec<std::ffi::OsString> = vec!["--paging".into(), "always".into()];
+    if no_color {
+        args.extend(
+            [
+                "--syntax-theme",
+                "none",
+                "--keep-plus-minus-markers",
+                "--file-decoration-style",
+                "none",
+                "--hunk-header-decoration-style",
+                "none",
+            ]
+            .map(Into::into),
+        );
+        for style in [
+            "--minus-style",
+            "--plus-style",
+            "--minus-emph-style",
+            "--plus-emph-style",
+            "--minus-non-emph-style",
+            "--plus-non-emph-style",
+            "--zero-style",
+            "--file-style",
+            "--hunk-header-style",
+        ] {
+            args.extend([style.into(), "normal".into()]);
+        }
     }
+    antty::tui::Invocation { program: "delta".into(), args, suspend: true, stdin: Some(patch) }
 }
 
 #[cfg(test)]
@@ -143,6 +190,12 @@ mod tests {
             end: start + chrono::Duration::seconds(1),
             tool_call_id: None,
             detail,
+            context: Default::default(),
+            time_evidence: antty::context::TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
         }
     }
 
@@ -207,10 +260,15 @@ mod tests {
     }
 
     #[test]
-    fn written_file_without_prior_snapshot_is_an_addition() {
+    fn baseline_requires_evidence_for_the_old_side() {
+        use antty::context::{ContentFacts, ContentState};
         let model = Model::new(vec![PathBuf::from("/tmp/x")]);
-        let e = event(EventDetail::Written { content: "x\n".into() });
+        let mut e = event(EventDetail::Written { content: "x\n".into() });
+        assert_eq!(event_patch(&model, &e), Err("baseline unavailable in this context"));
+        assert_eq!(crate::editor::event_line(&model, &e), None);
+        e.content = Some(ContentFacts { before: Some(ContentState::Absent), after: ContentState::Text("x\n".into()) });
         assert!(event_patch(&model, &e).unwrap().contains("+x"));
+        assert_eq!(crate::editor::event_line(&model, &e), Some(1));
     }
 
     #[test]
@@ -221,12 +279,49 @@ mod tests {
         assert_eq!(event_patch(&model, &event(EventDetail::Removed)), Err("no diff for this event"));
         assert_eq!(
             event_patch(&model, &event(EventDetail::Fs { change: FsChange::Modified, diff: None })),
-            Err("no diff for this event")
+            Err("baseline unavailable in this context")
         );
         assert_eq!(event_patch(&model, &event(EventDetail::Diff(String::new()))), Err("no changes to show"));
         assert_eq!(
             event_patch(&model, &event(EventDetail::Fs { change: FsChange::Modified, diff: Some(String::new()) })),
             Err("no changes to show")
         );
+    }
+
+    #[test]
+    fn patch_available_matches_event_patch() {
+        use antty::context::{ContentFacts, ContentState};
+        let model = Model::new(vec![PathBuf::from("/tmp/x")]);
+        let mut cases = vec![
+            event(EventDetail::None),
+            event(EventDetail::Removed),
+            event(EventDetail::Diff("@@ -1,1 +1,1 @@\n-old\n+new\n".into())),
+            event(EventDetail::Diff("-1|old\n+1|new\n".into())),
+            event(EventDetail::Diff(" 3|mod cli;\n 4|mod cmdline;\n+5|mod delta;\n 5|mod editor;\n 6|mod model;".into())),
+            event(EventDetail::Diff(" 261|old context\n\n 274|before\n 275|near\n+276|first\n+277|second\n 276|after\n\n 299|far\n-300|old\n+302|replacement\n".into())),
+            event(EventDetail::Diff("not a numbered diff".into())),
+            event(EventDetail::Diff("… truncated\n".into())),
+            event(EventDetail::Diff(String::new())),
+            event(EventDetail::Fs { change: FsChange::Modified, diff: Some("@@ -1 +1 @@\n-a\n+b\n".into()) }),
+            event(EventDetail::Fs { change: FsChange::Modified, diff: Some(String::new()) }),
+            event(EventDetail::Fs { change: FsChange::Modified, diff: None }),
+            event(EventDetail::Written { content: "x\n".into() }),
+        ];
+        for (detail, before, after) in [
+            (EventDetail::Written { content: "x\n".into() }, ContentState::Absent, ContentState::Text("x\n".into())),
+            (
+                EventDetail::Fs { change: FsChange::Modified, diff: None },
+                ContentState::Text("x\n".into()),
+                ContentState::Text("x\n".into()),
+            ),
+            (EventDetail::Removed, ContentState::Text("x\n".into()), ContentState::Absent),
+        ] {
+            let mut e = event(detail);
+            e.content = Some(ContentFacts { before: Some(before), after });
+            cases.push(e);
+        }
+        for e in cases {
+            assert_eq!(patch_available(&model, &e), event_patch(&model, &e).is_ok(), "{e:?}");
+        }
     }
 }

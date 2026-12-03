@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="280" viewBox="0 0 760 280" role="img" aria-labelledby="timeline-only-title timeline-only-desc">
+<title id="timeline-only-title">Checkout-timeline-only Context panel concept</title>
+<desc id="timeline-only-desc">Beside Detail, the selected callback falls between the last observation of main and the first observation of feat/auth; the file is read later.</desc>
+<rect width="760" height="280" fill="#20242c"/>
+<g fill="none" stroke="#8690a0">
+  <rect x="4" y="4" width="752" height="272"/>
+  <path d="M4 40H756 M416 40V244 M4 244H756 M4 116H416"/>
+</g>
+<rect x="428" y="136" width="316" height="28" fill="#324660"/>
+<g fill="#eef0f4" font-family="monospace" font-size="16">
+  <text x="16" y="28" font-weight="bold">antty / auth.rs</text>
+  <text x="16" y="68" fill="#aeb9ca">FILES        10:20      10:21</text>
+  <text x="20" y="96">└ auth.rs</text>
+  <text x="144" y="96" fill="#86b5ff">━━━━░░░░░░░░━━━━</text>
+  <text x="16" y="144" font-weight="bold">DETAIL / RECORDED EVENTS</text>
+  <text x="20" y="172">10:20:30  fs modified</text>
+  <text x="20" y="200">10:14:01  write</text>
+  <text x="432" y="68" font-weight="bold">Context / timeline only</text>
+  <text x="432" y="96" fill="#aeb9ca">░ Uncertain switch interval</text>
+  <text x="432" y="124">  10:20:00 main last seen</text>
+  <text x="432" y="156" font-weight="bold">● 10:20:30 change reported</text>
+  <text x="432" y="188">  10:21:00 feat/auth first seen</text>
+  <text x="432" y="220">  10:21:04 file contents read</text>
+  <text x="16" y="268" fill="#aeb9ca">Considered, not implemented</text>
+</g>
+</svg>

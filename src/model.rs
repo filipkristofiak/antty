@@ -1,6 +1,12 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::context::{
+    CheckoutId, ContentFacts, ContentState, ContentUnavailable, ContextHistory, ContextId, EventContext,
+    ObservationBatch, ObservationEvidence, RenamePair, SampleId, TimeEvidence,
+};
 
 pub type Ts = chrono::DateTime<chrono::Utc>;
 
@@ -73,8 +79,8 @@ pub enum FsChange {
 pub enum EventDetail {
     None,
     Diff(String),
-    Written { content: String },
-    Moved { to: PathBuf },
+    Written { content: Arc<str> },
+    Moved { to: crate::moves::FileTarget },
     Removed,
     Fs { change: FsChange, diff: Option<String> },
     Search { sources: Vec<(String, String)> },
@@ -113,6 +119,31 @@ pub struct FileEvent {
     /// Correlates this event back to the originating tool call.
     pub tool_call_id: Option<String>,
     pub detail: EventDetail,
+    #[serde(skip)]
+    pub context: EventContext,
+    pub time_evidence: TimeEvidence,
+    pub content: Option<ContentFacts>,
+    #[serde(skip)]
+    pub observation: Option<ObservationEvidence>,
+    #[serde(skip)]
+    pub rename: Option<RenamePair>,
+    #[serde(skip)]
+    pub unavailable_author: Option<PathBuf>,
+}
+
+impl FileEvent {
+    pub fn after_text(&self) -> Option<&str> {
+        match &self.detail {
+            EventDetail::Written { content } => Some(content),
+            _ => self.content.as_ref()?.after.patch_text(),
+        }
+    }
+
+    /// A watcher reads the result bytes after its notification: they are not known before the
+    /// capture, even though the change itself is.
+    pub fn captured_after(&self, at: Ts) -> bool {
+        self.observation.as_ref().and_then(|o| o.captured_at).is_some_and(|captured| captured > at)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +157,7 @@ pub struct Span {
 pub struct Prompt {
     pub at: Ts,
     pub session: usize,
+    pub time_evidence: TimeEvidence,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,6 +173,8 @@ pub struct Call {
 pub struct ToolCall {
     pub tool: String,
     pub start: Ts,
+    pub time_evidence: TimeEvidence,
+    pub cwd: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +183,8 @@ pub struct ToolWindow {
     pub tool_call_id: String,
     pub start: Ts,
     pub end: Option<Ts>,
+    pub time_evidence: TimeEvidence,
+    pub cwd: Option<PathBuf>,
 }
 
 /// A tool call seen via `tool_execution_start` or an assistant `toolCall` block,
@@ -158,7 +194,29 @@ pub struct Pending {
     pub tool: String,
     pub args: serde_json::Value,
     pub start: Ts,
+    pub time_evidence: TimeEvidence,
+    pub cwd: Option<PathBuf>,
 }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ActivityInterval {
+    pub start: Ts,
+    pub end: Ts,
+    pub time_evidence: TimeEvidence,
+}
+
+#[derive(PartialEq, Eq)]
+enum SampleOrigin {
+    Transcript(ParticipantId, Option<String>),
+    Observed(SampleId),
+}
+
+struct BaselineSample {
+    origin: SampleOrigin,
+    content: ContentState,
+}
+
+type SnapshotTimeline = BTreeMap<Ts, Vec<BaselineSample>>;
 
 #[derive(Serialize, Deserialize)]
 pub struct ProjectRoot {
@@ -203,6 +261,8 @@ pub struct Model {
     pub calls: HashMap<(usize, String), Call>,
     /// Every tool call keyed by participant index + call id; cleared on reset.
     pub tool_calls: HashMap<(usize, String), ToolCall>,
+    /// Completion IDs which carry execution cwd but are not separate counted calls.
+    execution_cwds: HashMap<(usize, String), PathBuf>,
     /// empty = all sessions visible
     #[serde(skip)]
     pub session_filter: HashSet<usize>,
@@ -215,19 +275,31 @@ pub struct Model {
     /// glue: pending tool calls per participant, keyed by toolCallId.
     pub pending_tools: HashMap<(usize, String), Pending>,
     /// glue: raw (unmerged) activity intervals per participant, for span recomputation.
-    pub raw_intervals: HashMap<usize, Vec<(Ts, Ts)>>,
+    pub raw_intervals: HashMap<usize, Vec<ActivityInterval>>,
     /// glue: participant indices whose spans need recomputing before the next render.
     pub dirty_spans: HashSet<usize>,
 
-    /// Known contents of root-relative project files over time, one map per checkout.
-    pub snapshots: Vec<HashMap<PathBuf, Vec<(Ts, String)>>>,
-    /// Known contents of files outside FILES, keyed by their absolute path or URL.
-    pub other_snapshots: HashMap<PathBuf, Vec<(Ts, String)>>,
+    /// Bumped by every change that adds, removes or re-resolves events, spans or contexts;
+    /// projections and derived event indices are only valid for the revision they came from.
+    #[serde(skip)]
+    pub revision: u64,
+    #[serde(skip)]
+    pub context_history: ContextHistory,
+    #[serde(skip)]
+    project_snapshots: HashMap<ContextId, HashMap<PathBuf, SnapshotTimeline>>,
+    #[serde(skip)]
+    other_snapshots: HashMap<PathBuf, SnapshotTimeline>,
+    /// Per execution/target checkout, indexed by operation end for watermark updates.
+    #[serde(skip)]
+    transcript_times: Vec<BTreeMap<Ts, Vec<usize>>>,
     /// Session roots for formats with session-specific directories; other layouts are
     /// excluded because `session_dir_split` cannot associate their paths with a session.
     pub session_roots: Vec<PathBuf>,
+    /// Each harness's session directory, to name the harness a participant's log came from.
+    #[serde(skip)]
+    pub harness_roots: Vec<(crate::sessions::Harness, PathBuf)>,
     /// Latest entry in a participant's activity sequence; anchors the next interval.
-    pub last_entry_ts: HashMap<usize, Ts>,
+    pub last_entry_ts: HashMap<usize, (Ts, TimeEvidence)>,
 }
 
 impl Model {
@@ -271,15 +343,20 @@ impl Model {
             window_keys: HashSet::new(),
             calls: HashMap::new(),
             tool_calls: HashMap::new(),
+            execution_cwds: HashMap::new(),
             session_filter: HashSet::new(),
             action_filter: None,
             file_participant: HashMap::new(),
             pending_tools: HashMap::new(),
             raw_intervals: HashMap::new(),
             dirty_spans: HashSet::new(),
-            snapshots: (0..roots.len()).map(|_| HashMap::new()).collect(),
+            revision: 0,
+            context_history: ContextHistory::default(),
+            project_snapshots: HashMap::new(),
+            transcript_times: Vec::new(),
             other_snapshots: HashMap::new(),
             session_roots: Vec::new(),
+            harness_roots: Vec::new(),
             last_entry_ts: HashMap::new(),
         }
     }
@@ -288,30 +365,82 @@ impl Model {
         self.calls.insert((who.0, id.to_owned()), Call { tool, input });
     }
 
-    pub fn record_tool_call(&mut self, who: ParticipantId, id: &str, tool: &str, start: Ts) {
+    pub fn record_event_cwd(&mut self, who: ParticipantId, id: &str, cwd: PathBuf) {
+        self.execution_cwds.insert((who.0, id.to_owned()), cwd);
+    }
+
+    pub fn record_tool_call(
+        &mut self,
+        who: ParticipantId,
+        id: &str,
+        tool: &str,
+        start: Ts,
+        time_evidence: TimeEvidence,
+        cwd: Option<PathBuf>,
+    ) {
         if tool.is_empty() {
             return;
         }
-        self.tool_calls.entry((who.0, id.to_owned())).or_insert_with(|| ToolCall { tool: tool.to_owned(), start });
+        let call = self.tool_calls.entry((who.0, id.to_owned())).or_insert_with(|| ToolCall {
+            tool: tool.to_owned(),
+            start,
+            time_evidence,
+            cwd: cwd.clone(),
+        });
+        // Recorded evidence replaces a fallback start; the first recorded start stays authoritative.
+        if time_evidence == TimeEvidence::Recorded && call.time_evidence == TimeEvidence::Fallback {
+            call.start = start;
+            call.time_evidence = time_evidence;
+        }
+        if cwd.is_some() {
+            call.cwd = cwd;
+        }
     }
 
-    pub fn open_window(&mut self, who: ParticipantId, id: &str, tool: String, start: Ts, input: String) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_window(
+        &mut self,
+        who: ParticipantId,
+        id: &str,
+        tool: String,
+        start: Ts,
+        input: String,
+        time_evidence: TimeEvidence,
+        cwd: Option<PathBuf>,
+    ) {
         if self.window_keys.insert((who.0, id.to_owned())) {
-            self.tool_windows.push(ToolWindow { who, tool_call_id: id.to_owned(), start, end: None });
+            self.tool_windows.push(ToolWindow {
+                who,
+                tool_call_id: id.to_owned(),
+                start,
+                end: None,
+                time_evidence,
+                cwd,
+            });
         }
         self.record_call(who, id, tool, input);
     }
 
-    pub fn close_window(&mut self, who: ParticipantId, id: &str, end: Ts) {
+    pub fn close_window(&mut self, who: ParticipantId, id: &str, end: Ts, time_evidence: TimeEvidence) {
         if let Some(w) =
             self.tool_windows.iter_mut().rev().find(|w| w.who == who && w.tool_call_id == id && w.end.is_none())
         {
             w.end = Some(end);
+            w.time_evidence = w.time_evidence.and(time_evidence);
         }
     }
 
     pub fn call(&self, who: ParticipantId, id: &str) -> Option<&Call> {
         self.calls.get(&(who.0, id.to_owned()))
+    }
+
+    /// The harness whose session directory holds `log`; the most specific directory wins.
+    pub fn harness_of(&self, log: &Path) -> Option<crate::sessions::Harness> {
+        self.harness_roots
+            .iter()
+            .filter(|(_, root)| !root.as_os_str().is_empty() && log.starts_with(root))
+            .max_by_key(|(_, root)| root.components().count())
+            .map(|(harness, _)| *harness)
     }
 
     /// For `abs` = `<session root>/<any project dir>/<session stem>/<rest>`, the session whose
@@ -363,6 +492,7 @@ impl Model {
             && let Some(root) = self.roots.iter_mut().find(|root| root.path == canonical)
         {
             root.aliases.push(cwd.to_path_buf());
+            self.revision += 1;
         }
     }
 
@@ -451,11 +581,13 @@ impl Model {
     /// session file, so re-ingesting the file can never reconstruct them. Wiping them on every
     /// truncation-triggered Reset would permanently erase real history.
     pub fn clear_participant_data(&mut self, who: ParticipantId) {
+        self.revision += 1;
         self.events.retain(|e| !(e.who == who && matches!(e.source, TouchSource::Tool(_) | TouchSource::Inferred)));
         self.spans.retain(|s| s.who != who);
         self.tool_windows.retain(|w| w.who != who);
         self.window_keys.retain(|(w, _)| *w != who.0);
         self.tool_calls.retain(|(w, _), _| *w != who.0);
+        self.execution_cwds.retain(|(w, _), _| *w != who.0);
         self.raw_intervals.remove(&who.0);
         self.last_entry_ts.remove(&who.0);
         let p = &self.participants[who.0];
@@ -465,47 +597,375 @@ impl Model {
             self.prompts.retain(|pr| pr.session != session);
         }
         self.pending_tools.retain(|(idx, _), _| *idx != who.0);
+        for paths in self.project_snapshots.values_mut() {
+            Self::drop_participant_samples(paths, who);
+        }
+        self.project_snapshots.retain(|_, paths| !paths.is_empty());
+        Self::drop_participant_samples(&mut self.other_snapshots, who);
+        self.rebuild_transcript_times();
     }
 
-    fn snapshot_map(&self, scope: Scope) -> &HashMap<PathBuf, Vec<(Ts, String)>> {
-        match scope {
-            Scope::Project(i) => &self.snapshots[i],
-            _ => &self.other_snapshots,
+    fn drop_participant_samples(paths: &mut HashMap<PathBuf, SnapshotTimeline>, who: ParticipantId) {
+        paths.retain(|_, timeline| {
+            timeline.retain(|_, sides| {
+                sides.retain(|s| !matches!(s.origin, SampleOrigin::Transcript(p, _) if p == who));
+                !sides.is_empty()
+            });
+            !timeline.is_empty()
+        });
+    }
+
+    pub fn execution_root(&self, who: ParticipantId, cwd: Option<&Path>) -> Option<usize> {
+        let cwd = match cwd {
+            Some(cwd) if cwd.is_absolute() => cwd,
+            Some(_) => return None,
+            None => &self.sessions.get(self.participants.get(who.0)?.session?)?.cwd,
+        };
+        self.project_rel(cwd).map(|(root, _)| root)
+    }
+
+    fn checkout_matches(root: &ProjectRoot, checkout: &CheckoutId) -> bool {
+        root.path == checkout.0 || root.aliases.contains(&checkout.0)
+    }
+
+    pub fn checkout_root(&self, checkout: &CheckoutId) -> Option<usize> {
+        self.roots.iter().position(|root| Self::checkout_matches(root, checkout))
+    }
+
+    pub fn resolve_context(&self, root: usize, start: Ts, end: Ts, evidence: TimeEvidence) -> EventContext {
+        let Some(root) = self.roots.get(root) else { return EventContext::Unknown };
+        self.context_history.resolve(|checkout| Self::checkout_matches(root, checkout), start, end, evidence)
+    }
+
+    pub fn activity_boundaries(&self, who: ParticipantId) -> Vec<Ts> {
+        let Some(root) = self.execution_root(who, None).and_then(|i| self.roots.get(i)) else {
+            return Vec::new();
+        };
+        let mut times = Vec::new();
+        for c in self.context_history.contexts.values().filter(|c| Self::checkout_matches(root, &c.checkout)) {
+            times.extend([c.first_observed, c.last_observed]);
+        }
+        for g in self.context_history.gaps.iter().filter(|g| Self::checkout_matches(root, &g.checkout)) {
+            times.push(g.start);
+            times.extend(g.end);
+        }
+        for t in self.context_history.transitions.iter().filter(|t| Self::checkout_matches(root, &t.checkout)) {
+            times.extend([t.earliest, t.latest]);
+        }
+        times.sort_unstable();
+        times.dedup();
+        times
+    }
+
+    fn transcript(e: &FileEvent) -> bool {
+        matches!(e.source, TouchSource::Tool(_) | TouchSource::Inferred)
+    }
+
+    /// The checkout an event's target (project files) or execution (other targets) belongs to.
+    pub fn event_root(&self, e: &FileEvent) -> Option<usize> {
+        match e.scope {
+            Scope::Project(root) => Some(root),
+            _ => {
+                let key = (e.who.0, e.tool_call_id.clone()?);
+                if let Some(call) = self.tool_calls.get(&key) {
+                    self.execution_root(e.who, call.cwd.as_deref())
+                } else {
+                    self.execution_root(e.who, Some(self.execution_cwds.get(&key)?))
+                }
+            }
         }
     }
 
-    fn snapshot_map_mut(&mut self, scope: Scope) -> &mut HashMap<PathBuf, Vec<(Ts, String)>> {
-        match scope {
-            Scope::Project(i) => &mut self.snapshots[i],
-            _ => &mut self.other_snapshots,
+    fn add_transcript_time(&mut self, index: usize, root: usize, end: Ts) {
+        if self.transcript_times.len() <= root {
+            self.transcript_times.resize_with(self.roots.len(), BTreeMap::new);
+        }
+        self.transcript_times[root].entry(end).or_default().push(index);
+    }
+
+    fn rebuild_transcript_times(&mut self) {
+        self.transcript_times.clear();
+        for i in 0..self.events.len() {
+            let e = &self.events[i];
+            if Self::transcript(e)
+                && e.time_evidence == TimeEvidence::Recorded
+                && let Some(root) = self.event_root(e)
+            {
+                self.add_transcript_time(i, root, e.end);
+            }
         }
     }
 
-    /// Record known content, deduplicating consecutive identical states.
-    pub fn record_snapshot(&mut self, scope: Scope, rel: &Path, at: Ts, content: String) {
-        let v = self.snapshot_map_mut(scope).entry(rel.to_path_buf()).or_default();
-        let idx = v.partition_point(|(t, _)| *t <= at);
-        if idx > 0 && v[idx - 1].1 == content {
-            return;
-        }
-        v.insert(idx, (at, content));
+    fn result_sample(event: &FileEvent) -> Option<BaselineSample> {
+        let content = event.content.as_ref()?.after.clone();
+        (event.end >= event.start
+            && (event.time_evidence == TimeEvidence::Recorded || !matches!(event.scope, Scope::Project(_))))
+        .then(|| BaselineSample { origin: SampleOrigin::Transcript(event.who, event.tool_call_id.clone()), content })
     }
 
-    /// Latest known snapshot strictly earlier than `at`, with its timestamp.
-    pub fn snapshot_before_with_ts(&self, scope: Scope, rel: &Path, at: Ts) -> Option<(Ts, &str)> {
-        let v = self.snapshot_map(scope).get(rel)?;
-        let idx = v.partition_point(|(t, _)| *t < at);
-        if idx == 0 {
-            None
+    fn record_result(&mut self, index: usize) {
+        let event = &self.events[index];
+        let Some(sample) = Self::result_sample(event) else { return };
+        let paths = if matches!(event.scope, Scope::Project(_)) {
+            let EventContext::Observed(context) = event.context else { return };
+            self.project_snapshots.entry(context).or_default()
         } else {
-            let (t, s) = &v[idx - 1];
-            Some((*t, s.as_str()))
+            &mut self.other_snapshots
+        };
+        paths.entry(event.rel.clone()).or_default().entry(event.end).or_default().push(sample);
+    }
+
+    /// Register transcript facts and derive their context, or preserve checked watcher evidence.
+    pub fn push_event(&mut self, mut event: FileEvent) {
+        self.revision += 1;
+        let i = self.events.len();
+        let transcript = Self::transcript(&event);
+        if transcript {
+            event.context = EventContext::Unknown;
+            if event.time_evidence == TimeEvidence::Recorded
+                && let Some(root) = self.event_root(&event)
+            {
+                event.context = self.resolve_context(root, event.start, event.end, event.time_evidence);
+                self.add_transcript_time(i, root, event.end);
+            }
+            if event.content.is_none() {
+                let after = match &event.detail {
+                    EventDetail::Written { content } => Some(ContentState::Text(content.clone())),
+                    EventDetail::Removed | EventDetail::Moved { .. } => Some(ContentState::Absent),
+                    _ if event.kind == TouchKind::Write => {
+                        Some(ContentState::Unavailable(ContentUnavailable::NotCaptured))
+                    }
+                    _ => None,
+                };
+                event.content = after.map(|after| ContentFacts { before: None, after });
+            }
+        }
+        self.events.push(event);
+        if transcript {
+            self.record_result(i);
         }
     }
 
-    /// Latest known snapshot strictly earlier than `at`.
-    pub fn snapshot_before(&self, scope: Scope, rel: &Path, at: Ts) -> Option<&str> {
-        self.snapshot_before_with_ts(scope, rel, at).map(|(_, s)| s)
+    pub fn adopt_observations_from(&mut self, previous: &mut Self) {
+        self.context_history = std::mem::take(&mut previous.context_history);
+        self.project_snapshots = std::mem::take(&mut previous.project_snapshots);
+        self.rebuild_transcript_contexts();
+    }
+
+    /// Rehydrate cached transcript facts against the already installed journal, not today's Git state.
+    pub fn rebuild_transcript_contexts(&mut self) {
+        self.rebuild_transcript_times();
+        self.other_snapshots.clear();
+        for paths in self.project_snapshots.values_mut() {
+            paths.retain(|_, timeline| {
+                timeline.retain(|_, sides| {
+                    sides.retain(|s| matches!(s.origin, SampleOrigin::Observed(_)));
+                    !sides.is_empty()
+                });
+                !timeline.is_empty()
+            });
+        }
+        self.project_snapshots.retain(|_, paths| !paths.is_empty());
+        for i in 0..self.events.len() {
+            let e = &self.events[i];
+            if Self::transcript(e) {
+                let context = self
+                    .event_root(e)
+                    .map_or(EventContext::Unknown, |root| self.resolve_context(root, e.start, e.end, e.time_evidence));
+                self.events[i].context = context;
+                self.record_result(i);
+            }
+        }
+        self.dirty_spans.extend(self.raw_intervals.keys().copied());
+    }
+
+    /// Install coverage first, then samples. Only transcript operations intersecting changed
+    /// evidence are resolved again; samples from other contexts and observers are left alone.
+    pub fn install_observation(&mut self, batch: &ObservationBatch) {
+        self.revision += 1;
+        let mut changed = None::<(Ts, Ts)>;
+        let mut affect = |start: Ts, end: Ts| {
+            changed = Some(changed.map_or((start, end), |(a, b)| (a.min(start), b.max(end))));
+        };
+        for context in &batch.contexts {
+            match self.context_history.contexts.entry(context.id) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    affect(context.first_observed, context.last_observed);
+                    entry.insert(context.clone());
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry)
+                    if entry.get().last_observed < context.last_observed =>
+                {
+                    affect(entry.get().last_observed, context.last_observed);
+                    entry.get_mut().last_observed = context.last_observed;
+                }
+                _ => {}
+            }
+        }
+        for gap in &batch.gaps {
+            if let Some(old) = self
+                .context_history
+                .gaps
+                .iter_mut()
+                .find(|old| old.checkout == gap.checkout && old.start == gap.start && old.reason == gap.reason)
+            {
+                if old.end.is_none() && gap.end.is_some() {
+                    affect(gap.start, Ts::MAX_UTC);
+                    old.end = gap.end;
+                }
+            } else {
+                affect(gap.start, gap.end.unwrap_or(Ts::MAX_UTC));
+                self.context_history.gaps.push(gap.clone());
+            }
+        }
+        for transition in &batch.transitions {
+            if !self.context_history.transitions.contains(transition) {
+                affect(transition.earliest, transition.latest);
+                self.context_history.transitions.push(transition.clone());
+            }
+        }
+        for sample in &batch.samples {
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.context_history.samples.entry(sample.id) {
+                entry.insert(sample.clone());
+                if let EventContext::Observed(context) = sample.context {
+                    self.project_snapshots
+                        .entry(context)
+                        .or_default()
+                        .entry(sample.rel.clone())
+                        .or_default()
+                        .entry(sample.at)
+                        .or_default()
+                        .push(BaselineSample {
+                            origin: SampleOrigin::Observed(sample.id),
+                            content: sample.content.clone(),
+                        });
+                }
+            }
+        }
+        if let (Some((start, end)), Some(root)) = (changed, self.checkout_root(&batch.checkout)) {
+            self.refresh_contexts(root, start, end);
+        }
+    }
+
+    fn refresh_contexts(&mut self, root: usize, start: Ts, end: Ts) {
+        let updates: Vec<_> = self
+            .transcript_times
+            .get(root)
+            .into_iter()
+            .flat_map(|times| times.range(start..).flat_map(|(_, indices)| indices))
+            .filter_map(|&i| {
+                let e = &self.events[i];
+                if e.start > end {
+                    return None;
+                }
+                let next = self.resolve_context(root, e.start, e.end, e.time_evidence);
+                (next != e.context).then_some((i, next))
+            })
+            .collect();
+        for (i, next) in updates {
+            let e = &self.events[i];
+            if let Scope::Project(_) = e.scope {
+                if let EventContext::Observed(previous) = e.context
+                    && let Some(paths) = self.project_snapshots.get_mut(&previous)
+                    && let Some(timeline) = paths.get_mut(&e.rel)
+                    && let Some(samples) = timeline.get_mut(&e.end)
+                {
+                    if let Some(old) = samples.iter().position(|s| {
+                        matches!(&s.origin, SampleOrigin::Transcript(who, call)
+                            if *who == e.who && *call == e.tool_call_id)
+                            && e.content.as_ref().is_some_and(|facts| facts.after == s.content)
+                    }) {
+                        samples.swap_remove(old);
+                    }
+                    if samples.is_empty() {
+                        timeline.remove(&e.end);
+                    }
+                }
+                self.events[i].context = next;
+                self.record_result(i);
+            } else {
+                self.events[i].context = next;
+            }
+        }
+        let dirty: Vec<_> = self
+            .raw_intervals
+            .iter()
+            .filter_map(|(&who, intervals)| {
+                (self.execution_root(ParticipantId(who), None) == Some(root)
+                    && intervals.iter().any(|i| i.end >= start && i.start <= end))
+                .then_some(who)
+            })
+            .collect();
+        self.dirty_spans.extend(dirty);
+    }
+
+    pub fn event_before<'a>(&'a self, event: &'a FileEvent) -> Option<&'a ContentState> {
+        if let Some(before) = event.content.as_ref().and_then(|facts| facts.before.as_ref()) {
+            return Some(before);
+        }
+        // Watcher pairs must come from verified endpoints, never an unrelated
+        // earlier sample that happens to predate a delayed callback.
+        if !Self::transcript(event) {
+            return None;
+        }
+        let timeline = match event.scope {
+            Scope::Project(_) => {
+                let EventContext::Observed(context) = event.context else { return None };
+                self.project_snapshots.get(&context)?.get(&event.rel)?
+            }
+            _ => self.other_snapshots.get(&event.rel)?,
+        };
+        for (_, sides) in timeline.range(..event.start).rev() {
+            let mut candidates = sides.iter().filter(|s| {
+                !matches!(&s.origin, SampleOrigin::Transcript(who, call)
+                    if *who == event.who && call.is_some() && *call == event.tool_call_id)
+            });
+            let Some(first) = candidates.next() else { continue };
+            // A single recorder orders its own same-time captures. Different recorders,
+            // or a transcript and a capture, have no such causal order.
+            if let SampleOrigin::Observed(id) = first.origin
+                && sides
+                    .iter()
+                    .all(|s| matches!(s.origin, SampleOrigin::Observed(other) if other.observer == id.observer))
+            {
+                return sides
+                    .iter()
+                    .max_by_key(|s| match s.origin {
+                        SampleOrigin::Observed(id) => id.seq,
+                        SampleOrigin::Transcript(..) => unreachable!(),
+                    })
+                    .map(|s| &s.content);
+            }
+            return candidates.all(|s| s.content == first.content).then_some(&first.content);
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+impl Model {
+    /// Install one recorded interval for `root`, as the checkout observer would.
+    pub(crate) fn observe_for_tests(
+        &mut self,
+        root: usize,
+        sequence: u64,
+        first: Ts,
+        last: Ts,
+        full_ref: &str,
+    ) -> ContextId {
+        use crate::context::{CheckoutContext, HeadState};
+        let id = ContextId { observer: uuid::Uuid::from_u128(1), sequence };
+        let checkout = CheckoutId(self.roots[root].path.clone());
+        let mut batch = ObservationBatch::new(checkout.clone(), sequence);
+        batch.contexts.push(CheckoutContext {
+            id,
+            checkout,
+            head: HeadState::Symbolic { full_ref: full_ref.into(), commit: None },
+            first_observed: first,
+            last_observed: last,
+        });
+        self.install_observation(&batch);
+        id
     }
 }
 
@@ -557,6 +1017,43 @@ mod tests {
         assert_ne!(model.participants[sub.0].color_idx, 0, "slot 0 is reserved for You");
     }
 
+    fn event(who: ParticipantId, scope: Scope, source: TouchSource, at: Ts, call: Option<&str>) -> FileEvent {
+        FileEvent {
+            who,
+            rel: PathBuf::from("a.txt"),
+            scope,
+            kind: TouchKind::Write,
+            source,
+            start: at,
+            end: at,
+            tool_call_id: call.map(str::to_owned),
+            detail: EventDetail::None,
+            context: EventContext::Unknown,
+            time_evidence: TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
+        }
+    }
+
+    fn write(who: ParticipantId, call: &str, start: Ts, end: Ts, text: &str) -> FileEvent {
+        FileEvent {
+            start,
+            end,
+            detail: EventDetail::Written { content: text.into() },
+            ..event(who, Scope::Project(0), TouchSource::Tool("write".into()), start, Some(call))
+        }
+    }
+
+    fn at(secs: i64) -> Ts {
+        Ts::from_timestamp(1_767_225_600 + secs, 0).unwrap()
+    }
+
+    fn text(s: &str) -> Option<ContentState> {
+        Some(ContentState::Text(s.into()))
+    }
+
     #[test]
     fn reset_clears_transcript_events_but_keeps_watcher_events_and_calls() {
         let root = PathBuf::from("/tmp/x");
@@ -564,54 +1061,16 @@ mod tests {
         let file = root.join("session.jsonl");
         let who = model.get_or_create_participant(&file, ParticipantKind::Main, "main".into(), None, None);
         let now = chrono::Utc::now();
-        let rel = PathBuf::from("a.txt");
+        model.events.push(event(who, Scope::Project(0), TouchSource::Tool("edit".into()), now, Some("tc1")));
+        model.events.push(event(who, Scope::Project(0), TouchSource::Window("bash".into()), now, Some("tc2")));
+        model.events.push(event(who, Scope::Project(0), TouchSource::Watcher, now, None));
         model.events.push(FileEvent {
-            who,
-            rel: rel.clone(),
-            scope: Scope::Project(0),
-            kind: TouchKind::Write,
-            source: TouchSource::Tool("edit".into()),
-            start: now,
-            end: now,
-            tool_call_id: Some("tc1".into()),
-            detail: EventDetail::None,
-        });
-        model.events.push(FileEvent {
-            who,
-            rel: rel.clone(),
-            scope: Scope::Project(0),
-            kind: TouchKind::Write,
-            source: TouchSource::Window("bash".into()),
-            start: now,
-            end: now,
-            tool_call_id: Some("tc2".into()),
-            detail: EventDetail::None,
-        });
-        model.events.push(FileEvent {
-            who,
-            rel,
-            scope: Scope::Project(0),
-            kind: TouchKind::Write,
-            source: TouchSource::Watcher,
-            start: now,
-            end: now,
-            tool_call_id: None,
-            detail: EventDetail::None,
-        });
-
-        model.events.push(FileEvent {
-            who,
             rel: PathBuf::from("ssh://h"),
-            scope: Scope::Remote,
             kind: TouchKind::Read,
-            source: TouchSource::Inferred,
-            start: now,
-            end: now,
-            tool_call_id: Some("tc2".into()),
-            detail: EventDetail::None,
+            ..event(who, Scope::Remote, TouchSource::Inferred, now, Some("tc2"))
         });
         model.record_call(who, "tc2", "bash".into(), "ssh h".into());
-        model.record_tool_call(who, "tc2", "bash", now);
+        model.record_tool_call(who, "tc2", "bash", now, TimeEvidence::Recorded, None);
 
         model.clear_participant_data(who);
         assert!(model.tool_calls.is_empty());
@@ -622,48 +1081,85 @@ mod tests {
     }
 
     #[test]
-    fn record_snapshot_keeps_order_and_snapshot_before_returns_latest_strictly_earlier() {
-        let root = PathBuf::from("/tmp/x");
-        let mut model = Model::new(vec![root]);
-        let rel = PathBuf::from("a.txt");
-        let t0 = chrono::Utc::now();
-        let t1 = t0 + chrono::Duration::seconds(10);
-        let t2 = t0 + chrono::Duration::seconds(20);
-        model.record_snapshot(Scope::Project(0), &rel, t1, "a\n".to_string());
-        model.record_snapshot(Scope::Project(0), &rel, t0, "before\n".to_string());
-        model.record_snapshot(Scope::Project(0), &rel, t2, "b\n".to_string());
-        assert_eq!(model.snapshots[0].get(&rel).unwrap().iter().map(|(t, _)| *t).collect::<Vec<_>>(), vec![t0, t1, t2]);
-        assert_eq!(model.snapshot_before(Scope::Project(0), &rel, t1), Some("before\n"));
-        assert_eq!(model.snapshot_before(Scope::Project(0), &rel, t2), Some("a\n"));
-        assert_eq!(model.snapshot_before(Scope::Project(0), &rel, t0), None);
+    fn context_baselines_never_cross_intervals_or_unrecorded_time() {
+        let mut model = Model::new(vec![PathBuf::from("/repo")]);
+        let main = model.observe_for_tests(0, 1, at(0), at(10), "refs/heads/main");
+        let feature = model.observe_for_tests(0, 2, at(12), at(20), "refs/heads/feature");
+        let who = Model::YOU;
+
+        model.push_event(write(who, "w1", at(1), at(2), "main-1"));
+        model.push_event(write(who, "w2", at(3), at(4), "main-2"));
+        assert_eq!(model.events[0].context, EventContext::Observed(main));
+        assert_eq!(model.event_before(&model.events[0]), None, "an operation's own result is not its baseline");
+        assert_eq!(model.event_before(&model.events[1]).cloned(), text("main-1"));
+
+        model.push_event(write(who, "w3", at(13), at(14), "feature-1"));
+        assert_eq!(model.events[2].context, EventContext::Observed(feature));
+        assert_eq!(model.event_before(&model.events[2]), None, "main's content is not feature's baseline");
+
+        model.push_event(write(who, "w4", at(9), at(13), "crossing"));
+        assert_eq!(model.events[3].context, EventContext::Uncertain);
+        assert_eq!(model.event_before(&model.events[3]), None);
+
+        model.push_event(FileEvent { time_evidence: TimeEvidence::Fallback, ..write(who, "w5", at(5), at(6), "late") });
+        assert_eq!(model.events[4].context, EventContext::Unknown);
+        assert_eq!(model.event_before(&model.events[4]), None);
+
+        // An explicit old side is event-local evidence and survives an unknown context.
+        let mut explicit = write(who, "w6", at(30), at(31), "new");
+        explicit.content = Some(ContentFacts { before: text("old"), after: ContentState::Text("new".into()) });
+        model.push_event(explicit);
+        assert_eq!(model.events[5].context, EventContext::Unknown);
+        assert_eq!(model.event_before(&model.events[5]).cloned(), text("old"));
+
+        // Coverage arriving later re-resolves exactly the operations it now covers.
+        let late = model.observe_for_tests(0, 3, at(25), at(40), "refs/heads/main");
+        assert_eq!(model.events[5].context, EventContext::Observed(late));
+        assert_eq!(model.events[0].context, EventContext::Observed(main));
     }
 
     #[test]
-    fn record_snapshot_identical_content_immediately_after_is_a_no_op() {
-        let root = PathBuf::from("/tmp/x");
-        let mut model = Model::new(vec![root]);
-        let rel = PathBuf::from("a.txt");
-        let t0 = chrono::Utc::now();
-        let t1 = t0 + chrono::Duration::seconds(10);
-        model.record_snapshot(Scope::Project(0), &rel, t0, "same\n".to_string());
-        model.record_snapshot(Scope::Project(0), &rel, t1, "same\n".to_string());
-        assert_eq!(model.snapshots[0].get(&rel).unwrap().len(), 1, "identical content right after itself is a no-op");
+    fn context_reset_keeps_observed_samples_and_equal_time_conflicts_have_no_baseline() {
+        use crate::context::{PathPresence, PathSample, SampleId};
+        let root = PathBuf::from("/repo");
+        let mut model = Model::new(vec![root.clone()]);
+        let main = model.observe_for_tests(0, 1, at(0), at(100), "refs/heads/main");
+        let agent =
+            model.get_or_create_participant(&root.join("s.jsonl"), ParticipantKind::Main, "a".into(), None, None);
+        let mut batch = ObservationBatch::new(CheckoutId(root.clone()), 2);
+        batch.samples.push(PathSample {
+            id: SampleId { observer: uuid::Uuid::from_u128(1), seq: 7 },
+            checkout: CheckoutId(root),
+            rel: PathBuf::from("a.txt"),
+            at: at(1),
+            context: EventContext::Observed(main),
+            presence: PathPresence::Unknown,
+            content: ContentState::Text("observed".into()),
+        });
+        model.install_observation(&batch);
+        model.push_event(write(agent, "w1", at(3), at(4), "agent"));
+        assert_eq!(model.event_before(&model.events[0]).cloned(), text("observed"));
+
+        model.clear_participant_data(agent);
+        model.push_event(write(Model::YOU, "w2", at(6), at(7), "you"));
+        assert_eq!(model.event_before(&model.events[0]).cloned(), text("observed"), "reset kept the observed sample");
+
+        // A transcript result and a capture at one instant have no causal order.
+        model.push_event(write(Model::YOU, "w3", at(1), at(1), "transcript"));
+        model.push_event(write(Model::YOU, "w4", at(2), at(2), "next"));
+        assert_eq!(model.event_before(&model.events[2]), None);
     }
 
     #[test]
-    fn nested_root_takes_precedence_and_snapshots_stay_isolated() {
+    fn context_is_per_checkout_and_nested_roots_take_precedence() {
         let mut model = Model::new(vec![PathBuf::from("/repo"), PathBuf::from("/repo/.claude/worktrees/feat")]);
         assert_eq!(
             model.project_rel(Path::new("/repo/.claude/worktrees/feat/src/a.rs")),
             Some((1, PathBuf::from("src/a.rs")))
         );
-        let rel = Path::new("src/a.rs");
-        let now = chrono::Utc::now();
-        model.record_snapshot(Scope::Project(0), rel, now, "main".into());
-        model.record_snapshot(Scope::Project(1), rel, now, "feature".into());
-        let later = now + chrono::Duration::seconds(1);
-        assert_eq!(model.snapshot_before(Scope::Project(0), rel, later), Some("main"));
-        assert_eq!(model.snapshot_before(Scope::Project(1), rel, later), Some("feature"));
         assert_eq!(model.nested_roots(0), vec![PathBuf::from("/repo/.claude/worktrees/feat")]);
+        let feat = model.observe_for_tests(1, 1, at(0), at(10), "refs/heads/feat");
+        assert_eq!(model.resolve_context(1, at(2), at(3), TimeEvidence::Recorded), EventContext::Observed(feat));
+        assert_eq!(model.resolve_context(0, at(2), at(3), TimeEvidence::Recorded), EventContext::Unknown);
     }
 }

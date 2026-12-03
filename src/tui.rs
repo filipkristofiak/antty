@@ -1,6 +1,7 @@
 //! Terminal UI pieces shared by the antty and formi binaries: highlight colours,
 //! the timeline ruler and handing the terminal to a child process.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt::Write;
 
@@ -11,6 +12,8 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::model::Ts;
 use crate::timeline::{Column, View};
@@ -57,44 +60,120 @@ pub fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
 /// Help overlay content: (section title, [(keys, description)]), in display order.
 pub type HelpSections = &'static [(&'static str, &'static [(&'static str, &'static str)])];
 
-pub fn help_line_count(sections: HelpSections) -> usize {
-    let separators = sections.len().saturating_sub(1);
-    separators + sections.iter().map(|(_, keys)| 1 + keys.len()).sum::<usize>()
+/// Width of the keys column; descriptions start one column after it.
+const HELP_KEYS: usize = 16;
+
+/// The help overlay: 60% wide, but nearly full width on narrow terminals so descriptions stay readable.
+pub fn help_rect(root: Rect) -> Rect {
+    centered_rect(if root.width < 120 { 90 } else { 60 }, 80, root)
 }
 
-fn help_lines(sections: HelpSections) -> Vec<Line<'static>> {
-    let mut lines = Vec::with_capacity(help_line_count(sections));
+/// Greedy word wrap to `width` columns; a word longer than a line is split.
+pub fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        while word.len() > width {
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            out.push(word.drain(..width).collect());
+        }
+        let len = line.chars().count();
+        if len > 0 && len + 1 + word.len() > width {
+            out.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.extend(word);
+    }
+    if !line.is_empty() || out.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
+/// Help lines for an overlay `width` columns wide: descriptions wrap under a hanging indent,
+/// and keys wider than their column get a line of their own.
+fn help_layout(sections: HelpSections, width: usize) -> (Vec<Line<'static>>, Vec<usize>) {
+    let mut lines = Vec::new();
+    let mut headings = Vec::with_capacity(sections.len());
     let heading = Style::default().add_modifier(Modifier::BOLD);
+    let desc_width = width.saturating_sub(HELP_KEYS + 1).max(12);
+    let indent = " ".repeat(HELP_KEYS + 1);
     for (title, keys) in sections {
         if !lines.is_empty() {
             lines.push(Line::default());
         }
+        headings.push(lines.len());
         lines.push(Line::styled(*title, heading));
-        lines.extend(keys.iter().map(|(k, d)| Line::from(format!("{k:<16} {d}"))));
+        for (k, d) in keys.iter() {
+            let mut lead = if k.chars().count() > HELP_KEYS {
+                lines.push(Line::from(k.to_string()));
+                indent.clone()
+            } else {
+                format!("{k:<HELP_KEYS$} ")
+            };
+            for chunk in wrap_words(d, desc_width) {
+                lines.push(Line::from(format!("{lead}{chunk}")));
+                lead.clone_from(&indent);
+            }
+        }
     }
-    lines
+    (lines, headings)
+}
+
+#[cfg(test)]
+fn help_lines(sections: HelpSections, width: usize) -> Vec<Line<'static>> {
+    help_layout(sections, width).0
+}
+
+/// Largest scroll offset for help drawn in `area` (border included).
+pub fn help_max_scroll(sections: HelpSections, area: Rect) -> u16 {
+    let (lines, headings) = help_layout(sections, usize::from(area.width.saturating_sub(2)));
+    help_scroll_limit(lines.len(), headings.last().copied().unwrap_or(0), area)
+}
+
+fn help_scroll_limit(lines: usize, last_heading: usize, area: Rect) -> u16 {
+    let page = usize::from(area.height.saturating_sub(2));
+    lines.saturating_sub(page).max(last_heading).min(usize::from(u16::MAX)) as u16
+}
+
+/// Scroll so the section heading is the first visible line.
+pub fn help_section_scroll(sections: HelpSections, area: Rect, title: &str) -> u16 {
+    let Some(section) = sections.iter().position(|(heading, _)| *heading == title) else { return 0 };
+    let (_, headings) = help_layout(sections, usize::from(area.width.saturating_sub(2)));
+    headings[section].min(usize::from(u16::MAX)) as u16
 }
 
 pub fn render_help(f: &mut Frame, area: Rect, scroll: u16, sections: HelpSections) {
+    render_help_titled(f, area, scroll, sections, "Help");
+}
+
+pub fn render_help_titled(f: &mut Frame, area: Rect, scroll: u16, sections: HelpSections, title: &str) {
     f.render_widget(Clear, area);
     let block = Block::default().borders(Borders::ALL);
     let inner = block.inner(area);
-    let lines = help_lines(sections);
+    let (lines, headings) = help_layout(sections, usize::from(inner.width));
     let total = lines.len();
     let visible = usize::from(inner.height);
-    let top = usize::from(scroll).min(total.saturating_sub(visible));
-    let block = if visible > 0 && total > visible {
-        block.title(format!("Help · {}-{}/{}", top + 1, top + visible, total))
+    let limit = help_scroll_limit(total, headings.last().copied().unwrap_or(0), area);
+    let top = usize::from(scroll.min(limit));
+    let block = if visible > 0 && (top > 0 || total > visible) {
+        block.title(format!("{title} · {}-{}/{}", top + 1, (top + visible).min(total), total))
     } else {
-        block.title("Help")
+        block.title(title)
     };
     f.render_widget(block, area);
     f.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), inner);
 }
 
-/// Applies one key to an open help overlay; returns true when the key closes it.
-pub fn help_key(key: KeyEvent, scroll: &mut u16, page: u16, sections: HelpSections) -> bool {
-    let max = (help_line_count(sections) as u16).saturating_sub(page);
+/// Applies one key to help open in `area`; returns true when the key closes it.
+pub fn help_key(key: KeyEvent, scroll: &mut u16, area: Rect, sections: HelpSections) -> bool {
+    let page = area.height.saturating_sub(2);
+    let max = help_max_scroll(sections, area);
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     // A taller terminal may already be drawing at a lower offset.
     *scroll = (*scroll).min(max);
@@ -118,7 +197,53 @@ pub fn truncate(s: &str, width: usize) -> String {
         s.chars().take(width.saturating_sub(1)).collect::<String>() + "…"
     }
 }
-/// NO_COLOR: drop every fg/bg colour. Background highlights become reverse video,
+
+/// Fit prose without splitting a grapheme or charging bytes as terminal cells.
+pub fn fit_head(text: &str, width: usize) -> Cow<'_, str> {
+    if width == 0 {
+        return Cow::Borrowed("");
+    }
+    if text.width() <= width {
+        return Cow::Borrowed(text);
+    }
+    let mut remaining = width - 1;
+    let mut end = 0;
+    for (i, grapheme) in text.grapheme_indices(true) {
+        let Some(next) = remaining.checked_sub(grapheme.width()) else { break };
+        remaining = next;
+        end = i + grapheme.len();
+    }
+    Cow::Owned(format!("{}…", &text[..end]))
+}
+
+/// Fit `text` keeping its start and end around one `…`, for labels that share a long prefix.
+fn fit_middle(text: &str, width: usize) -> Cow<'_, str> {
+    if width < 3 || text.width() <= width {
+        return fit_head(text, width);
+    }
+    let graphemes: Vec<&str> = text.graphemes(true).collect();
+    let budget = width - 1;
+    let (mut head, mut head_w) = (0, 0);
+    while head_w + graphemes[head].width() <= budget.div_ceil(2) {
+        head_w += graphemes[head].width();
+        head += 1;
+    }
+    let (mut tail, mut tail_w) = (graphemes.len(), 0);
+    while tail > head && head_w + tail_w + graphemes[tail - 1].width() <= budget {
+        tail_w += graphemes[tail - 1].width();
+        tail -= 1;
+    }
+    Cow::Owned(format!("{}…{}", graphemes[..head].concat(), graphemes[tail..].concat()))
+}
+
+pub fn tree_width(cols: u16) -> u16 {
+    (cols / 3).clamp(20, 44)
+}
+
+pub fn sidebar_width(cols: u16) -> u16 {
+    34 + (cols.saturating_sub(STATS_MIN_WIDTH) / 3).min(4)
+}
+/// NO_COLOR: drop foreground, background, and underline colours. Background highlights become reverse video,
 /// and DarkGray text (deleted files, advisors, collapsed-session bars) becomes dim.
 pub fn strip_colors(buf: &mut ratatui::buffer::Buffer) {
     for cell in &mut buf.content {
@@ -130,6 +255,7 @@ pub fn strip_colors(buf: &mut ratatui::buffer::Buffer) {
         }
         cell.fg = Color::Reset;
         cell.bg = Color::Reset;
+        cell.underline_color = Color::Reset;
     }
 }
 fn is_boundary(start: Ts, end: Ts, col_secs: i64) -> bool {
@@ -313,6 +439,14 @@ pub fn run(terminal: &mut ratatui::DefaultTerminal, inv: &Invocation) -> std::io
     }
 
     leave_tui()?;
+    if inv.stdin.is_some() {
+        // An earlier pager's output would stay above this one: one diff at a time.
+        crossterm::execute!(
+            stdout(),
+            crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
+            crossterm::cursor::MoveTo(0, 0)
+        )?;
+    }
     let result = match &inv.stdin {
         None => Command::new(&inv.program).args(&inv.args).status(),
         Some(input) => {
@@ -416,9 +550,8 @@ pub fn suspend(_terminal: &mut ratatui::DefaultTerminal) -> std::io::Result<Opti
     Ok(Some("Ctrl-z: suspend is not supported on this platform".into()))
 }
 
-pub const STATS_PANEL_WIDTH: u16 = 34;
 /// Narrower terminals leave no room for the panel beside the tree and timeline.
-pub const STATS_MIN_WIDTH: u16 = 110;
+pub const STATS_MIN_WIDTH: u16 = 140;
 
 /// Selection-vs-all comparison drawn by the stats panel.
 pub struct StatsView<'a> {
@@ -467,30 +600,25 @@ fn kpis(s: &crate::stats::Stats) -> [(&'static str, String); 6] {
 }
 
 /// One labelled bar per `(label, count)` item, sorted by descending count; zero counts are
-/// dropped. Labels are cut to `label_max` characters. Rows past `max_rows` fold into `+N more`.
+/// dropped. Labels are cut to `label_max` cells. Rows past `max_rows` fold into `+N more`.
 pub fn bar_lines(items: &[(String, usize)], width: u16, max_rows: usize, label_max: usize) -> Vec<Line<'static>> {
     use ratatui::style::Stylize;
-    use ratatui::text::Span;
     if max_rows == 0 {
         return Vec::new();
     }
     let items = &items[..items.partition_point(|&(_, count)| count > 0)];
-    let Some((_, max_count)) = items.first() else {
+    let Some(&(_, max_count)) = items.first() else {
         return vec![Line::from("no tool calls").fg(Color::DarkGray)];
     };
-    let label_w = items.iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0).min(label_max);
+    let label_w = items.iter().map(|(label, _)| label.width()).max().unwrap_or(0).min(label_max);
     let count_w = max_count.ilog10() as usize + 1;
     let bar_w = usize::from(width).saturating_sub(label_w + count_w + 2);
     let shown = if items.len() > max_rows { max_rows - 1 } else { items.len() };
     let mut lines = Vec::with_capacity(items.len().min(max_rows));
     for (tool, count) in &items[..shown] {
-        let label = truncate(tool, label_w);
-        let bar_len = (*count as u128 * bar_w as u128).div_ceil(*max_count as u128) as usize;
-        lines.push(Line::from(vec![
-            Span::raw(format!("{label:<label_w$} ")),
-            Span::raw("█".repeat(bar_len.max(1))).fg(Color::Cyan),
-            Span::raw(format!(" {count:>count_w$}")),
-        ]));
+        let bar_len = (*count as u128 * bar_w as u128).div_ceil(max_count as u128) as usize;
+        let tail = format!(" {count:>count_w$}");
+        lines.push(bar_row(&fit_head(tool, label_w), label_w, bar_len, tail, Color::Cyan));
     }
     if shown < items.len() {
         lines.push(Line::from(format!("+{} more", items.len() - shown)).fg(Color::DarkGray));
@@ -498,20 +626,86 @@ pub fn bar_lines(items: &[(String, usize)], width: u16, max_rows: usize, label_m
     lines
 }
 
-fn append_chart(lines: &mut Vec<Line<'static>>, area: Rect, stats: &crate::stats::Stats) {
+/// One row of [`ordered_bar_lines`]: `value` sets the bar length; `text` (right-aligned to the
+/// widest `text`) and then `note` follow the bar.
+pub struct Bar {
+    pub label: String,
+    pub value: f64,
+    pub text: String,
+    pub note: String,
+    pub color: Color,
+}
+
+/// Bars in input order, scaled to the largest value. Labels are cut to `label_max` cells; two
+/// different labels that would cut to the same text keep their ends instead. Callers pass only
+/// the rows that fit.
+pub fn ordered_bar_lines(items: &[Bar], width: u16, label_max: usize) -> Vec<Line<'static>> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let (mut max, mut label_w, mut text_w, mut note_w) = (0.0_f64, 0, 0, 0);
+    for item in items {
+        max = max.max(item.value);
+        label_w = label_w.max(item.label.width());
+        text_w = text_w.max(item.text.width());
+        note_w = note_w.max(item.note.width());
+    }
+    let max = if max > 0.0 { max } else { 1.0 };
+    let label_w = label_w.min(label_max);
+    let bar_w = usize::from(width).saturating_sub(label_w + text_w + note_w + 2);
+    let heads: Vec<_> = items.iter().map(|item| fit_head(&item.label, label_w)).collect();
+    let collides =
+        |i: usize| items.iter().zip(&heads).any(|(other, head)| *head == heads[i] && other.label != items[i].label);
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, Bar { label, value, text, note, color })| {
+            let label = if collides(i) { fit_middle(label, label_w) } else { heads[i].clone() };
+            // Ratio first: `value == max` gives exactly 1.0, so no bar exceeds `bar_w`.
+            let bar_len = ((value / max * bar_w as f64).ceil() as usize).min(bar_w);
+            let tail = format!(" {text:>text_w$}{note}");
+            bar_row(&label, label_w, bar_len, tail, *color)
+        })
+        .collect()
+}
+
+/// `label` is already fitted to at most `label_w` cells.
+fn bar_row(label: &str, label_w: usize, bar_len: usize, tail: String, color: Color) -> Line<'static> {
+    use ratatui::style::Stylize;
+    use ratatui::text::Span;
+    let pad = label_w - label.width() + 1;
+    Line::from(vec![
+        Span::raw(format!("{label}{:pad$}", "")),
+        Span::raw("█".repeat(bar_len.max(1))).fg(color),
+        Span::raw(tail),
+    ])
+}
+
+pub fn append_stats_chart(lines: &mut Vec<Line<'static>>, area: Rect, stats: &crate::stats::Stats) {
     lines.push(Line::from("─".repeat(area.width.into())));
     let remaining = usize::from(area.height).saturating_sub(lines.len());
     lines.extend(bar_lines(&stats.tools, area.width, remaining, 10));
 }
 
-pub fn render_stats_panel(f: &mut Frame, area: Rect, view: &StatsView) {
-    use ratatui::style::Stylize;
-    let title = if view.range { "Stats · range" } else { "Stats" };
+pub fn stats_block(title: &str, hide_hint: bool) -> Block<'_> {
     let block = Block::default().borders(Borders::ALL).title(title);
+    if hide_hint { block.title(Line::from(" i hide ").right_aligned()) } else { block }
+}
+
+pub fn render_stats_panel(f: &mut Frame, area: Rect, view: &StatsView, hide_hint: bool) {
+    let title = if view.range { "Stats · range" } else { "Stats · all time" };
+    let block = stats_block(title, hide_hint);
     let inner = block.inner(area);
     f.render_widget(block, area);
+    let mut lines = stats_grid(view, inner.width);
+    append_stats_chart(&mut lines, inner, view.selected);
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+pub fn stats_grid(view: &StatsView, width: u16) -> Vec<Line<'static>> {
+    use ratatui::style::Stylize;
     let mut lines = vec![
-        Line::from(truncate(view.label, inner.width.into())).bold(),
+        Line::from(fit_head(view.label, width.into()).into_owned()).bold(),
         Line::from(format!("{:<8}{:>11}{:>11}", "", "sel", "all")),
     ];
     for ((name, sel), (_, all)) in kpis(view.selected).into_iter().zip(kpis(view.all)) {
@@ -524,8 +718,7 @@ pub fn render_stats_panel(f: &mut Frame, area: Rect, view: &StatsView) {
         };
         lines.push(Line::from(format!("{:<8}{share:>11}", "share")));
     }
-    append_chart(&mut lines, inner, view.selected);
-    f.render_widget(Paragraph::new(lines), inner);
+    lines
 }
 
 pub fn render_stats_column(f: &mut Frame, area: Rect, label: &str, stats: &crate::stats::Stats) {
@@ -534,7 +727,7 @@ pub fn render_stats_column(f: &mut Frame, area: Rect, label: &str, stats: &crate
     for (name, value) in kpis(stats) {
         lines.push(Line::from(format!("{name:<8}{value:>11}")));
     }
-    append_chart(&mut lines, area, stats);
+    append_stats_chart(&mut lines, area, stats);
     f.render_widget(Paragraph::new(lines), area);
 }
 
@@ -571,13 +764,17 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 3, 1));
         buf[(0, 0)].set_bg(SELECTED_BG).set_fg(Color::Cyan);
         buf[(1, 0)].set_fg(Color::DarkGray);
+        buf[(1, 0)].modifier.insert(Modifier::UNDERLINED);
+        buf[(2, 0)].underline_color = Color::White;
         strip_colors(&mut buf);
         for cell in &buf.content {
             assert_eq!(cell.fg, Color::Reset);
             assert_eq!(cell.bg, Color::Reset);
+            assert_eq!(cell.underline_color, Color::Reset);
         }
         assert!(buf[(0, 0)].modifier.contains(Modifier::REVERSED));
         assert!(buf[(1, 0)].modifier.contains(Modifier::DIM));
+        assert!(buf[(1, 0)].modifier.contains(Modifier::UNDERLINED));
         assert!(buf[(2, 0)].modifier.is_empty());
     }
     #[test]
@@ -604,5 +801,79 @@ mod tests {
         assert_eq!(break_label(duration, 10, Some(17), 40), "~");
         assert_eq!(break_label(duration, 10, None, 16), "~");
         assert_eq!(break_label(duration, 10, None, 17), "~14h50m");
+    }
+
+    #[test]
+    fn help_wraps_every_description_within_the_overlay() {
+        const SECTIONS: HelpSections = &[(
+            "Section",
+            &[
+                ("k", "a description long enough that it has to wrap at least twice in a narrow help overlay"),
+                ("Space/Enter (:scope)", "a key wider than its column still keeps its whole description"),
+            ],
+        )];
+        for width in [30usize, 46, 72] {
+            let lines: Vec<String> = help_lines(SECTIONS, width).iter().map(|l| l.to_string()).collect();
+            assert!(lines.iter().all(|l| l.chars().count() <= width), "{width}: {lines:#?}");
+            let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            let shown: Vec<String> = lines.iter().flat_map(|l| words(l)).collect();
+            let expected: Vec<String> =
+                SECTIONS[0].1.iter().flat_map(|(k, d)| words(k).into_iter().chain(words(d))).collect();
+            assert_eq!(shown[1..], expected[..], "{width}: no text is lost or reordered");
+        }
+        let area = Rect::new(0, 0, 32, 6);
+        assert_eq!(help_max_scroll(SECTIONS, area), help_lines(SECTIONS, 30).len() as u16 - 4);
+    }
+
+    #[test]
+    fn help_section_scroll_puts_headings_first() {
+        const SECTIONS: HelpSections = &[
+            ("First", &[("k", "this description wraps several times in the narrow overlay")]),
+            ("Second", &[("q", "quit")]),
+        ];
+        let short = Rect::new(0, 0, 32, 4);
+        let lines = help_lines(SECTIONS, 30);
+        let second = lines.iter().position(|line| line.to_string() == "Second").unwrap() as u16;
+        assert!(second > 3, "wrapping must affect the heading offset");
+        assert_eq!(help_section_scroll(SECTIONS, short, "Second"), second);
+        let tall = Rect::new(0, 0, 32, 6);
+        let max = help_max_scroll(SECTIONS, tall);
+        assert_eq!(max, second);
+        assert_eq!(help_section_scroll(SECTIONS, tall, "Second"), second);
+        assert_eq!(help_section_scroll(SECTIONS, short, "Unknown"), 0);
+    }
+
+    #[test]
+    fn ordered_bar_lines_keep_order_and_colours() {
+        let items = [
+            Bar { label: "you".into(), value: 9.0, text: "9".into(), note: String::new(), color: Color::Red },
+            Bar { label: "b".into(), value: 24.0, text: "24".into(), note: String::new(), color: Color::Blue },
+            Bar { label: "avg".into(), value: 16.5, text: "16.5".into(), note: " (33)".into(), color: Color::DarkGray },
+        ];
+        let lines = ordered_bar_lines(&items, 30, 4);
+        let text: Vec<String> = lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        assert_eq!(text, ["you ██████    9", "b   ████████████████   24", "avg ███████████ 16.5 (33)"]);
+        let colors: Vec<_> = lines.iter().map(|line| line.spans[1].style.fg).collect();
+        assert_eq!(colors, [Some(Color::Red), Some(Color::Blue), Some(Color::DarkGray)]);
+        assert!(ordered_bar_lines(&[], 20, 4).is_empty());
+        let third = 7.0 / 3.0;
+        let summary =
+            [Bar { label: "o".into(), value: third, text: "2.3".into(), note: " (7)".into(), color: Color::DarkGray }];
+        let line = ordered_bar_lines(&summary, 24, 4)[0].to_string();
+        assert_eq!(line, format!("o {} 2.3 (7)", "█".repeat(14)), "a fractional maximum fills exactly the bar width");
+    }
+
+    #[test]
+    fn ordered_bar_lines_keep_colliding_labels_apart() {
+        let bar = |label: &str| Bar {
+            label: label.into(),
+            value: 1.0,
+            text: "1".into(),
+            note: String::new(),
+            color: Color::Red,
+        };
+        let lines = ordered_bar_lines(&[bar("Session bars avg"), bar("Session bars"), bar("Other session")], 30, 10);
+        let labels: Vec<_> = lines.iter().map(|line| line.spans[0].content.trim_end().to_owned()).collect();
+        assert_eq!(labels, ["Sessi… avg", "Sessi…bars", "Other ses…"]);
     }
 }

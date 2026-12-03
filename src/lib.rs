@@ -1,16 +1,24 @@
 //! Session discovery, ingestion and the core model behind the antty TUI.
 
 pub mod attrib;
+pub mod branches;
 mod claude;
 pub mod cmdline;
 mod codex;
+pub mod compare;
+pub mod context;
+pub mod context_log;
 pub mod dirs;
 pub mod disk;
 pub mod filter;
 pub mod footprint;
+pub mod git;
+pub mod history;
 pub mod index;
 pub mod model;
+pub mod moves;
 mod parse;
+pub mod projection;
 mod remote;
 pub mod search;
 pub mod sessions;

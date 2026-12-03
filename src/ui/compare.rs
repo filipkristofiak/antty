@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use antty::compare::{self, ActivityClass, CompareResult, ComparisonEndpoint, DriftKind, EndpointSpec, PairContent, PathRelation};
+use antty::compare::{
+    self, ActivityClass, CompareResult, ComparisonEndpoint, DriftKind, EndpointSpec, PairContent, PathRelation,
+};
 use antty::context::{ContentState, ContentUnavailable, EventContext, PathKind};
 use antty::git::{ContentRef, TreeEntry};
 use antty::model::{Model, Scope, Ts};
@@ -35,7 +37,17 @@ pub struct CompareState {
 
 impl CompareState {
     pub fn new(root: usize, requested: [EndpointSpec; 2], request_id: u64, back: Mode) -> Self {
-        Self { root, requested, request_id, result: None, selected: 0, back, pair: None, counts: Vec::new(), context_moves: None }
+        Self {
+            root,
+            requested,
+            request_id,
+            result: None,
+            selected: 0,
+            back,
+            pair: None,
+            counts: Vec::new(),
+            context_moves: None,
+        }
     }
 
     pub fn ready(&self) -> Option<&Arc<CompareResult>> {
@@ -60,7 +72,9 @@ impl CompareState {
         let mut counts = vec![Counts::default(); result.relations.len()];
         let mut context_moves = context_visible.then(|| vec![None; result.relations.len()]);
         let endpoint_scopes = if context_visible {
-            model.checkout_root(result.a.checkout()).zip(model.checkout_root(result.b.checkout()))
+            model
+                .checkout_root(result.a.checkout())
+                .zip(model.checkout_root(result.b.checkout()))
                 .map(|(a, b)| (Scope::Project(a), Scope::Project(b)))
         } else {
             None
@@ -68,8 +82,12 @@ impl CompareState {
         for (_, event) in projection.visible_events(model) {
             let count = event.scope == Scope::Project(self.root);
             let move_scopes = endpoint_scopes.filter(|&(a, b)| event.scope == a || event.scope == b);
-            if !count && move_scopes.is_none() { continue; }
-            let Some(rows) = by_path.get(event.rel.as_path()) else { continue; };
+            if !count && move_scopes.is_none() {
+                continue;
+            }
+            let Some(rows) = by_path.get(event.rel.as_path()) else {
+                continue;
+            };
             if count {
                 for &i in rows {
                     let class = compare::classify(model, result, &result.relations[i], event);
@@ -207,10 +225,15 @@ pub struct LinkedActivity {
 impl LinkedActivity {
     pub fn refresh(&mut self, state: &CompareState, model: &Model, projection: &ActivityProjection) {
         self.revision = model.revision;
-        let Some(result) = state.ready() else { self.events.clear(); return };
+        let Some(result) = state.ready() else {
+            self.events.clear();
+            return;
+        };
         let relation = &result.relations[self.row];
-        self.events = compare::relation_events(model, projection, state.root, relation).into_iter()
-            .map(|i| (i, compare::classify(model, result, relation, &model.events[i]))).collect();
+        self.events = compare::relation_events(model, projection, state.root, relation)
+            .into_iter()
+            .map(|i| (i, compare::classify(model, result, relation, &model.events[i])))
+            .collect();
     }
 
     pub fn events(&self, model: &Model) -> &[(usize, ActivityClass)] {
@@ -233,22 +256,30 @@ pub(super) fn clip(text: &str, width: usize) -> &str {
     let mut columns = 0;
     for (i, ch) in text.char_indices() {
         columns += ch.width().unwrap_or(0);
-        if columns > width { return &text[..i]; }
+        if columns > width {
+            return &text[..i];
+        }
     }
     text
 }
 
 pub(super) fn ellipsis(text: &str, width: usize) -> String {
-    if text.width() <= width { text.into() }
-    else if width == 0 { String::new() }
-    else { format!("{}…", clip(text, width - 1)) }
+    if text.width() <= width {
+        text.into()
+    } else if width == 0 {
+        String::new()
+    } else {
+        format!("{}…", clip(text, width - 1))
+    }
 }
 
 pub(super) fn safe(text: &str) -> String {
     display_name(std::ffi::OsStr::new(text))
 }
 
-pub(super) fn path_name(path: &Path) -> String { display_name(path.as_os_str()) }
+pub(super) fn path_name(path: &Path) -> String {
+    display_name(path.as_os_str())
+}
 
 pub(super) fn kind(entry: &TreeEntry) -> &'static str {
     match entry.kind {
@@ -267,16 +298,20 @@ pub fn relation_name(row: &PathRelation) -> String {
 }
 
 fn relation_state(row: &PathRelation) -> String {
-    row.changes.iter().map(|change| match change {
-        DriftKind::OnlyA => "only A".into(),
-        DriftKind::OnlyB => "only B".into(),
-        DriftKind::Content => "content".into(),
-        DriftKind::Mode => "mode".into(),
-        DriftKind::Type => format!("{} → {}", kind(row.a.as_ref().unwrap()), kind(row.b.as_ref().unwrap())),
-        DriftKind::RenameCandidate { similarity } => format!("rename? {similarity}%"),
-        DriftKind::AmbiguousRename { .. } => "ambiguous rename".into(),
-        DriftKind::UnknownContent => "content unknown".into(),
-    }).collect::<Vec<String>>().join(" · ")
+    row.changes
+        .iter()
+        .map(|change| match change {
+            DriftKind::OnlyA => "only A".into(),
+            DriftKind::OnlyB => "only B".into(),
+            DriftKind::Content => "content".into(),
+            DriftKind::Mode => "mode".into(),
+            DriftKind::Type => format!("{} → {}", kind(row.a.as_ref().unwrap()), kind(row.b.as_ref().unwrap())),
+            DriftKind::RenameCandidate { similarity } => format!("rename? {similarity}%"),
+            DriftKind::AmbiguousRename { .. } => "ambiguous rename".into(),
+            DriftKind::UnknownContent => "content unknown".into(),
+        })
+        .collect::<Vec<String>>()
+        .join(" · ")
 }
 
 fn endpoint_text(endpoint: &ComparisonEndpoint) -> String {
@@ -294,7 +329,10 @@ fn endpoint_text(endpoint: &ComparisonEndpoint) -> String {
 }
 
 fn request_text(spec: &EndpointSpec) -> String {
-    match spec { EndpointSpec::Ref(rev) => safe(rev), EndpointSpec::Work => "work".into() }
+    match spec {
+        EndpointSpec::Ref(rev) => safe(rev),
+        EndpointSpec::Work => "work".into(),
+    }
 }
 
 pub(super) fn context_lines(app: &AppRef, width: usize) -> Vec<String> {
@@ -333,9 +371,14 @@ fn comparison_context(state: &CompareState, pair_view: bool, width: usize) -> Ve
     }
 
     lines.push("Endpoint comparison".into());
-    match row.changes.iter().find(|change| matches!(change, DriftKind::RenameCandidate { .. } | DriftKind::AmbiguousRename { .. })) {
+    match row
+        .changes
+        .iter()
+        .find(|change| matches!(change, DriftKind::RenameCandidate { .. } | DriftKind::AmbiguousRename { .. }))
+    {
         Some(DriftKind::RenameCandidate { similarity })
-            if matches!(result.a, ComparisonEndpoint::Commit { .. }) && matches!(result.b, ComparisonEndpoint::Commit { .. }) =>
+            if matches!(result.a, ComparisonEndpoint::Commit { .. })
+                && matches!(result.b, ComparisonEndpoint::Commit { .. }) =>
         {
             lines.push(format!("Git similarity {similarity}%"));
             lines.push("Possible rename".into());
@@ -387,7 +430,13 @@ fn context_tree(lines: &mut Vec<String>, entry: &TreeEntry, width: usize) {
     if let Some(dir) = parent {
         component(if grandparent.is_some() { "   └ " } else { " └ " }, dir, "");
     }
-    let prefix = if grandparent.is_some() { "     └ " } else if parent.is_some() { "   └ " } else { " └ " };
+    let prefix = if grandparent.is_some() {
+        "     └ "
+    } else if parent.is_some() {
+        "   └ "
+    } else {
+        " └ "
+    };
     component(prefix, basename, &format!(" [{}]", kind(entry)));
 }
 
@@ -421,11 +470,17 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     f.render_widget(Paragraph::new(headings), head);
     let result = match &state.result {
         None => {
-            f.render_widget(Paragraph::new("Resolving endpoints… work is read only after refs resolve.").wrap(Wrap { trim: true }), body);
+            f.render_widget(
+                Paragraph::new("Resolving endpoints… work is read only after refs resolve.").wrap(Wrap { trim: true }),
+                body,
+            );
             return;
         }
         Some(Err(why)) => {
-            f.render_widget(Paragraph::new(format!("Comparison unavailable: {}", safe(why))).wrap(Wrap { trim: true }), body);
+            f.render_widget(
+                Paragraph::new(format!("Comparison unavailable: {}", safe(why))).wrap(Wrap { trim: true }),
+                body,
+            );
             return;
         }
         Some(Ok(result)) => result,
@@ -436,9 +491,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     } else {
         format!("Bounded observed capture · not atomic · {omitted} entries without content")
     };
-    let [summary, column_head, rows] = Layout::vertical([Constraint::Length(2), Constraint::Length(1), Constraint::Min(0)]).areas(body);
-    f.render_widget(Paragraph::new(vec![Line::from(coverage), Line::from(format!(
-        "{} relations · {} unchanged", result.relations.len(), result.unchanged))]), summary);
+    let [summary, column_head, rows] =
+        Layout::vertical([Constraint::Length(2), Constraint::Length(1), Constraint::Min(0)]).areas(body);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(coverage),
+            Line::from(format!("{} relations · {} unchanged", result.relations.len(), result.unchanged)),
+        ]),
+        summary,
+    );
     if result.relations.is_empty() {
         f.render_widget(Paragraph::new("No drift between these endpoints"), column_head);
         return;
@@ -454,17 +515,28 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         let trailing = if compact { 0 } else { state_width.saturating_sub(state.width()) + 2 };
         format!("{path}{:pad$}   {state}{:trailing$}{counts}", "", "")
     };
-    f.render_widget(Paragraph::new(Line::from(row_text("PATH / RELATION", "STATE", if compact { "" } else { "RECORDED ACTIVITY" })).bold()), column_head);
+    f.render_widget(
+        Paragraph::new(
+            Line::from(row_text("PATH / RELATION", "STATE", if compact { "" } else { "RECORDED ACTIVITY" })).bold(),
+        ),
+        column_head,
+    );
     let first = (state.selected + 1).saturating_sub(usize::from(rows.height));
     let list = result.relations.iter().enumerate().skip(first).take(usize::from(rows.height)).map(|(i, relation)| {
         let counts = state.counts.get(i).copied().unwrap_or_default();
-        let count = if compact { String::new() } else {
+        let count = if compact {
+            String::new()
+        } else {
             let both = if counts.both > 0 { format!(" · A+B {}", counts.both) } else { String::new() };
             ellipsis(&format!("A {} · B {} · other {}{both}", counts.a, counts.b, counts.other), count_width)
         };
         ListItem::new(row_text(&relation_name(relation), &relation_state(relation), &count))
     });
-    f.render_stateful_widget(List::new(list).highlight_style(selection()), rows, &mut ListState::default().with_selected(Some(state.selected - first.min(state.selected))));
+    f.render_stateful_widget(
+        List::new(list).highlight_style(selection()),
+        rows,
+        &mut ListState::default().with_selected(Some(state.selected - first.min(state.selected))),
+    );
 }
 
 pub(super) fn selection() -> Style {
@@ -492,13 +564,21 @@ fn children<'a>(dir: &'a Path, entries: &'a [TreeEntry]) -> impl Iterator<Item =
 
 fn variant_len(entry: Option<&TreeEntry>, content: &ContentState, listing: Option<&[TreeEntry]>) -> usize {
     match (entry, content) {
-        (Some(e), _) if e.kind == PathKind::Directory => listing.map_or(1, |entries| children(&e.rel, entries).count().max(1)),
+        (Some(e), _) if e.kind == PathKind::Directory => {
+            listing.map_or(1, |entries| children(&e.rel, entries).count().max(1))
+        }
         (Some(e), ContentState::Text(text)) if e.kind == PathKind::Regular => text.lines().count().max(1),
         _ => 1,
     }
 }
 
-pub(super) fn variant_lines(entry: Option<&TreeEntry>, content: &ContentState, listing: Option<&[TreeEntry]>, scroll: usize, height: u16) -> Vec<Line<'static>> {
+pub(super) fn variant_lines(
+    entry: Option<&TreeEntry>,
+    content: &ContentState,
+    listing: Option<&[TreeEntry]>,
+    scroll: usize,
+    height: u16,
+) -> Vec<Line<'static>> {
     let message = |s: String| if scroll == 0 { vec![Line::from(s)] } else { Vec::new() };
     let Some(entry) = entry else { return message("Absent at this endpoint".into()) };
     match (&entry.content, entry.kind, content) {
@@ -506,13 +586,20 @@ pub(super) fn variant_lines(entry: Option<&TreeEntry>, content: &ContentState, l
         (_, PathKind::Directory, _) => {
             let Some(entries) = listing else { return message("Directory at this endpoint (not a file)".into()) };
             let mut children = children(&entry.rel, entries).peekable();
-            if children.peek().is_none() { return message("Directory (no children in endpoint)".into()); }
-            children.skip(scroll).take(usize::from(height))
-                .map(|e| Line::from(format!("{} [{}]", path_name(&e.rel), kind(e)))).collect()
+            if children.peek().is_none() {
+                return message("Directory (no children in endpoint)".into());
+            }
+            children
+                .skip(scroll)
+                .take(usize::from(height))
+                .map(|e| Line::from(format!("{} [{}]", path_name(&e.rel), kind(e))))
+                .collect()
         }
         (_, PathKind::Symlink, ContentState::Text(target)) => message(format!("Symlink → {target}")),
         (_, _, ContentState::Text(text)) if text.is_empty() => message("(empty file)".into()),
-        (_, _, ContentState::Text(text)) => text.lines().skip(scroll).take(usize::from(height)).map(|line| Line::from(safe(line))).collect(),
+        (_, _, ContentState::Text(text)) => {
+            text.lines().skip(scroll).take(usize::from(height)).map(|line| Line::from(safe(line))).collect()
+        }
         (_, _, ContentState::Unavailable(reason)) => message(unavailable(*reason).into()),
         (_, _, ContentState::Absent) => message("Absent at this endpoint".into()),
     }
@@ -520,7 +607,9 @@ pub(super) fn variant_lines(entry: Option<&TreeEntry>, content: &ContentState, l
 
 /// Lines the cursor can scroll through: the patch, or the selected side's text or listing.
 pub(super) fn text_len(cursor: PairCursor, text: &PairText) -> usize {
-    if cursor.patch && let Some(patch) = &text.content.patch {
+    if cursor.patch
+        && let Some(patch) = &text.content.patch
+    {
         return patch.lines().count();
     }
     variant_len(text.entries[cursor.side], &text.content.sides[cursor.side], text.listings.map(|l| l[cursor.side]))
@@ -565,15 +654,22 @@ fn clip_line(line: Line<'static>, width: usize) -> Line<'static> {
 
 /// The patch, or both sides (the selected one scrolled), side by side when `wide`.
 pub(super) fn render_text(f: &mut Frame, area: Rect, wide: bool, cursor: PairCursor, text: &PairText) {
-    if cursor.patch && let Some(patch) = &text.content.patch {
-        let lines: Vec<_> = patch.lines().skip(cursor.scroll).take(usize::from(area.height)).map(|line| {
-            let style = match line.as_bytes().first() {
-                Some(b'+') => Style::default().fg(ratatui::style::Color::Green),
-                Some(b'-') => Style::default().fg(ratatui::style::Color::Red),
-                _ => Style::default(),
-            };
-            Line::styled(safe(line), style)
-        }).collect();
+    if cursor.patch
+        && let Some(patch) = &text.content.patch
+    {
+        let lines: Vec<_> = patch
+            .lines()
+            .skip(cursor.scroll)
+            .take(usize::from(area.height))
+            .map(|line| {
+                let style = match line.as_bytes().first() {
+                    Some(b'+') => Style::default().fg(ratatui::style::Color::Green),
+                    Some(b'-') => Style::default().fg(ratatui::style::Color::Red),
+                    _ => Style::default(),
+                };
+                Line::styled(safe(line), style)
+            })
+            .collect();
         f.render_widget(reader_text(lines, area.width, cursor.wrap), area);
         return;
     }
@@ -584,9 +680,15 @@ pub(super) fn render_text(f: &mut Frame, area: Rect, wide: bool, cursor: PairCur
     };
     for (i, region) in [left, right].into_iter().enumerate() {
         let [label, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(region);
-        f.render_widget(Paragraph::new(Line::from(format!("{} {}", if cursor.side == i { '>' } else { ' ' }, text.roles[i])).bold()), label);
+        f.render_widget(
+            Paragraph::new(
+                Line::from(format!("{} {}", if cursor.side == i { '>' } else { ' ' }, text.roles[i])).bold(),
+            ),
+            label,
+        );
         let scroll = if cursor.side == i { cursor.scroll } else { 0 };
-        let lines = variant_lines(text.entries[i], &text.content.sides[i], text.listings.map(|l| l[i]), scroll, body.height);
+        let lines =
+            variant_lines(text.entries[i], &text.content.sides[i], text.listings.map(|l| l[i]), scroll, body.height);
         f.render_widget(reader_text(lines, body.width, cursor.wrap), body);
     }
 }
@@ -595,7 +697,12 @@ pub fn pair_lines(state: &CompareState) -> usize {
     let Some(pair) = &state.pair else { return 0 };
     let Some(Ok(content)) = &pair.content else { return 0 };
     let (Some(result), Some(row)) = (state.ready(), state.row()) else { return 0 };
-    let text = PairText { entries: [row.a.as_ref(), row.b.as_ref()], content, listings: Some([result.entries(0), result.entries(1)]), roles: ["A", "B"] };
+    let text = PairText {
+        entries: [row.a.as_ref(), row.b.as_ref()],
+        content,
+        listings: Some([result.entries(0), result.entries(1)]),
+        roles: ["A", "B"],
+    };
     text_len(pair.cursor, &text)
 }
 
@@ -604,18 +711,35 @@ pub fn render_pair(f: &mut Frame, area: Rect, app: &AppRef) {
     let (Some(result), Some(row), Some(pair)) = (state.ready(), state.row(), &state.pair) else { return };
     let has_patch = pair.patch_text().is_some();
     let patch_keys = if has_patch { " · Tab text/patch · D delta" } else { "" };
-    let inner = boxed(f, area, format!(" Read-only pair · {} ", relation_name(row)), format!(" q back · h/l side · j/k scroll · w wrap · a activity{patch_keys} "));
+    let inner = boxed(
+        f,
+        area,
+        format!(" Read-only pair · {} ", relation_name(row)),
+        format!(" q back · h/l side · j/k scroll · w wrap · a activity{patch_keys} "),
+    );
     let entries = [row.a.as_ref(), row.b.as_ref()];
     let headings = [0, 1].map(|i| {
         let side = if i == 0 { 'A' } else { 'B' };
         let endpoint = if i == 0 { &result.a } else { &result.b };
-        Line::from(format!("{} {side} {}: {}", if pair.cursor.side == i { '>' } else { ' ' }, endpoint_text(endpoint), variant_title(entries[i]))).bold()
+        Line::from(format!(
+            "{} {side} {}: {}",
+            if pair.cursor.side == i { '>' } else { ' ' },
+            endpoint_text(endpoint),
+            variant_title(entries[i])
+        ))
+        .bold()
     });
     let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
     f.render_widget(Paragraph::new(headings.to_vec()), head);
     let content = match &pair.content {
-        None => { f.render_widget(Paragraph::new("Loading pinned content…"), body); return; }
-        Some(Err(why)) => { f.render_widget(Paragraph::new(safe(why)).wrap(Wrap { trim: true }), body); return; }
+        None => {
+            f.render_widget(Paragraph::new("Loading pinned content…"), body);
+            return;
+        }
+        Some(Err(why)) => {
+            f.render_widget(Paragraph::new(safe(why)).wrap(Wrap { trim: true }), body);
+            return;
+        }
         Some(Ok(content)) => content,
     };
     let [note_area, text] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(body);
@@ -633,7 +757,8 @@ pub fn render_pair(f: &mut Frame, area: Rect, app: &AppRef) {
     } else {
         f.render_widget(Paragraph::new(format!("{state} · {note}")), note_area);
     }
-    let text_view = PairText { entries, content, listings: Some([result.entries(0), result.entries(1)]), roles: ["A", "B"] };
+    let text_view =
+        PairText { entries, content, listings: Some([result.entries(0), result.entries(1)]), roles: ["A", "B"] };
     render_text(f, text, area.width >= 100, pair.cursor, &text_view);
 }
 
@@ -655,32 +780,64 @@ mod tests {
     fn comparison(reverse: bool) -> CompareState {
         let oid = Oid::parse("1234567890123456789012345678901234567890").unwrap();
         let endpoint = |label: &str| ComparisonEndpoint::Commit {
-            checkout: CheckoutId("/repo".into()), label: label.into(), commit: oid.clone(), tree: oid.clone(),
+            checkout: CheckoutId("/repo".into()),
+            label: label.into(),
+            commit: oid.clone(),
+            tree: oid.clone(),
         };
-        let entry = |rel: &str| Some(TreeEntry {
-            rel: rel.into(), kind: PathKind::Regular, mode: 0o100644, content: ContentRef::Unavailable(ContentUnavailable::NotCaptured),
-        });
+        let entry = |rel: &str| {
+            Some(TreeEntry {
+                rel: rel.into(),
+                kind: PathKind::Regular,
+                mode: 0o100644,
+                content: ContentRef::Unavailable(ContentUnavailable::NotCaptured),
+            })
+        };
         let mut a = endpoint("main");
         let mut b = endpoint("feat/auth");
-        let mut row = PathRelation { a: entry(FROM), b: entry(TO), changes: vec![DriftKind::RenameCandidate { similarity: 100 }] };
+        let mut row = PathRelation {
+            a: entry(FROM),
+            b: entry(TO),
+            changes: vec![DriftKind::RenameCandidate { similarity: 100 }],
+        };
         if reverse {
             std::mem::swap(&mut a, &mut b);
             std::mem::swap(&mut row.a, &mut row.b);
         }
-        let mut state = CompareState::new(0, [EndpointSpec::Ref("main".into()), EndpointSpec::Ref("feat/auth".into())], 0, Mode::Normal);
+        let mut state = CompareState::new(
+            0,
+            [EndpointSpec::Ref("main".into()), EndpointSpec::Ref("feat/auth".into())],
+            0,
+            Mode::Normal,
+        );
         state.result = Some(Ok(Arc::new(CompareResult {
-            a, b, relations: vec![row], unchanged: 0, captures: [None, None], trees: [None, None],
+            a,
+            b,
+            relations: vec![row],
+            unchanged: 0,
+            captures: [None, None],
+            trees: [None, None],
         })));
         state
     }
 
     fn tool_move(model: &mut Model, from_root: usize, to_root: usize, dest: &str, time: i64) {
         model.push_event(FileEvent {
-            who: Model::YOU, rel: FROM.into(), scope: Scope::Project(from_root), kind: TouchKind::Write,
-            source: TouchSource::Tool("edit".into()), start: at(time - 1), end: at(time),
-            tool_call_id: Some(format!("move-{time}")), detail: EventDetail::Moved { to: FileTarget::project(to_root, dest) },
-            context: EventContext::Unknown, time_evidence: TimeEvidence::Recorded, content: None,
-            observation: None, rename: None, unavailable_author: None,
+            who: Model::YOU,
+            rel: FROM.into(),
+            scope: Scope::Project(from_root),
+            kind: TouchKind::Write,
+            source: TouchSource::Tool("edit".into()),
+            start: at(time - 1),
+            end: at(time),
+            tool_call_id: Some(format!("move-{time}")),
+            detail: EventDetail::Moved { to: FileTarget::project(to_root, dest) },
+            context: EventContext::Unknown,
+            time_evidence: TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
         });
     }
 
@@ -720,8 +877,11 @@ mod tests {
         let mut state = comparison(false);
         let result = Arc::get_mut(state.result.as_mut().unwrap().as_mut().unwrap()).unwrap();
         result.b = ComparisonEndpoint::Capture {
-            checkout: CheckoutId("/repo".into()), id: uuid::Uuid::nil(),
-            started_at: at(0), finished_at: at(1), context: EventContext::Unknown,
+            checkout: CheckoutId("/repo".into()),
+            id: uuid::Uuid::nil(),
+            started_at: at(0),
+            finished_at: at(1),
+            context: EventContext::Unknown,
         };
         state.pair = Some(PairView { pending: Some(3), content: None, cursor: PairCursor::new(1) });
         let shown = comparison_context(&state, true, 32).join("\n");

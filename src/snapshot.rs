@@ -35,13 +35,15 @@ fn c_path(path: &std::ffi::OsStr) -> io::Result<CString> {
 fn open_at(parent: libc::c_int, path: &CString, flags: libc::c_int) -> io::Result<File> {
     // O_NONBLOCK is enforced even for a file that was regular at stat time: a
     // racing replacement with a FIFO must never block or be read.
-    let fd = unsafe { libc::openat(parent, path.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK) };
+    let fd =
+        unsafe { libc::openat(parent, path.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK) };
     if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(unsafe { File::from_raw_fd(fd) }) }
 }
 
 fn stat_at(parent: &File, leaf: &CString) -> io::Result<libc::stat> {
     let mut stat = std::mem::MaybeUninit::uninit();
-    let result = unsafe { libc::fstatat(parent.as_raw_fd(), leaf.as_ptr(), stat.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    let result =
+        unsafe { libc::fstatat(parent.as_raw_fd(), leaf.as_ptr(), stat.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
     if result != 0 { Err(io::Error::last_os_error()) } else { Ok(unsafe { stat.assume_init() }) }
 }
 
@@ -64,9 +66,14 @@ fn same_entry(a: &libc::stat, b: &libc::stat) -> bool {
 }
 
 fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    a.dev() == b.dev() && a.ino() == b.ino() && a.mode() == b.mode() && a.len() == b.len()
-        && a.mtime() == b.mtime() && a.mtime_nsec() == b.mtime_nsec()
-        && a.ctime() == b.ctime() && a.ctime_nsec() == b.ctime_nsec()
+    a.dev() == b.dev()
+        && a.ino() == b.ino()
+        && a.mode() == b.mode()
+        && a.len() == b.len()
+        && a.mtime() == b.mtime()
+        && a.mtime_nsec() == b.mtime_nsec()
+        && a.ctime() == b.ctime()
+        && a.ctime_nsec() == b.ctime_nsec()
 }
 
 /// One entry read without following symlinks: a regular file's bytes (up to `limit`) or a
@@ -111,7 +118,9 @@ pub(crate) fn capture_bytes(root: &Path, rel: &Path, gitlink: bool, limit: u64) 
     let root_missing = || !root.is_dir();
     let (parent, leaf) = match parent_and_leaf(root, rel) {
         Ok(parts) => parts,
-        Err(_) if root_missing() => return CapturedBytes::unavailable(PathPresence::Unknown, ContentUnavailable::Unstable),
+        Err(_) if root_missing() => {
+            return CapturedBytes::unavailable(PathPresence::Unknown, ContentUnavailable::Unstable);
+        }
         Err(err) => return CapturedBytes::stat_failure(err),
     };
     let stat = match stat_at(&parent, &leaf) {
@@ -140,10 +149,18 @@ pub(crate) fn capture_bytes(root: &Path, rel: &Path, gitlink: bool, limit: u64) 
         return if entry_still_present() { CapturedBytes { presence, bytes: target } } else { unstable() };
     }
     if kind != PathKind::Regular {
-        return if entry_still_present() { CapturedBytes::unavailable(presence, ContentUnavailable::NotRegular) } else { unstable() };
+        return if entry_still_present() {
+            CapturedBytes::unavailable(presence, ContentUnavailable::NotRegular)
+        } else {
+            unstable()
+        };
     }
     let Ok(file) = open_at(parent.as_raw_fd(), &leaf, libc::O_RDONLY) else {
-        return if entry_still_present() { CapturedBytes::unavailable(presence, ContentUnavailable::Unreadable) } else { unstable() };
+        return if entry_still_present() {
+            CapturedBytes::unavailable(presence, ContentUnavailable::Unreadable)
+        } else {
+            unstable()
+        };
     };
     let Ok(before) = file.metadata() else { return unstable() };
     if !before.is_file() || before.dev() != stat.st_dev as u64 || before.ino() != stat.st_ino as u64 {

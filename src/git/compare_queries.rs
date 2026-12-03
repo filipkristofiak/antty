@@ -1,5 +1,5 @@
 use super::*;
-use crate::compare::{self, BlobFact, ComparisonEndpoint, Side, MAX_CAPTURE_BYTES};
+use crate::compare::{self, BlobFact, ComparisonEndpoint, MAX_CAPTURE_BYTES, Side};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -16,7 +16,10 @@ pub(super) struct CommitPairKey {
 }
 
 pub(super) fn compare(
-    cache: &mut QueryCache, checkout: CheckoutId, specs: [EndpointSpec; 2], nested: &[PathBuf],
+    cache: &mut QueryCache,
+    checkout: CheckoutId,
+    specs: [EndpointSpec; 2],
+    nested: &[PathBuf],
     watch: Option<&CaptureWatch>,
 ) -> Result<Arc<CompareResult>, String> {
     let root = &checkout.0;
@@ -48,14 +51,18 @@ pub(super) fn compare(
     let mut captures = [None, None];
     let mut endpoint = |i: usize, pin| -> Result<ComparisonEndpoint, String> {
         if let Some((label, commit)) = pin {
-            let (tree, entries) = load_tree(cache, root, layout.as_ref().expect("commit resolved in a checkout"), &commit)?;
+            let (tree, entries) =
+                load_tree(cache, root, layout.as_ref().expect("commit resolved in a checkout"), &commit)?;
             trees[i] = Some(entries);
             Ok(ComparisonEndpoint::Commit { checkout: checkout.clone(), label, commit, tree })
         } else {
             let capture = capture_worktree(checkout.clone(), nested, watch)?;
             let endpoint = ComparisonEndpoint::Capture {
-                checkout: checkout.clone(), id: capture.id, started_at: capture.started_at,
-                finished_at: capture.finished_at, context: EventContext::Unknown,
+                checkout: checkout.clone(),
+                id: capture.id,
+                started_at: capture.started_at,
+                finished_at: capture.finished_at,
+                context: EventContext::Unknown,
             };
             captures[i] = Some(Arc::new(capture));
             Ok(endpoint)
@@ -65,8 +72,11 @@ pub(super) fn compare(
     let a = endpoint(0, pa)?;
     let b = endpoint(1, pb)?;
     let side = |i: usize| Side {
-        entries: trees[i].as_deref().map(Vec::as_slice)
-            .or_else(|| captures[i].as_deref().map(|c| c.entries.as_slice())).unwrap(),
+        entries: trees[i]
+            .as_deref()
+            .map(Vec::as_slice)
+            .or_else(|| captures[i].as_deref().map(|c| c.entries.as_slice()))
+            .unwrap(),
         capture: captures[i].as_deref(),
     };
     let (sa, sb) = (side(0), side(1));
@@ -95,10 +105,22 @@ type Rename = (PathBuf, PathBuf, u8);
 
 fn git_renames(root: &Path, a: &Oid, b: &Oid) -> Result<Vec<Rename>, String> {
     let prefix = checkout_prefix(root)?;
-    let raw = require_git(root, &[
-        "diff-tree", "--no-commit-id", "-r", "--raw", "-z", "--no-ext-diff", "--no-textconv",
-        "--find-renames=50%", a.as_str(), b.as_str(), "--",
-    ])?;
+    let raw = require_git(
+        root,
+        &[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--raw",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--find-renames=50%",
+            a.as_str(),
+            b.as_str(),
+            "--",
+        ],
+    )?;
     let mut fields = raw.strip_suffix(&[0]).unwrap_or(&raw).split(|b| *b == 0);
     let mut result = Vec::new();
     while let Some(header) = fields.next() {
@@ -112,9 +134,13 @@ fn git_renames(root: &Path, a: &Oid, b: &Oid) -> Result<Vec<Rename>, String> {
             if *code != b'R' {
                 continue;
             }
-            let similarity: u8 = std::str::from_utf8(score).ok().and_then(|s| s.parse().ok())
-                .filter(|s| *s <= 100).ok_or("invalid Git rename similarity")?;
-            let rel = |bytes: &[u8]| Path::new(OsStr::from_bytes(bytes)).strip_prefix(&prefix).ok().map(Path::to_path_buf);
+            let similarity: u8 = std::str::from_utf8(score)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .filter(|s| *s <= 100)
+                .ok_or("invalid Git rename similarity")?;
+            let rel =
+                |bytes: &[u8]| Path::new(OsStr::from_bytes(bytes)).strip_prefix(&prefix).ok().map(Path::to_path_buf);
             if let (Some(src), Some(dst)) = (rel(src), rel(dst)) {
                 result.push((src, dst, similarity));
             }
@@ -148,14 +174,24 @@ impl EntryStamp {
         } else if meta.is_dir() {
             (PathKind::Directory, 0o040000)
         } else {
-            return Err(format!("Working tree manifest unavailable: unsupported entry {}", crate::tree::display_name(rel.as_os_str())));
+            return Err(format!(
+                "Working tree manifest unavailable: unsupported entry {}",
+                crate::tree::display_name(rel.as_os_str())
+            ));
         };
         // `rev-parse` in an uninitialized submodule would discover the parent repository.
         let gitlink = (kind == PathKind::Gitlink && worktree::git_layout(path).is_some())
-            .then(|| git_oid(path, &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"]).ok()).flatten();
+            .then(|| git_oid(path, &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"]).ok())
+            .flatten();
         Ok(Self {
-            kind, mode, dev: meta.dev(), ino: meta.ino(), size: meta.len(),
-            modified: (meta.mtime(), meta.mtime_nsec()), changed: (meta.ctime(), meta.ctime_nsec()), gitlink,
+            kind,
+            mode,
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            gitlink,
         })
     }
 }
@@ -168,7 +204,12 @@ pub(super) fn valid_relative(path: &Path) -> bool {
 
 /// Why a working-tree path is never captured: it belongs to a nested checkout or submodule, or
 /// is Git metadata.
-pub(super) fn outside_capture(root: &Path, rel: &Path, nested: &[PathBuf], gitlinks: &HashSet<&Path>) -> Option<&'static str> {
+pub(super) fn outside_capture(
+    root: &Path,
+    rel: &Path,
+    nested: &[PathBuf],
+    gitlinks: &HashSet<&Path>,
+) -> Option<&'static str> {
     if nested.iter().any(|r| r.strip_prefix(root).is_ok_and(|p| rel.starts_with(p))) {
         Some("inside a nested checkout")
     } else if rel.ancestors().skip(1).any(|p| gitlinks.contains(p)) {
@@ -220,16 +261,21 @@ fn manifest(root: &Path, state: &GitState, nested: &[PathBuf]) -> Result<Manifes
     // BTreeSet<PathBuf> visits a parent before its children. Never probe a child through
     // a missing or non-directory parent, including a tracked file replaced with a symlink.
     for rel in paths {
-        if rel.parent().is_some_and(|p| !p.as_os_str().is_empty()
-            && !entries.get(p).is_some_and(|e| e.kind == PathKind::Directory))
-        {
+        if rel.parent().is_some_and(|p| {
+            !p.as_os_str().is_empty() && !entries.get(p).is_some_and(|e| e.kind == PathKind::Directory)
+        }) {
             continue;
         }
         let path = root.join(&rel);
         let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(format!("Working tree manifest unavailable at {}: {err}", crate::tree::display_name(rel.as_os_str()))),
+            Err(err) => {
+                return Err(format!(
+                    "Working tree manifest unavailable at {}: {err}",
+                    crate::tree::display_name(rel.as_os_str())
+                ));
+            }
         };
         let stamp = EntryStamp::read(&path, &rel, &meta, gitlinks.contains(rel.as_path()))?;
         entries.insert(rel, stamp);
@@ -237,11 +283,20 @@ fn manifest(root: &Path, state: &GitState, nested: &[PathBuf]) -> Result<Manifes
     Ok(entries)
 }
 
-pub(super) fn capture_worktree(checkout: CheckoutId, nested: &[PathBuf], watch: Option<&CaptureWatch>) -> Result<WorkingCapture, String> {
+pub(super) fn capture_worktree(
+    checkout: CheckoutId,
+    nested: &[PathBuf],
+    watch: Option<&CaptureWatch>,
+) -> Result<WorkingCapture, String> {
     capture(checkout, nested, watch, || {})
 }
 
-fn capture(checkout: CheckoutId, nested: &[PathBuf], watch: Option<&CaptureWatch>, during: impl FnOnce()) -> Result<WorkingCapture, String> {
+fn capture(
+    checkout: CheckoutId,
+    nested: &[PathBuf],
+    watch: Option<&CaptureWatch>,
+    during: impl FnOnce(),
+) -> Result<WorkingCapture, String> {
     let root = &checkout.0;
     let stamp = || watch.and_then(|watch| watch.stamp(root));
     let watch_before = stamp();
@@ -260,10 +315,13 @@ fn capture(checkout: CheckoutId, nested: &[PathBuf], watch: Option<&CaptureWatch
     for (rel, entry) in ordered {
         let content = match entry.kind {
             PathKind::Directory => ContentRef::Unavailable(ContentUnavailable::NotRegular),
-            PathKind::Gitlink => entry.gitlink.clone().map_or_else(|| {
-                omitted += 1;
-                ContentRef::Unavailable(ContentUnavailable::NotCaptured)
-            }, ContentRef::Gitlink),
+            PathKind::Gitlink => entry.gitlink.clone().map_or_else(
+                || {
+                    omitted += 1;
+                    ContentRef::Unavailable(ContentUnavailable::NotCaptured)
+                },
+                ContentRef::Gitlink,
+            ),
             PathKind::Regular | PathKind::Symlink => {
                 let read = if capped {
                     Err(ContentUnavailable::NotCaptured)
@@ -296,7 +354,8 @@ fn capture(checkout: CheckoutId, nested: &[PathBuf], watch: Option<&CaptureWatch
         entries.push(TreeEntry { rel: rel.clone(), kind: entry.kind, mode: entry.mode, content });
     }
     let after = GitState::probe(root).map_err(|_| CAPTURE_CHANGED)?;
-    if before != after || manifest_before != manifest(root, &after, nested).map_err(|_| CAPTURE_CHANGED)?
+    if before != after
+        || manifest_before != manifest(root, &after, nested).map_err(|_| CAPTURE_CHANGED)?
         || watch_before != stamp()
     {
         return Err(CAPTURE_CHANGED.into());
@@ -315,8 +374,11 @@ struct Batch {
 impl Batch {
     fn start(root: &Path, mode: &str) -> Result<Self, String> {
         let mut child = git_command(root, &["cat-file", mode])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-            .spawn().map_err(|e| format!("Git cat-file unavailable: {e}"))?;
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Git cat-file unavailable: {e}"))?;
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
         Ok(Self { child, input, output, header: String::new() })
@@ -343,9 +405,11 @@ impl Batch {
         }
         let mut bytes = vec![0; expected as usize];
         let mut separator = [0];
-        self.output.read_exact(&mut bytes).and_then(|_| self.output.read_exact(&mut separator))
+        self.output
+            .read_exact(&mut bytes)
+            .and_then(|_| self.output.read_exact(&mut separator))
             .map_err(|e| format!("Git blob unavailable: {e}"))?;
-        if separator != [b'\n'] {
+        if separator != *b"\n" {
             return Err("invalid Git blob reply".into());
         }
         Ok(BlobFact::Bytes(bytes.into()))
@@ -367,15 +431,21 @@ pub(super) fn comparison_blobs(root: &Path, a: &Side<'_>, b: &Side<'_>) -> Resul
     };
     let captured_paths: HashSet<_> = capture.entries.iter().map(|e| e.rel.as_path()).collect();
     let commit_paths: HashSet<_> = commit.iter().map(|e| e.rel.as_path()).collect();
-    let added_sizes: HashSet<u64> = capture.entries.iter()
+    let added_sizes: HashSet<u64> = capture
+        .entries
+        .iter()
         .filter(|e| e.kind == PathKind::Regular && !commit_paths.contains(e.rel.as_path()))
-        .filter_map(|e| capture.bytes.get(&e.rel).map(|bytes| bytes.len() as u64)).collect();
+        .filter_map(|e| capture.bytes.get(&e.rel).map(|bytes| bytes.len() as u64))
+        .collect();
     let mut candidates: BTreeMap<&Oid, (HashSet<u64>, bool)> = BTreeMap::new();
     for entry in commit {
         let ContentRef::GitBlob { oid, .. } = &entry.content else { continue };
         if let Some(bytes) = capture.bytes.get(&entry.rel) {
             candidates.entry(oid).or_default().0.insert(bytes.len() as u64);
-        } else if entry.kind == PathKind::Regular && !captured_paths.contains(entry.rel.as_path()) && !added_sizes.is_empty() {
+        } else if entry.kind == PathKind::Regular
+            && !captured_paths.contains(entry.rel.as_path())
+            && !added_sizes.is_empty()
+        {
             candidates.entry(oid).or_default().1 = true;
         }
     }
@@ -388,8 +458,11 @@ pub(super) fn comparison_blobs(root: &Path, a: &Side<'_>, b: &Side<'_>) -> Resul
     let mut remaining = BLOB_CACHE_BYTES;
     for (oid, (same_path_sizes, rename)) in candidates {
         let fact = match sizes.size(oid)? {
-            Some(size) if size <= snapshot::MAX_SNAPSHOT_BYTES && size <= remaining as u64
-                && (same_path_sizes.contains(&size) || (rename && added_sizes.contains(&size))) => {
+            Some(size)
+                if size <= snapshot::MAX_SNAPSHOT_BYTES
+                    && size <= remaining as u64
+                    && (same_path_sizes.contains(&size) || (rename && added_sizes.contains(&size))) =>
+            {
                 if content.is_none() {
                     content = Some(Batch::start(root, "--batch")?);
                 }
@@ -406,13 +479,19 @@ pub(super) fn comparison_blobs(root: &Path, a: &Side<'_>, b: &Side<'_>) -> Resul
 
 /// Content of one typed variant: a bounded Git blob or symlink target, retained capture bytes,
 /// or why there is none. Never reads the live path.
-pub(super) fn entry_content(cache: &mut QueryCache, entry: Option<&TreeEntry>, capture: Option<&WorkingCapture>) -> Arc<ContentState> {
+pub(super) fn entry_content(
+    cache: &mut QueryCache,
+    entry: Option<&TreeEntry>,
+    capture: Option<&WorkingCapture>,
+) -> Arc<ContentState> {
     let Some(entry) = entry else { return Arc::new(ContentState::Absent) };
     match &entry.content {
         ContentRef::GitBlob { repo, oid } if entry.kind == PathKind::Symlink => {
             let target = Batch::start(repo, "--batch-check").and_then(|mut batch| batch.size(oid)).and_then(|size| {
                 let size = size.ok_or("missing Git symlink target")?;
-                if size > snapshot::MAX_SNAPSHOT_BYTES { return Ok(ContentState::Unavailable(ContentUnavailable::TooLarge)); }
+                if size > snapshot::MAX_SNAPSHOT_BYTES {
+                    return Ok(ContentState::Unavailable(ContentUnavailable::TooLarge));
+                }
                 let BlobFact::Bytes(bytes) = Batch::start(repo, "--batch")?.bytes(oid, size)? else { unreachable!() };
                 Ok(ContentState::Text(crate::tree::display_name(OsStr::from_bytes(&bytes)).into()))
             });
@@ -422,13 +501,19 @@ pub(super) fn entry_content(cache: &mut QueryCache, entry: Option<&TreeEntry>, c
             Ok(GitAnswer::Content(content)) => content,
             _ => Arc::new(ContentState::Unavailable(ContentUnavailable::Unreadable)),
         },
-        ContentRef::Capture { .. } => Arc::new(capture.map_or(ContentState::Unavailable(ContentUnavailable::NotCaptured), |c| c.content(entry))),
+        ContentRef::Capture { .. } => {
+            Arc::new(capture.map_or(ContentState::Unavailable(ContentUnavailable::NotCaptured), |c| c.content(entry)))
+        }
         ContentRef::Unavailable(reason) => Arc::new(ContentState::Unavailable(*reason)),
         _ => Arc::new(ContentState::Unavailable(ContentUnavailable::NotRegular)),
     }
 }
 
-pub(super) fn inspect_pair(cache: &mut QueryCache, result: &CompareResult, row: usize) -> Result<compare::PairContent, String> {
+pub(super) fn inspect_pair(
+    cache: &mut QueryCache,
+    result: &CompareResult,
+    row: usize,
+) -> Result<compare::PairContent, String> {
     let relation = result.relations.get(row).ok_or("no comparison row selected")?;
     let a = entry_content(cache, relation.a.as_ref(), result.captures[0].as_deref());
     let b = entry_content(cache, relation.b.as_ref(), result.captures[1].as_deref());

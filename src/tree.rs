@@ -170,7 +170,14 @@ impl Trie {
     /// Emit this trie's children as `Node`s (recursively), sorted dirs-first then
     /// case-insensitively by name. Returns the emitted children's indices. FILES keys join raw
     /// path components; other forests key on `/`-joined segment text (segments may be rooted).
-    fn emit(&self, owner: &Owner, path: &Path, depth: usize, parent: Option<usize>, nodes: &mut Vec<Node>) -> Vec<usize> {
+    fn emit(
+        &self,
+        owner: &Owner,
+        path: &Path,
+        depth: usize,
+        parent: Option<usize>,
+        nodes: &mut Vec<Node>,
+    ) -> Vec<usize> {
         self.emit_at(owner, path, "", depth, parent, nodes)
     }
 
@@ -340,7 +347,10 @@ fn segments(model: &Model, e: &FileEvent) -> Vec<OsString> {
 
 /// A recorded change that leaves the path absent.
 fn removes(e: &FileEvent) -> bool {
-    matches!(e.detail, EventDetail::Removed | EventDetail::Moved { .. } | EventDetail::Fs { change: FsChange::Removed, .. })
+    matches!(
+        e.detail,
+        EventDetail::Removed | EventDetail::Moved { .. } | EventDetail::Fs { change: FsChange::Removed, .. }
+    )
 }
 
 /// The row kind for an event, given the kind its path has in the shape source. Text content or
@@ -348,8 +358,9 @@ fn removes(e: &FileEvent) -> bool {
 /// gets its own regular-file row. A symlink shape keeps writes made through it.
 fn event_kind(e: &FileEvent, shape: Option<PathKind>) -> PathKind {
     let text = |s: &ContentState| matches!(s, ContentState::Text(_));
-    let file_evidence = matches!(e.detail, EventDetail::Written { .. } | EventDetail::Diff(_) | EventDetail::Fs { diff: Some(_), .. })
-        || e.content.as_ref().is_some_and(|c| text(&c.after) || c.before.as_ref().is_some_and(text));
+    let file_evidence =
+        matches!(e.detail, EventDetail::Written { .. } | EventDetail::Diff(_) | EventDetail::Fs { diff: Some(_), .. })
+            || e.content.as_ref().is_some_and(|c| text(&c.after) || c.before.as_ref().is_some_and(text));
     match shape {
         Some(PathKind::Directory | PathKind::Gitlink) if file_evidence => PathKind::Regular,
         Some(kind) => kind,
@@ -817,7 +828,12 @@ pub fn auto_open_nodes(
 /// `Row::Node` (a file, or a dir via its aggregated descendant `events`), every visible
 /// participant with an event on it plus that participant's session Main, so a collapsed
 /// session row still shows the touch. Any other row, or none, marks nothing.
-pub fn touching_participants(model: &Model, tree: &Tree, projection: &ActivityProjection, row: Option<Row>) -> Vec<bool> {
+pub fn touching_participants(
+    model: &Model,
+    tree: &Tree,
+    projection: &ActivityProjection,
+    row: Option<Row>,
+) -> Vec<bool> {
     let mut touched = vec![false; model.participants.len()];
     let Some(Row::Node(idx)) = row else { return touched };
     for &i in &tree.nodes[idx].events {
@@ -917,8 +933,12 @@ pub fn build_rows(model: &Model, tree: &Tree, projection: &ActivityProjection, s
         let named = tree.branches.named_count();
         let shown = if state.all_branches { named } else { named.min(LANE_LIMIT) };
         rows.extend((0..shown).map(Row::Branch));
-        if shown < named { rows.push(Row::BranchFold); }
-        if named < tree.branches.lanes.len() { rows.push(Row::Branch(named)); }
+        if shown < named {
+            rows.push(Row::BranchFold);
+        }
+        if named < tree.branches.lanes.len() {
+            rows.push(Row::Branch(named));
+        }
     }
 
     rows.push(Row::Section("participants"));
@@ -985,10 +1005,10 @@ pub fn build_rows(model: &Model, tree: &Tree, projection: &ActivityProjection, s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{EventDetail, ParticipantKind, Session, TouchKind, TouchSource};
-    use std::fs;
     use crate::git::{ContentRef, TreeEntry};
+    use crate::model::{EventDetail, ParticipantKind, Session, TouchKind, TouchSource};
     use crate::projection::ActivityProjection;
+    use std::fs;
 
     fn all(model: &Model) -> ActivityProjection {
         ActivityProjection::unrestricted(model)
@@ -1150,11 +1170,15 @@ mod tests {
             content: ContentRef::Unavailable(crate::context::ContentUnavailable::NotCaptured),
         };
         let entries = [entry("src", PathKind::Directory), entry("src/old.rs", PathKind::Regular)];
-        let tree = Tree::build(&model, FilesView::Merged, &all(&model), FilesSource::Pinned { root: 0, entries: &entries });
+        let tree =
+            Tree::build(&model, FilesView::Merged, &all(&model), FilesSource::Pinned { root: 0, entries: &entries });
         let new = &tree.nodes[tree.find_by_key(&in_root(&model, 0, "src/new.rs", PathKind::Regular)).unwrap()];
         assert!(new.activity_only && !new.removed);
         assert!(tree.find_by_key(&in_root(&model, 0, "src/old.rs", PathKind::Regular)).is_some());
-        assert!(tree.find_by_key(&in_root(&model, 0, "Cargo.toml", PathKind::Regular)).is_none(), "the working shape is replaced");
+        assert!(
+            tree.find_by_key(&in_root(&model, 0, "Cargo.toml", PathKind::Regular)).is_none(),
+            "the working shape is replaced"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1172,7 +1196,8 @@ mod tests {
             content: ContentRef::Unavailable(crate::context::ContentUnavailable::NotCaptured),
         };
         let entries = [entry("config", PathKind::Directory), entry("config/settings.toml", PathKind::Regular)];
-        let tree = Tree::build(&model, FilesView::Merged, &all(&model), FilesSource::Pinned { root: 0, entries: &entries });
+        let tree =
+            Tree::build(&model, FilesView::Merged, &all(&model), FilesSource::Pinned { root: 0, entries: &entries });
         let file = &tree.nodes[tree.find_by_key(&in_root(&model, 0, "config", PathKind::Regular)).unwrap()];
         let dir = &tree.nodes[tree.find_by_key(&in_root(&model, 0, "config", PathKind::Directory)).unwrap()];
         assert_eq!(file.events, vec![0], "written text belongs to a file, not the pinned directory");
@@ -1194,12 +1219,26 @@ mod tests {
             mode: 0o100644,
             content: ContentRef::Unavailable(crate::context::ContentUnavailable::NotCaptured),
         }];
-        let pinned = Tree::build(&model, FilesView::Separate, &all(&model), FilesSource::Pinned { root: 0, entries: &entries });
-        assert!(pinned.find_by_key(&in_root(&model, 1, "today.txt", PathKind::Regular)).is_some(), "a pin keeps other checkouts live");
-        let historical = Tree::build(&model, FilesView::Separate, &all(&model), FilesSource::Historical { root: 0, entries: &entries });
+        let pinned =
+            Tree::build(&model, FilesView::Separate, &all(&model), FilesSource::Pinned { root: 0, entries: &entries });
+        assert!(
+            pinned.find_by_key(&in_root(&model, 1, "today.txt", PathKind::Regular)).is_some(),
+            "a pin keeps other checkouts live"
+        );
+        let historical = Tree::build(
+            &model,
+            FilesView::Separate,
+            &all(&model),
+            FilesSource::Historical { root: 0, entries: &entries },
+        );
         assert!(historical.find_by_key(&in_root(&model, 0, "src/old.rs", PathKind::Regular)).is_some());
-        assert!(historical.nodes.iter().all(|n| !matches!(&n.key, NodeKey::File { owner: FileOwner::Checkout(c), .. } if c.0 == b)),
-            "no row of today's other checkout in a historical view");
+        assert!(
+            historical
+                .nodes
+                .iter()
+                .all(|n| !matches!(&n.key, NodeKey::File { owner: FileOwner::Checkout(c), .. } if c.0 == b)),
+            "no row of today's other checkout in a historical view"
+        );
         assert_eq!(historical.files.len(), 1, "only the historical checkout's group");
         fs::remove_dir_all(a).unwrap();
         fs::remove_dir_all(b).unwrap();

@@ -441,7 +441,11 @@ pub fn run(terminal: &mut ratatui::DefaultTerminal, inv: &Invocation) -> std::io
     leave_tui()?;
     if inv.stdin.is_some() {
         // An earlier pager's output would stay above this one: one diff at a time.
-        crossterm::execute!(stdout(), crossterm::terminal::Clear(crossterm::terminal::ClearType::All), crossterm::cursor::MoveTo(0, 0))?;
+        crossterm::execute!(
+            stdout(),
+            crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
+            crossterm::cursor::MoveTo(0, 0)
+        )?;
     }
     let result = match &inv.stdin {
         None => Command::new(&inv.program).args(&inv.args).status(),
@@ -685,11 +689,7 @@ pub fn append_stats_chart(lines: &mut Vec<Line<'static>>, area: Rect, stats: &cr
 
 pub fn stats_block(title: &str, hide_hint: bool) -> Block<'_> {
     let block = Block::default().borders(Borders::ALL).title(title);
-    if hide_hint {
-        block.title(Line::from(" i hide ").right_aligned())
-    } else {
-        block
-    }
+    if hide_hint { block.title(Line::from(" i hide ").right_aligned()) } else { block }
 }
 
 pub fn render_stats_panel(f: &mut Frame, area: Rect, view: &StatsView, hide_hint: bool) {
@@ -857,14 +857,21 @@ mod tests {
         assert_eq!(colors, [Some(Color::Red), Some(Color::Blue), Some(Color::DarkGray)]);
         assert!(ordered_bar_lines(&[], 20, 4).is_empty());
         let third = 7.0 / 3.0;
-        let summary = [Bar { label: "o".into(), value: third, text: "2.3".into(), note: " (7)".into(), color: Color::DarkGray }];
+        let summary =
+            [Bar { label: "o".into(), value: third, text: "2.3".into(), note: " (7)".into(), color: Color::DarkGray }];
         let line = ordered_bar_lines(&summary, 24, 4)[0].to_string();
         assert_eq!(line, format!("o {} 2.3 (7)", "█".repeat(14)), "a fractional maximum fills exactly the bar width");
     }
 
     #[test]
     fn ordered_bar_lines_keep_colliding_labels_apart() {
-        let bar = |label: &str| Bar { label: label.into(), value: 1.0, text: "1".into(), note: String::new(), color: Color::Red };
+        let bar = |label: &str| Bar {
+            label: label.into(),
+            value: 1.0,
+            text: "1".into(),
+            note: String::new(),
+            color: Color::Red,
+        };
         let lines = ordered_bar_lines(&[bar("Session bars avg"), bar("Session bars"), bar("Other session")], 30, 10);
         let labels: Vec<_> = lines.iter().map(|line| line.spans[0].content.trim_end().to_owned()).collect();
         assert_eq!(labels, ["Sessi… avg", "Sessi…bars", "Other ses…"]);

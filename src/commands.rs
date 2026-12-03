@@ -268,7 +268,9 @@ impl App {
         }
         let (entries, revision, missing) = match (&self.spec.history, &self.history, &self.spec.source) {
             (Some(spec), state, _) => {
-                let Some(shown) = state.as_ref().filter(|state| state.current(spec)).and_then(|state| state.shown.as_ref()) else {
+                let Some(shown) =
+                    state.as_ref().filter(|state| state.current(spec)).and_then(|state| state.shown.as_ref())
+                else {
                     self.ui.flash = Some("no current recorded state; :edit-live opens the live file".into());
                     return;
                 };
@@ -314,15 +316,21 @@ impl App {
         };
         let query = matches!(load, ContentLoad::Loading).then(|| entry.content.clone());
         self.ui.content = Some(ContentView {
-            root, rel: entry.rel.clone(), kind: entry.kind, title: title.clone(), load, origin, scroll: 0, back: self.ui.mode,
+            root,
+            rel: entry.rel.clone(),
+            kind: entry.kind,
+            title: title.clone(),
+            load,
+            origin,
+            scroll: 0,
+            back: self.ui.mode,
         });
         self.ui.mode = Mode::Content;
-        if let Some(content) = query {
-            if !self.send_git(|request_id| GitRequest::LoadContent { request_id, content }, GitOp::Content(title))
-                && let Some(view) = self.ui.content.as_mut()
-            {
-                view.load = ContentLoad::Failed("Git queries unavailable".into());
-            }
+        if let Some(content) = query
+            && !self.send_git(|request_id| GitRequest::LoadContent { request_id, content }, GitOp::Content(title))
+            && let Some(view) = self.ui.content.as_mut()
+        {
+            view.load = ContentLoad::Failed("Git queries unavailable".into());
         }
     }
 
@@ -343,7 +351,11 @@ impl App {
                 let view = self.ui.content.as_ref().ok_or("no file selected")?;
                 Ok((view.root, view.rel.clone()))
             }
-            Mode::CompareDetail => self.ui.compare.as_ref().and_then(|state| state.target())
+            Mode::CompareDetail => self
+                .ui
+                .compare
+                .as_ref()
+                .and_then(|state| state.target())
                 .ok_or_else(|| "select a regular endpoint file with h/l".into()),
             Mode::Compare | Mode::Moves => Err("inspect an endpoint or select a file event first".into()),
             Mode::Detail | Mode::Diff => {
@@ -368,14 +380,19 @@ impl App {
                         Ok((self.pinned_root().ok_or("checkout unavailable")?, rel.clone()))
                     }
                     NodeKey::File { owner: FileOwner::Merged, rel, .. } => {
-                        let live: Vec<usize> =
-                            (0..self.model.roots.len()).filter(|&i| live_file(&self.model.roots[i].path, rel).is_ok()).collect();
+                        let live: Vec<usize> = (0..self.model.roots.len())
+                            .filter(|&i| live_file(&self.model.roots[i].path, rel).is_ok())
+                            .collect();
                         match live.as_slice() {
                             [root] => Ok((*root, rel.clone())),
                             [] => Err(format!("no live file at {}", rel.display())),
                             several => Err(format!(
                                 "ambiguous: live in {}; press w to choose a checkout",
-                                several.iter().map(|&i| self.model.roots[i].label.as_str()).collect::<Vec<_>>().join(", ")
+                                several
+                                    .iter()
+                                    .map(|&i| self.model.roots[i].label.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
                             )),
                         }
                     }

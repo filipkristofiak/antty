@@ -50,9 +50,12 @@ impl ContextPicker {
             expanded.insert((root, None));
             expanded.insert((root, Some(ref_label(&c.head).unwrap_or_default())));
         }
-        let mut picker = ContextPicker { purpose, selected: 0, expanded, counts: antty::projection::context_counts(model) };
-        picker.selected =
-            rows(model, &picker, scope).iter().position(|r| is_applied(model, purpose, &r.entry, scope, target)).unwrap_or(0);
+        let mut picker =
+            ContextPicker { purpose, selected: 0, expanded, counts: antty::projection::context_counts(model) };
+        picker.selected = rows(model, &picker, scope)
+            .iter()
+            .position(|r| is_applied(model, purpose, &r.entry, scope, target))
+            .unwrap_or(0);
         picker
     }
 }
@@ -62,8 +65,14 @@ pub enum ContextEntry {
     All,
     Checkout(usize),
     /// `None`: detached or non-Git intervals, which have no ref to scope by.
-    Ref { root: usize, full_ref: Option<String> },
-    Interval { root: usize, id: ContextId },
+    Ref {
+        root: usize,
+        full_ref: Option<String>,
+    },
+    Interval {
+        root: usize,
+        id: ContextId,
+    },
     Outside,
     Unknown,
 }
@@ -93,11 +102,21 @@ pub fn rows(model: &Model, picker: &ContextPicker, current: &ActivityScope) -> V
     let mut rows = Vec::new();
     if picker.purpose == PickerPurpose::Scope {
         let total = picker.counts.values().sum();
-        rows.push(PickerRow { depth: 0, entry: ContextEntry::All, label: "All activity".into(), count: Some(total), group: None });
+        rows.push(PickerRow {
+            depth: 0,
+            entry: ContextEntry::All,
+            label: "All activity".into(),
+            count: Some(total),
+            group: None,
+        });
     }
     for (root, checkout) in model.roots.iter().enumerate() {
-        let mut contexts: Vec<_> =
-            model.context_history.contexts.values().filter(|c| model.checkout_root(&c.checkout) == Some(root)).collect();
+        let mut contexts: Vec<_> = model
+            .context_history
+            .contexts
+            .values()
+            .filter(|c| model.checkout_root(&c.checkout) == Some(root))
+            .collect();
         contexts.sort_by_key(|c| (c.first_observed, c.id));
         let group = (root, None);
         let open = picker.purpose == PickerPurpose::Scope && picker.expanded.contains(&group);
@@ -111,7 +130,16 @@ pub fn rows(model: &Model, picker: &ContextPicker, current: &ActivityScope) -> V
         rows.push(PickerRow {
             depth: 0,
             entry: ContextEntry::Checkout(root),
-            label: format!("{}{label}", if !expandable { "  " } else if open { "▾ " } else { "▸ " }),
+            label: format!(
+                "{}{label}",
+                if !expandable {
+                    "  "
+                } else if open {
+                    "▾ "
+                } else {
+                    "▸ "
+                }
+            ),
             count: (picker.purpose == PickerPurpose::Scope).then_some(total),
             group: expandable.then_some(group),
         });
@@ -155,7 +183,10 @@ pub fn rows(model: &Model, picker: &ContextPicker, current: &ActivityScope) -> V
     }
     if picker.purpose == PickerPurpose::Scope {
         if !matches!(current, ActivityScope::All | ActivityScope::Unknown) {
-            let base = match current { ActivityScope::Outside(base) => base, scope => scope };
+            let base = match current {
+                ActivityScope::Outside(base) => base,
+                scope => scope,
+            };
             let outside = model
                 .context_history
                 .contexts
@@ -186,7 +217,13 @@ pub fn rows(model: &Model, picker: &ContextPicker, current: &ActivityScope) -> V
 
 /// Whether `entry` is what the picker would leave unchanged: the applied scope, or the current
 /// target checkout when choosing a checkout.
-pub fn is_applied(model: &Model, purpose: PickerPurpose, entry: &ContextEntry, scope: &ActivityScope, target: usize) -> bool {
+pub fn is_applied(
+    model: &Model,
+    purpose: PickerPurpose,
+    entry: &ContextEntry,
+    scope: &ActivityScope,
+    target: usize,
+) -> bool {
     match (purpose, entry, scope) {
         (PickerPurpose::Checkout, ContextEntry::Checkout(root), _) => *root == target,
         (PickerPurpose::Checkout, ..) => false,
@@ -245,7 +282,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         .collect();
     let mut state = ListState::default();
     state.select((!rows.is_empty()).then(|| picker.selected.min(rows.len() - 1)));
-    let list =
-        List::new(items).highlight_style(Style::default().bg(SELECTED_BG).fg(HIGHLIGHT_FG).add_modifier(Modifier::BOLD));
+    let list = List::new(items)
+        .highlight_style(Style::default().bg(SELECTED_BG).fg(HIGHLIGHT_FG).add_modifier(Modifier::BOLD));
     f.render_stateful_widget(list, inner, &mut state);
 }

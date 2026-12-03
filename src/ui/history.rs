@@ -34,6 +34,9 @@ pub struct Saved {
     pub selection: Option<NodeKey>,
 }
 
+/// A committed tree, or why it could not be loaded.
+pub type TreeLoad = Result<Arc<Vec<TreeEntry>>, String>;
+
 pub struct HistoryState {
     /// The projection on screen; it may trail the requested instant while a tree loads.
     pub shown: Option<HistoricalProjection>,
@@ -42,7 +45,7 @@ pub struct HistoryState {
     pub pending: Option<(u64, CheckoutId, Oid)>,
     /// Recently loaded committed trees (or their failures) by (checkout, commit), so scrubbing
     /// reuses them and a missing object is not requested again on every step.
-    pub trees: Vec<((CheckoutId, Oid), Result<Arc<Vec<TreeEntry>>, String>)>,
+    pub trees: Vec<((CheckoutId, Oid), TreeLoad)>,
     pub saved: Saved,
     /// The selection a still-loading shape could not place, and the row it fell back to; once
     /// the requested tree arrives it is restored, unless the user moved off the fallback.
@@ -53,7 +56,8 @@ impl HistoryState {
     /// The shown projection is the requested one (a tree may still be loading for a newer
     /// instant or another checkout).
     pub fn current(&self, spec: &HistoricalSpec) -> bool {
-        self.shown.as_ref().is_some_and(|p| p.at == spec.at && p.checkout == spec.checkout) && !matches!(self.base, Base::Pending)
+        self.shown.as_ref().is_some_and(|p| p.at == spec.at && p.checkout == spec.checkout)
+            && !matches!(self.base, Base::Pending)
     }
 }
 
@@ -104,8 +108,9 @@ pub(super) fn interval(start: Ts, end: Ts) -> String {
 pub fn strip_lines(app: &AppRef) -> Option<[String; 2]> {
     let (spec, state) = (app.spec.history.as_ref()?, app.history?);
     let label = app.model.checkout_root(&spec.checkout).map_or("checkout", |i| app.model.roots[i].label.as_str());
-    let context = app.model.checkout_root(&spec.checkout)
-        .map_or(EventContext::Unknown, |root| app.model.resolve_context(root, spec.at, spec.at, antty::context::TimeEvidence::Recorded));
+    let context = app.model.checkout_root(&spec.checkout).map_or(EventContext::Unknown, |root| {
+        app.model.resolve_context(root, spec.at, spec.at, antty::context::TimeEvidence::Recorded)
+    });
     let first = format!("{label} @ {} · read-only · {}", stamp(spec.at), head_text(app.model, context));
     let second = match (&state.base, &state.shown) {
         (Base::Pending, Some(shown)) if shown.at != spec.at => {
@@ -148,7 +153,11 @@ pub struct CoverageItem {
 pub fn coverage(model: &Model, checkout: &CheckoutId) -> Vec<CoverageItem> {
     let root = model.checkout_root(checkout);
     let here = |c: &CheckoutId| root.is_some() && model.checkout_root(c) == root;
-    let mut items: Vec<CoverageItem> = model.context_history.contexts.values().filter(|c| here(&c.checkout))
+    let mut items: Vec<CoverageItem> = model
+        .context_history
+        .contexts
+        .values()
+        .filter(|c| here(&c.checkout))
         .map(|c| {
             let head = head_text(model, EventContext::Observed(c.id));
             CoverageItem {
@@ -161,31 +170,44 @@ pub fn coverage(model: &Model, checkout: &CheckoutId) -> Vec<CoverageItem> {
             }
         })
         .collect();
-    items.extend(model.context_history.transitions.iter().enumerate().filter(|(_, t)| here(&t.checkout) && t.earliest < t.latest)
-        .map(|(index, t)| CoverageItem {
-            start: t.earliest,
-            end: t.latest,
-            observed_context: None,
-            short: "checkout changing".into(),
-            long: if branch_switch(model, t).is_some() {
-                let (a, b) = if t.earliest.with_timezone(&chrono::Local).date_naive() == t.latest.with_timezone(&chrono::Local).date_naive() {
-                    (hms(t.earliest), hms(t.latest))
-                } else { (stamp(t.earliest), stamp(t.latest)) };
-                format!("checkout changing · switch happened between {a} and {b} (bounds, not an exact time)")
-            } else {
-                format!("checkout-state transition · {} (bounds, not an exact time)", interval(t.earliest, t.latest))
-            },
-            transition: Some(index),
-        }));
-    items.extend(model.context_history.gaps.iter().filter(|g| here(&g.checkout))
-        .map(|g| CoverageItem {
-            start: g.start,
-            end: g.end.unwrap_or(g.start),
-            observed_context: None,
-            short: "coverage gap".into(),
-            long: format!("coverage gap from {} · {}", hms(g.start), g.reason),
-            transition: None,
-        }));
+    items.extend(
+        model
+            .context_history
+            .transitions
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| here(&t.checkout) && t.earliest < t.latest)
+            .map(|(index, t)| CoverageItem {
+                start: t.earliest,
+                end: t.latest,
+                observed_context: None,
+                short: "checkout changing".into(),
+                long: if branch_switch(model, t).is_some() {
+                    let (a, b) = if t.earliest.with_timezone(&chrono::Local).date_naive()
+                        == t.latest.with_timezone(&chrono::Local).date_naive()
+                    {
+                        (hms(t.earliest), hms(t.latest))
+                    } else {
+                        (stamp(t.earliest), stamp(t.latest))
+                    };
+                    format!("checkout changing · switch happened between {a} and {b} (bounds, not an exact time)")
+                } else {
+                    format!(
+                        "checkout-state transition · {} (bounds, not an exact time)",
+                        interval(t.earliest, t.latest)
+                    )
+                },
+                transition: Some(index),
+            }),
+    );
+    items.extend(model.context_history.gaps.iter().filter(|g| here(&g.checkout)).map(|g| CoverageItem {
+        start: g.start,
+        end: g.end.unwrap_or(g.start),
+        observed_context: None,
+        short: "coverage gap".into(),
+        long: format!("coverage gap from {} · {}", hms(g.start), g.reason),
+        transition: None,
+    }));
     items.sort_by_key(|i| (i.start, i.end));
     items
 }
@@ -197,13 +219,18 @@ pub(super) fn lane_cells(app: &AppRef, checkout: &CheckoutId, columns: &[Column]
     let Some(root) = app.model.checkout_root(checkout) else { return marks };
     let history = &app.model.context_history;
     let here = |c: &CheckoutId| app.model.checkout_root(c) == Some(root);
-    let times: Vec<_> = columns.iter().enumerate().filter_map(|(col, column)| match *column {
-        Column::Time { start, end } => Some((col, start, end)),
-        _ => None,
-    }).collect();
+    let times: Vec<_> = columns
+        .iter()
+        .enumerate()
+        .filter_map(|(col, column)| match *column {
+            Column::Time { start, end } => Some((col, start, end)),
+            _ => None,
+        })
+        .collect();
     let hits = |first, last: Option<Ts>, inclusive| {
         let from = times.partition_point(|&(_, _, end)| end <= first);
-        let to = times.partition_point(|&(_, start, _)| last.is_none_or(|last| start < last || (inclusive && start == last)));
+        let to = times
+            .partition_point(|&(_, start, _)| last.is_none_or(|last| start < last || (inclusive && start == last)));
         times[from..from.max(to)].iter().map(|&(col, _, _)| col)
     };
     let root_key = (app.ui.files_view == antty::tree::FilesView::Separate).then_some(root);
@@ -221,11 +248,17 @@ pub(super) fn lane_cells(app: &AppRef, checkout: &CheckoutId, columns: &[Column]
         }
     }
     for t in history.transitions.iter().filter(|t| here(&t.checkout) && t.earliest < t.latest) {
-        if !antty::branches::valid_transition(app.model, t) { continue; }
-        for col in hits(t.earliest, Some(t.latest), false) { marks[col] = ('░', Some(Color::DarkGray)); }
+        if !antty::branches::valid_transition(app.model, t) {
+            continue;
+        }
+        for col in hits(t.earliest, Some(t.latest), false) {
+            marks[col] = ('░', Some(Color::DarkGray));
+        }
     }
     for g in history.gaps.iter().filter(|g| here(&g.checkout) && g.end.is_none_or(|end| g.start < end)) {
-        for col in hits(g.start, g.end, false) { marks[col] = ('▒', Some(Color::DarkGray)); }
+        for col in hits(g.start, g.end, false) {
+            marks[col] = ('▒', Some(Color::DarkGray));
+        }
     }
     marks
 }

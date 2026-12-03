@@ -530,13 +530,19 @@ pub(crate) fn push_shell(model: &mut Model, call: ShellCall<'_>) {
                     numbered = format!("{} #{inline}", call.label);
                     numbered.trim()
                 };
-                let rel = model.sessions[s]
-                    .file
-                    .with_extension("")
-                    .join("shell")
-                    .join(session_cell_name(label, ext, call.operation.start));
+                let rel = model.sessions[s].file.with_extension("").join("shell").join(session_cell_name(
+                    label,
+                    ext,
+                    call.operation.start,
+                ));
                 let after = full_text(Some(&body));
-                ("inline", Scope::Session(s), rel, write_detail(&after, None), Some(ContentFacts { before: None, after }))
+                (
+                    "inline",
+                    Scope::Session(s),
+                    rel,
+                    write_detail(&after, None),
+                    Some(ContentFacts { before: None, after }),
+                )
             }
         };
         let mut event = call.operation.event(rel, scope, TouchKind::Write, TouchSource::Tool(source.into()), detail);

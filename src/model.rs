@@ -370,14 +370,22 @@ impl Model {
     }
 
     pub fn record_tool_call(
-        &mut self, who: ParticipantId, id: &str, tool: &str, start: Ts, time_evidence: TimeEvidence,
+        &mut self,
+        who: ParticipantId,
+        id: &str,
+        tool: &str,
+        start: Ts,
+        time_evidence: TimeEvidence,
         cwd: Option<PathBuf>,
     ) {
         if tool.is_empty() {
             return;
         }
         let call = self.tool_calls.entry((who.0, id.to_owned())).or_insert_with(|| ToolCall {
-            tool: tool.to_owned(), start, time_evidence, cwd: cwd.clone(),
+            tool: tool.to_owned(),
+            start,
+            time_evidence,
+            cwd: cwd.clone(),
         });
         // Recorded evidence replaces a fallback start; the first recorded start stays authoritative.
         if time_evidence == TimeEvidence::Recorded && call.time_evidence == TimeEvidence::Fallback {
@@ -389,13 +397,25 @@ impl Model {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn open_window(
-        &mut self, who: ParticipantId, id: &str, tool: String, start: Ts, input: String,
-        time_evidence: TimeEvidence, cwd: Option<PathBuf>,
+        &mut self,
+        who: ParticipantId,
+        id: &str,
+        tool: String,
+        start: Ts,
+        input: String,
+        time_evidence: TimeEvidence,
+        cwd: Option<PathBuf>,
     ) {
         if self.window_keys.insert((who.0, id.to_owned())) {
             self.tool_windows.push(ToolWindow {
-                who, tool_call_id: id.to_owned(), start, end: None, time_evidence, cwd,
+                who,
+                tool_call_id: id.to_owned(),
+                start,
+                end: None,
+                time_evidence,
+                cwd,
             });
         }
         self.record_call(who, id, tool, input);
@@ -416,7 +436,8 @@ impl Model {
 
     /// The harness whose session directory holds `log`; the most specific directory wins.
     pub fn harness_of(&self, log: &Path) -> Option<crate::sessions::Harness> {
-        self.harness_roots.iter()
+        self.harness_roots
+            .iter()
             .filter(|(_, root)| !root.as_os_str().is_empty() && log.starts_with(root))
             .max_by_key(|(_, root)| root.components().count())
             .map(|(harness, _)| *harness)
@@ -679,10 +700,7 @@ impl Model {
         let content = event.content.as_ref()?.after.clone();
         (event.end >= event.start
             && (event.time_evidence == TimeEvidence::Recorded || !matches!(event.scope, Scope::Project(_))))
-        .then(|| BaselineSample {
-            origin: SampleOrigin::Transcript(event.who, event.tool_call_id.clone()),
-            content,
-        })
+        .then(|| BaselineSample { origin: SampleOrigin::Transcript(event.who, event.tool_call_id.clone()), content })
     }
 
     fn record_result(&mut self, index: usize) {
@@ -751,9 +769,9 @@ impl Model {
         for i in 0..self.events.len() {
             let e = &self.events[i];
             if Self::transcript(e) {
-                let context = self.event_root(e).map_or(EventContext::Unknown, |root| {
-                    self.resolve_context(root, e.start, e.end, e.time_evidence)
-                });
+                let context = self
+                    .event_root(e)
+                    .map_or(EventContext::Unknown, |root| self.resolve_context(root, e.start, e.end, e.time_evidence));
                 self.events[i].context = context;
                 self.record_result(i);
             }
@@ -785,9 +803,12 @@ impl Model {
             }
         }
         for gap in &batch.gaps {
-            if let Some(old) = self.context_history.gaps.iter_mut().find(|old| {
-                old.checkout == gap.checkout && old.start == gap.start && old.reason == gap.reason
-            }) {
+            if let Some(old) = self
+                .context_history
+                .gaps
+                .iter_mut()
+                .find(|old| old.checkout == gap.checkout && old.start == gap.start && old.reason == gap.reason)
+            {
                 if old.end.is_none() && gap.end.is_some() {
                     affect(gap.start, Ts::MAX_UTC);
                     old.end = gap.end;
@@ -808,9 +829,12 @@ impl Model {
                 entry.insert(sample.clone());
                 if let EventContext::Observed(context) = sample.context {
                     self.project_snapshots
-                        .entry(context).or_default()
-                        .entry(sample.rel.clone()).or_default()
-                        .entry(sample.at).or_default()
+                        .entry(context)
+                        .or_default()
+                        .entry(sample.rel.clone())
+                        .or_default()
+                        .entry(sample.at)
+                        .or_default()
                         .push(BaselineSample {
                             origin: SampleOrigin::Observed(sample.id),
                             content: sample.content.clone(),
@@ -824,7 +848,10 @@ impl Model {
     }
 
     fn refresh_contexts(&mut self, root: usize, start: Ts, end: Ts) {
-        let updates: Vec<_> = self.transcript_times.get(root).into_iter()
+        let updates: Vec<_> = self
+            .transcript_times
+            .get(root)
+            .into_iter()
             .flat_map(|times| times.range(start..).flat_map(|(_, indices)| indices))
             .filter_map(|&i| {
                 let e = &self.events[i];
@@ -860,10 +887,15 @@ impl Model {
                 self.events[i].context = next;
             }
         }
-        let dirty: Vec<_> = self.raw_intervals.iter().filter_map(|(&who, intervals)| {
-            (self.execution_root(ParticipantId(who), None) == Some(root)
-                && intervals.iter().any(|i| i.end >= start && i.start <= end)).then_some(who)
-        }).collect();
+        let dirty: Vec<_> = self
+            .raw_intervals
+            .iter()
+            .filter_map(|(&who, intervals)| {
+                (self.execution_root(ParticipantId(who), None) == Some(root)
+                    && intervals.iter().any(|i| i.end >= start && i.start <= end))
+                .then_some(who)
+            })
+            .collect();
         self.dirty_spans.extend(dirty);
     }
 
@@ -892,12 +924,17 @@ impl Model {
             // A single recorder orders its own same-time captures. Different recorders,
             // or a transcript and a capture, have no such causal order.
             if let SampleOrigin::Observed(id) = first.origin
-                && sides.iter().all(|s| matches!(s.origin, SampleOrigin::Observed(other) if other.observer == id.observer))
+                && sides
+                    .iter()
+                    .all(|s| matches!(s.origin, SampleOrigin::Observed(other) if other.observer == id.observer))
             {
-                return sides.iter().max_by_key(|s| match s.origin {
-                    SampleOrigin::Observed(id) => id.seq,
-                    SampleOrigin::Transcript(..) => unreachable!(),
-                }).map(|s| &s.content);
+                return sides
+                    .iter()
+                    .max_by_key(|s| match s.origin {
+                        SampleOrigin::Observed(id) => id.seq,
+                        SampleOrigin::Transcript(..) => unreachable!(),
+                    })
+                    .map(|s| &s.content);
             }
             return candidates.all(|s| s.content == first.content).then_some(&first.content);
         }
@@ -908,7 +945,14 @@ impl Model {
 #[cfg(test)]
 impl Model {
     /// Install one recorded interval for `root`, as the checkout observer would.
-    pub(crate) fn observe_for_tests(&mut self, root: usize, sequence: u64, first: Ts, last: Ts, full_ref: &str) -> ContextId {
+    pub(crate) fn observe_for_tests(
+        &mut self,
+        root: usize,
+        sequence: u64,
+        first: Ts,
+        last: Ts,
+        full_ref: &str,
+    ) -> ContextId {
         use crate::context::{CheckoutContext, HeadState};
         let id = ContextId { observer: uuid::Uuid::from_u128(1), sequence };
         let checkout = CheckoutId(self.roots[root].path.clone());
@@ -1080,7 +1124,8 @@ mod tests {
         let root = PathBuf::from("/repo");
         let mut model = Model::new(vec![root.clone()]);
         let main = model.observe_for_tests(0, 1, at(0), at(100), "refs/heads/main");
-        let agent = model.get_or_create_participant(&root.join("s.jsonl"), ParticipantKind::Main, "a".into(), None, None);
+        let agent =
+            model.get_or_create_participant(&root.join("s.jsonl"), ParticipantKind::Main, "a".into(), None, None);
         let mut batch = ObservationBatch::new(CheckoutId(root.clone()), 2);
         batch.samples.push(PathSample {
             id: SampleId { observer: uuid::Uuid::from_u128(1), seq: 7 },

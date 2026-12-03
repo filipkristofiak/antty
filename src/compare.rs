@@ -40,9 +40,20 @@ impl EndpointSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComparisonEndpoint {
-    Commit { checkout: CheckoutId, label: String, commit: Oid, tree: Oid },
+    Commit {
+        checkout: CheckoutId,
+        label: String,
+        commit: Oid,
+        tree: Oid,
+    },
     /// `context` is the recorded interval covering the whole capture, if one did.
-    Capture { checkout: CheckoutId, id: Uuid, started_at: Ts, finished_at: Ts, context: EventContext },
+    Capture {
+        checkout: CheckoutId,
+        id: Uuid,
+        started_at: Ts,
+        finished_at: Ts,
+        context: EventContext,
+    },
 }
 
 impl ComparisonEndpoint {
@@ -109,9 +120,13 @@ pub enum DriftKind {
     Type,
     Mode,
     /// Git rename detection (commits) or a unique exact-byte match (captures).
-    RenameCandidate { similarity: u8 },
+    RenameCandidate {
+        similarity: u8,
+    },
     /// Several byte-identical counterparts: no pairing is chosen.
-    AmbiguousRename { candidates: usize },
+    AmbiguousRename {
+        candidates: usize,
+    },
     /// Content could not be compared (not retained, missing object, too large).
     UnknownContent,
 }
@@ -163,7 +178,9 @@ impl PairContent {
         let text_sides = row.a.iter().chain(row.b.iter()).all(|entry| entry.kind == PathKind::Regular);
         let (patch, patch_note) = match (text_sides, sides[0].patch_text(), sides[1].patch_text()) {
             (true, Some(a), Some(b)) if a != b => {
-                let path = |entry: Option<&TreeEntry>| entry.map_or_else(|| "/dev/null".into(), |e| crate::tree::display_name(e.rel.as_os_str()));
+                let path = |entry: Option<&TreeEntry>| {
+                    entry.map_or_else(|| "/dev/null".into(), |e| crate::tree::display_name(e.rel.as_os_str()))
+                };
                 let diff = crate::snapshot::unified(a, b);
                 (Some(format!("--- {}\n+++ {}\n{diff}", path(row.a.as_ref()), path(row.b.as_ref()))), "")
             }
@@ -187,20 +204,26 @@ impl CompareResult {
 
     pub fn git_moves(&self, root: usize, at: Ts) -> Vec<MoveLink> {
         let (ComparisonEndpoint::Commit { commit: a, .. }, ComparisonEndpoint::Commit { commit: b, .. }) =
-            (&self.a, &self.b) else { return Vec::new() };
-        self.relations.iter().filter_map(|row| {
-            let similarity = row.changes.iter().find_map(|change| match change {
-                DriftKind::RenameCandidate { similarity } => Some(*similarity),
-                _ => None,
-            })?;
-            Some(MoveLink {
-                from: FileTarget::project(root, row.a.as_ref()?.rel.clone()),
-                to: FileTarget::project(root, row.b.as_ref()?.rel.clone()),
-                context: EventContext::Unknown,
-                at,
-                provenance: MoveProvenance::Git { a: a.clone(), b: b.clone(), similarity },
+            (&self.a, &self.b)
+        else {
+            return Vec::new();
+        };
+        self.relations
+            .iter()
+            .filter_map(|row| {
+                let similarity = row.changes.iter().find_map(|change| match change {
+                    DriftKind::RenameCandidate { similarity } => Some(*similarity),
+                    _ => None,
+                })?;
+                Some(MoveLink {
+                    from: FileTarget::project(root, row.a.as_ref()?.rel.clone()),
+                    to: FileTarget::project(root, row.b.as_ref()?.rel.clone()),
+                    context: EventContext::Unknown,
+                    at,
+                    provenance: MoveProvenance::Git { a: a.clone(), b: b.clone(), similarity },
+                })
             })
-        }).collect()
+            .collect()
     }
 }
 
@@ -229,7 +252,9 @@ enum Ident<'a> {
 fn ident<'a>(side: &Side<'a>, entry: &'a TreeEntry) -> Ident<'a> {
     match &entry.content {
         ContentRef::GitBlob { oid, .. } | ContentRef::Gitlink(oid) => Ident::Oid(oid),
-        ContentRef::Capture { rel, .. } => side.capture.and_then(|c| c.bytes.get(rel)).map_or(Ident::Unknown, |b| Ident::Bytes(b)),
+        ContentRef::Capture { rel, .. } => {
+            side.capture.and_then(|c| c.bytes.get(rel)).map_or(Ident::Unknown, |b| Ident::Bytes(b))
+        }
         _ => Ident::Unknown,
     }
 }
@@ -249,7 +274,13 @@ fn same(x: Ident, y: Ident, blobs: &HashMap<Oid, BlobFact>) -> Option<bool> {
 
 /// Typed differences between two present variants of one path; empty when identical. Two
 /// directories never differ here: their children are related on their own.
-fn variant_changes(a: &Side, ea: &TreeEntry, b: &Side, eb: &TreeEntry, blobs: &HashMap<Oid, BlobFact>) -> Vec<DriftKind> {
+fn variant_changes(
+    a: &Side,
+    ea: &TreeEntry,
+    b: &Side,
+    eb: &TreeEntry,
+    blobs: &HashMap<Oid, BlobFact>,
+) -> Vec<DriftKind> {
     let mut changes = Vec::new();
     if ea.kind != eb.kind {
         changes.push(DriftKind::Type);
@@ -286,7 +317,9 @@ pub fn file_status(a: &Side, b: &Side, blobs: &HashMap<Oid, BlobFact>) -> FileSt
         (None, None) => FileStatus::AbsentBoth,
         (Some(_), None) => FileStatus::Deleted,
         (None, Some(_)) => FileStatus::Added,
-        (Some(ea), Some(eb)) if ea.kind == PathKind::Directory && eb.kind == PathKind::Directory => FileStatus::Directories,
+        (Some(ea), Some(eb)) if ea.kind == PathKind::Directory && eb.kind == PathKind::Directory => {
+            FileStatus::Directories
+        }
         (Some(ea), Some(eb)) => {
             let changes = variant_changes(a, ea, b, eb, blobs);
             if changes.is_empty() { FileStatus::Identical } else { FileStatus::Changed(changes) }
@@ -319,7 +352,12 @@ fn raw(path: &Path) -> &[u8] {
 /// `(from, to, similarity)`; captured endpoints instead propose unique exact-byte matches.
 /// A directory whose children changed is not itself a change; a file↔directory relation keeps
 /// both variants, and the directory's children are related on their own.
-pub fn relate(a: &Side, b: &Side, renames: &[(PathBuf, PathBuf, u8)], blobs: &HashMap<Oid, BlobFact>) -> (Vec<PathRelation>, usize) {
+pub fn relate(
+    a: &Side,
+    b: &Side,
+    renames: &[(PathBuf, PathBuf, u8)],
+    blobs: &HashMap<Oid, BlobFact>,
+) -> (Vec<PathRelation>, usize) {
     fn index<'a>(side: &Side<'a>) -> BTreeMap<&'a Path, &'a TreeEntry> {
         side.entries.iter().map(|e| (e.rel.as_path(), e)).collect()
     }
@@ -344,8 +382,11 @@ pub fn relate(a: &Side, b: &Side, renames: &[(PathBuf, PathBuf, u8)], blobs: &Ha
             relations.push(PathRelation { a: Some((*ea).clone()), b: Some((*eb).clone()), changes });
         }
     }
-    let mut only_b: Vec<&TreeEntry> =
-        ib.iter().filter(|(path, e)| !ia.contains_key(*path) && e.kind != PathKind::Directory).map(|(_, e)| *e).collect();
+    let mut only_b: Vec<&TreeEntry> = ib
+        .iter()
+        .filter(|(path, e)| !ia.contains_key(*path) && e.kind != PathKind::Directory)
+        .map(|(_, e)| *e)
+        .collect();
 
     let pair = |ea: &TreeEntry, eb: &TreeEntry, similarity: u8| {
         let mut changes = vec![DriftKind::RenameCandidate { similarity }];
@@ -358,7 +399,8 @@ pub fn relate(a: &Side, b: &Side, renames: &[(PathBuf, PathBuf, u8)], blobs: &Ha
         PathRelation { a: Some(ea.clone()), b: Some(eb.clone()), changes }
     };
     for (from, to, similarity) in renames {
-        let (Some(i), Some(j)) = (only_a.iter().position(|e| e.rel == *from), only_b.iter().position(|e| e.rel == *to)) else {
+        let (Some(i), Some(j)) = (only_a.iter().position(|e| e.rel == *from), only_b.iter().position(|e| e.rel == *to))
+        else {
             continue;
         };
         relations.push(pair(only_a.remove(i), only_b.remove(j), *similarity));
@@ -366,7 +408,8 @@ pub fn relate(a: &Side, b: &Side, renames: &[(PathBuf, PathBuf, u8)], blobs: &Ha
 
     let mut ambiguous: HashMap<&Path, usize> = HashMap::new();
     if a.capture.is_some() || b.capture.is_some() {
-        let mut groups: HashMap<Arc<[u8]>, (Vec<usize>, Vec<usize>)> = HashMap::new();
+        type Sides = (Vec<usize>, Vec<usize>);
+        let mut groups: HashMap<Arc<[u8]>, Sides> = HashMap::new();
         for (i, e) in only_a.iter().enumerate() {
             if let Some(bytes) = known_bytes(a, e, blobs) {
                 groups.entry(bytes).or_default().0.push(i);
@@ -466,7 +509,12 @@ pub fn classify(model: &Model, result: &CompareResult, row: &PathRelation, e: &F
 }
 
 /// Visible recorded events on the relation's paths in the compared checkout, newest first.
-pub fn relation_events(model: &Model, projection: &ActivityProjection, root: usize, relation: &PathRelation) -> Vec<usize> {
+pub fn relation_events(
+    model: &Model,
+    projection: &ActivityProjection,
+    root: usize,
+    relation: &PathRelation,
+) -> Vec<usize> {
     let paths = relation.paths();
     let mut events: Vec<usize> = (0..model.events.len())
         .filter(|&i| {
@@ -487,11 +535,21 @@ mod tests {
     }
 
     fn blob(rel: &str, n: u8) -> TreeEntry {
-        TreeEntry { rel: rel.into(), kind: PathKind::Regular, mode: 0o100644, content: ContentRef::GitBlob { repo: "/r".into(), oid: oid(n) } }
+        TreeEntry {
+            rel: rel.into(),
+            kind: PathKind::Regular,
+            mode: 0o100644,
+            content: ContentRef::GitBlob { repo: "/r".into(), oid: oid(n) },
+        }
     }
 
     fn dir(rel: &str) -> TreeEntry {
-        TreeEntry { rel: rel.into(), kind: PathKind::Directory, mode: 0o040000, content: ContentRef::Unavailable(ContentUnavailable::NotRegular) }
+        TreeEntry {
+            rel: rel.into(),
+            kind: PathKind::Directory,
+            mode: 0o040000,
+            content: ContentRef::Unavailable(ContentUnavailable::NotRegular),
+        }
     }
 
     fn states(relations: &[PathRelation]) -> Vec<(String, Vec<DriftKind>)> {
@@ -503,7 +561,15 @@ mod tests {
         let a = vec![blob("config", 1), blob("same", 2), blob("tool.sh", 3), blob("old", 4), dir("d"), blob("d/x", 5)];
         let mut exec = blob("tool.sh", 3);
         exec.mode = 0o100755;
-        let b = vec![dir("config"), blob("config/settings.toml", 6), blob("same", 2), exec, blob("new", 7), dir("d"), blob("d/x", 8)];
+        let b = vec![
+            dir("config"),
+            blob("config/settings.toml", 6),
+            blob("same", 2),
+            exec,
+            blob("new", 7),
+            dir("d"),
+            blob("d/x", 8),
+        ];
         let (relations, unchanged) =
             relate(&Side { entries: &a, capture: None }, &Side { entries: &b, capture: None }, &[], &HashMap::new());
         assert_eq!(unchanged, 1);
@@ -519,7 +585,10 @@ mod tests {
             ]
         );
         let config = &relations[0];
-        assert_eq!((config.a.as_ref().unwrap().kind, config.b.as_ref().unwrap().kind), (PathKind::Regular, PathKind::Directory));
+        assert_eq!(
+            (config.a.as_ref().unwrap().kind, config.b.as_ref().unwrap().kind),
+            (PathKind::Regular, PathKind::Directory)
+        );
     }
 
     #[test]
@@ -542,10 +611,11 @@ mod tests {
             content: ContentRef::Capture { id: Uuid::nil(), rel: rel.into() },
         };
         let entries = vec![captured("moved.rs"), captured("dup1"), captured("dup2"), captured("empty")];
-        let bytes: HashMap<PathBuf, Arc<[u8]>> = [("moved.rs", "unique"), ("dup1", "same"), ("dup2", "same"), ("empty", "")]
-            .into_iter()
-            .map(|(rel, text)| (PathBuf::from(rel), Arc::from(text.as_bytes())))
-            .collect();
+        let bytes: HashMap<PathBuf, Arc<[u8]>> =
+            [("moved.rs", "unique"), ("dup1", "same"), ("dup2", "same"), ("empty", "")]
+                .into_iter()
+                .map(|(rel, text)| (PathBuf::from(rel), Arc::from(text.as_bytes())))
+                .collect();
         let capture = WorkingCapture {
             id: Uuid::nil(),
             checkout: CheckoutId("/r".into()),
@@ -561,8 +631,12 @@ mod tests {
             (oid(2), BlobFact::Bytes(Arc::from(&b"same"[..]))),
             (oid(3), BlobFact::Bytes(Arc::from(&b""[..]))),
         ]);
-        let (relations, _) =
-            relate(&Side { entries: &a, capture: None }, &Side { entries: &entries, capture: Some(&capture) }, &[], &blobs);
+        let (relations, _) = relate(
+            &Side { entries: &a, capture: None },
+            &Side { entries: &entries, capture: Some(&capture) },
+            &[],
+            &blobs,
+        );
         assert_eq!(
             states(&relations),
             [
@@ -604,7 +678,11 @@ mod tests {
         assert_eq!(run(Some(BlobFact::Bytes(Arc::from(&b"four"[..])))), []);
         assert_eq!(run(Some(BlobFact::Size(3))), [DriftKind::Content], "a different size is a content change");
         assert_eq!(run(Some(BlobFact::Size(4))), [DriftKind::UnknownContent]);
-        assert_eq!(run(Some(BlobFact::Unavailable)), [DriftKind::UnknownContent], "a missing object is unknown, not equal");
+        assert_eq!(
+            run(Some(BlobFact::Unavailable)),
+            [DriftKind::UnknownContent],
+            "a missing object is unknown, not equal"
+        );
         assert_eq!(run(None), [DriftKind::UnknownContent]);
     }
 }

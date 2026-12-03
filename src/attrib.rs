@@ -78,12 +78,15 @@ impl Attributor {
                 *waiting |= cutoff.is_some_and(|cutoff| observed.raw.at > cutoff);
             }
         }
-        let disposition: Vec<_> = self.pending.iter().map(|observed| {
-            let (count, waiting) = paths[observed.raw.path.as_path()];
-            let (other_count, other_waiting) =
-                observed.raw.rename.as_deref().map_or((0, false), |to| paths[to]);
-            (count.max(other_count), waiting || other_waiting)
-        }).collect();
+        let disposition: Vec<_> = self
+            .pending
+            .iter()
+            .map(|observed| {
+                let (count, waiting) = paths[observed.raw.path.as_path()];
+                let (other_count, other_waiting) = observed.raw.rename.as_deref().map_or((0, false), |to| paths[to]);
+                (count.max(other_count), waiting || other_waiting)
+            })
+            .collect();
         let mut grouped = Vec::<Batch>::new();
         let mut previous = HashMap::<PathBuf, usize>::new();
         for (observed, (count, waiting)) in std::mem::take(&mut self.pending).into_iter().zip(disposition) {
@@ -101,7 +104,10 @@ impl Attributor {
                     // An endpoint-less first receipt adopts the shared baseline that predates it.
                     let first_at = batch.elided.first().map_or(batch.last.raw.at, |e| e.received_at);
                     if batch.before.is_none()
-                        && observed.before.and_then(|id| model.context_history.samples.get(&id)).is_some_and(|s| s.at < first_at)
+                        && observed
+                            .before
+                            .and_then(|id| model.context_history.samples.get(&id))
+                            .is_some_and(|s| s.at < first_at)
                     {
                         batch.before = observed.before;
                     }
@@ -163,7 +169,9 @@ impl Attributor {
         let facts = Some(ContentFacts {
             before: before_sample.filter(|_| compatible).map(|s| s.content.clone()),
             after: after_sample
-                .filter(|sample| agrees_with_callback(change, sample.presence) || sample.presence == PathPresence::Unknown)
+                .filter(|sample| {
+                    agrees_with_callback(change, sample.presence) || sample.presence == PathPresence::Unknown
+                })
                 .map_or(ContentState::Unavailable(ContentUnavailable::NotCaptured), |sample| sample.content.clone()),
         });
         let mut author = None;
@@ -204,7 +212,16 @@ impl Attributor {
         }
         self.discarded.extend(elided.into_iter().map(|e| (checkout.clone(), e)));
         let record = WatchRecord {
-            checkout, rel, at, change, context, content: facts, evidence, rename: last.rename, author, diff: None,
+            checkout,
+            rel,
+            at,
+            change,
+            context,
+            content: facts,
+            evidence,
+            rename: last.rename,
+            author,
+            diff: None,
         };
         apply_record(model, record.clone());
         records.push(record);
@@ -229,7 +246,10 @@ fn checked_context(model: &Model, root: usize, context: EventContext, evidence: 
     match context {
         EventContext::Observed(_) => {
             let resolved = model.resolve_context(
-                root, evidence.received_at, evidence.captured_at.unwrap_or(evidence.received_at), TimeEvidence::Recorded,
+                root,
+                evidence.received_at,
+                evidence.captured_at.unwrap_or(evidence.received_at),
+                TimeEvidence::Recorded,
             );
             if resolved == context { context } else { EventContext::Uncertain }
         }
@@ -238,11 +258,17 @@ fn checked_context(model: &Model, root: usize, context: EventContext, evidence: 
 }
 
 fn endpoint<'a>(
-    model: &'a Model, id: Option<SampleId>, checkout: &CheckoutId, rel: &Path, context: EventContext,
+    model: &'a Model,
+    id: Option<SampleId>,
+    checkout: &CheckoutId,
+    rel: &Path,
+    context: EventContext,
 ) -> Option<&'a PathSample> {
-    model.context_history.samples.get(&id?).filter(|sample| {
-        sample.checkout == *checkout && sample.rel == rel && sample.context == context
-    })
+    model
+        .context_history
+        .samples
+        .get(&id?)
+        .filter(|sample| sample.checkout == *checkout && sample.rel == rel && sample.context == context)
 }
 
 fn agrees_with_callback(change: FsChange, presence: PathPresence) -> bool {
@@ -261,7 +287,8 @@ fn verified_change(before: Option<&PathSample>, after: Option<&PathSample>) -> O
         (Absent, Present { .. }) => Some(Some(FsChange::Created)),
         (Present { .. }, Absent) => Some(Some(FsChange::Removed)),
         (a @ Present { .. }, b @ Present { .. })
-            if a != b || matches!((&before.content, &after.content), (ContentState::Text(a), ContentState::Text(b)) if a != b) =>
+            if a != b
+                || matches!((&before.content, &after.content), (ContentState::Text(a), ContentState::Text(b)) if a != b) =>
         {
             Some(Some(FsChange::Modified))
         }
@@ -276,7 +303,9 @@ fn can_join(model: &Model, batch: &Batch, next: &ObservedFs) -> bool {
     // them; a superseded round may instead have sampled the path after this receipt.
     if prev.after.is_none()
         && (prev.before == next.before
-            || next.before.and_then(|id| model.context_history.samples.get(&id))
+            || next
+                .before
+                .and_then(|id| model.context_history.samples.get(&id))
                 .is_some_and(|s| s.context == prev.context && (prev.before.is_none() || s.at >= prev.raw.at)))
         && prev.rename.is_none()
         && next.rename.is_none()
@@ -330,7 +359,12 @@ fn can_join(model: &Model, batch: &Batch, next: &ObservedFs) -> bool {
 }
 
 fn is_echo(
-    model: &Model, root: usize, tool: &FileEvent, before: &PathSample, after: &PathSample, at: Ts,
+    model: &Model,
+    root: usize,
+    tool: &FileEvent,
+    before: &PathSample,
+    after: &PathSample,
+    at: Ts,
     context: EventContext,
 ) -> bool {
     tool.kind == TouchKind::Write
@@ -346,25 +380,34 @@ fn is_echo(
             model.execution_root(tool.who, cwd).is_none_or(|execution| execution == root)
         })
         && tool.content.as_ref().is_some_and(|facts| {
-            facts.before.as_ref() == Some(&before.content) && facts.after == after.content
+            facts.before.as_ref() == Some(&before.content)
+                && facts.after == after.content
                 && matches!(facts.after, ContentState::Text(_) | ContentState::Absent)
                 && matches!(before.content, ContentState::Text(_) | ContentState::Absent)
         })
         && !model.context_history.samples.values().any(|sample| {
-            sample.checkout == before.checkout && sample.rel == before.rel
-                && sample.id != before.id && sample.id != after.id
-                && before.at <= sample.at && sample.at <= after.at
+            sample.checkout == before.checkout
+                && sample.rel == before.rel
+                && sample.id != before.id
+                && sample.id != after.id
+                && before.at <= sample.at
+                && sample.at <= after.at
         })
         && !model.events.iter().any(|event| {
-            !std::ptr::eq(event, tool) && event.scope == Scope::Project(root) && event.rel == before.rel
-                && event.kind != TouchKind::Read && event.start <= after.at && before.at <= event.end
+            !std::ptr::eq(event, tool)
+                && event.scope == Scope::Project(root)
+                && event.rel == before.rel
+                && event.kind != TouchKind::Read
+                && event.start <= after.at
+                && before.at <= event.end
         })
 }
 
 fn window_author(model: &Model, root: usize, at: Ts, context: EventContext) -> Option<WatchAuthor> {
     let mut matching = model.tool_windows.iter().filter(|window| {
         let Some(end) = window.end else { return false };
-        window.start <= at && at <= end + Duration::seconds(TOOL_RECEIPT_SLACK_SECS)
+        window.start <= at
+            && at <= end + Duration::seconds(TOOL_RECEIPT_SLACK_SECS)
             && model.execution_root(window.who, window.cwd.as_deref()) == Some(root)
             && model.resolve_context(root, window.start, end.max(at), window.time_evidence) == context
     });
@@ -389,7 +432,8 @@ struct ResolvedAuthor {
 }
 
 fn resolve_author(model: &mut Model, author: Option<WatchAuthor>) -> ResolvedAuthor {
-    let mut resolved = ResolvedAuthor { who: Model::YOU, source: TouchSource::Watcher, call_id: None, unavailable: None };
+    let mut resolved =
+        ResolvedAuthor { who: Model::YOU, source: TouchSource::Watcher, call_id: None, unavailable: None };
     if let Some(author) = author {
         if let Some(&who) = model.file_participant.get(&author.file) {
             resolved.who = who;
@@ -425,23 +469,40 @@ pub fn apply_record(model: &mut Model, mut record: WatchRecord) {
             evidence.attribution = AttributionEvidence::TransitionUncertain;
         }
         Some(FileEvent {
-            who: author.who, source: author.source.clone(), tool_call_id: author.call_id.clone(),
+            who: author.who,
+            source: author.source.clone(),
+            tool_call_id: author.call_id.clone(),
             unavailable_author: author.unavailable.clone(),
-            scope: Scope::Project(root), rel: pair.to.rel.clone(), kind: TouchKind::Write,
-            start: record.at, end: record.at, detail: EventDetail::Fs { change, diff: None },
-            context, time_evidence: TimeEvidence::Recorded, content, observation: Some(evidence),
+            scope: Scope::Project(root),
+            rel: pair.to.rel.clone(),
+            kind: TouchKind::Write,
+            start: record.at,
+            end: record.at,
+            detail: EventDetail::Fs { change, diff: None },
+            context,
+            time_evidence: TimeEvidence::Recorded,
+            content,
+            observation: Some(evidence),
             rename: record.rename.clone(),
         })
     });
     if let Some(root) = model.checkout_root(&record.checkout) {
         model.push_event(FileEvent {
-            who: author.who, source: author.source, tool_call_id: author.call_id,
+            who: author.who,
+            source: author.source,
+            tool_call_id: author.call_id,
             unavailable_author: author.unavailable,
-            scope: Scope::Project(root), rel: record.rel, kind: TouchKind::Write,
-            start: record.at, end: record.at,
+            scope: Scope::Project(root),
+            rel: record.rel,
+            kind: TouchKind::Write,
+            start: record.at,
+            end: record.at,
             detail: EventDetail::Fs { change: record.change, diff: record.diff },
-            context: record.context, time_evidence: TimeEvidence::Recorded, content: record.content,
-            observation: Some(record.evidence), rename: record.rename,
+            context: record.context,
+            time_evidence: TimeEvidence::Recorded,
+            content: record.content,
+            observation: Some(record.evidence),
+            rename: record.rename,
         });
     }
     if let Some(event) = destination {
@@ -450,9 +511,14 @@ pub fn apply_record(model: &mut Model, mut record: WatchRecord) {
 }
 
 fn destination_facts(
-    model: &Model, at: Ts, root: usize, to: &RenameEndpoint,
+    model: &Model,
+    at: Ts,
+    root: usize,
+    to: &RenameEndpoint,
 ) -> (EventContext, FsChange, Option<ContentFacts>, Option<Ts>) {
-    let Some(after) = to.after.and_then(|id| model.context_history.samples.get(&id))
+    let Some(after) = to
+        .after
+        .and_then(|id| model.context_history.samples.get(&id))
         .filter(|s| s.checkout == to.checkout && s.rel == to.rel && at <= s.at)
     else {
         return (EventContext::Unknown, FsChange::Created, None, None);
@@ -472,10 +538,8 @@ fn destination_facts(
     } else {
         FsChange::Created
     };
-    let content = (context == after.context && agrees_with_callback(change, after.presence)).then(|| ContentFacts {
-        before: before.map(|sample| sample.content.clone()),
-        after: after.content.clone(),
-    });
+    let content = (context == after.context && agrees_with_callback(change, after.presence))
+        .then(|| ContentFacts { before: before.map(|sample| sample.content.clone()), after: after.content.clone() });
     (context, change, content, Some(after.at))
 }
 
@@ -489,15 +553,15 @@ pub fn replay(model: &mut Model, state_dir: &Path) -> Option<String> {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
-                first_error.get_or_insert_with(|| format!("failed reading persisted watch events: {}: {e}", path.display()));
+                first_error
+                    .get_or_insert_with(|| format!("failed reading persisted watch events: {}: {e}", path.display()));
                 continue;
             }
         };
         for (line_no, line) in content.lines().enumerate() {
             if replay_legacy_line(model, i, root, line).is_none() {
-                first_error.get_or_insert_with(|| {
-                    format!("malformed legacy watch event: {}:{}", path.display(), line_no + 1)
-                });
+                first_error
+                    .get_or_insert_with(|| format!("malformed legacy watch event: {}:{}", path.display(), line_no + 1));
             }
         }
     }
@@ -531,10 +595,21 @@ fn replay_legacy_line(model: &mut Model, root_index: usize, root: &Path, line: &
     let (event_root, rel) = model.project_rel(&root.join(&rel)).unwrap_or((root_index, rel));
     let diff = v.get("diff").and_then(Value::as_str).map(str::to_owned);
     model.push_event(FileEvent {
-        who: author.who, rel, scope: Scope::Project(event_root), kind: TouchKind::Write, source: author.source,
-        start: at, end: at, tool_call_id: author.call_id, detail: EventDetail::Fs { change, diff },
-        context: EventContext::Unknown, time_evidence: TimeEvidence::Recorded, content: None,
-        observation: None, rename: None, unavailable_author: author.unavailable,
+        who: author.who,
+        rel,
+        scope: Scope::Project(event_root),
+        kind: TouchKind::Write,
+        source: author.source,
+        start: at,
+        end: at,
+        tool_call_id: author.call_id,
+        detail: EventDetail::Fs { change, diff },
+        context: EventContext::Unknown,
+        time_evidence: TimeEvidence::Recorded,
+        content: None,
+        observation: None,
+        rename: None,
+        unavailable_author: author.unavailable,
     });
     Some(())
 }
@@ -567,15 +642,26 @@ mod tests {
             let checkout = CheckoutId(std::env::temp_dir().join(format!("antty-attrib-test-{observer}")));
             let id = ContextId { observer, sequence: 1 };
             let mut model = Model::new(vec![checkout.0.clone()]);
-            model.context_history.contexts.insert(id, CheckoutContext {
-                id, checkout: checkout.clone(), head: HeadState::NonGit, first_observed: at(0), last_observed: at(99),
-            });
+            model.context_history.contexts.insert(
+                id,
+                CheckoutContext {
+                    id,
+                    checkout: checkout.clone(),
+                    head: HeadState::NonGit,
+                    first_observed: at(0),
+                    last_observed: at(99),
+                },
+            );
             Self { model, checkout, context: id }
         }
 
         fn who(&mut self) -> ParticipantId {
             self.model.get_or_create_participant(
-                &self.checkout.0.join("session.jsonl"), ParticipantKind::Main, "main".into(), None, None,
+                &self.checkout.0.join("session.jsonl"),
+                ParticipantKind::Main,
+                "main".into(),
+                None,
+                None,
             )
         }
 
@@ -586,19 +672,31 @@ mod tests {
             } else {
                 PathPresence::Present { kind: PathKind::Regular, mode: 0o100644 }
             };
-            self.model.context_history.samples.insert(id, PathSample {
-                id, checkout: self.checkout.clone(), rel: "a.txt".into(), at: at(time),
-                context: EventContext::Observed(self.context), presence, content,
-            });
+            self.model.context_history.samples.insert(
+                id,
+                PathSample {
+                    id,
+                    checkout: self.checkout.clone(),
+                    rel: "a.txt".into(),
+                    at: at(time),
+                    context: EventContext::Observed(self.context),
+                    presence,
+                    content,
+                },
+            );
             id
         }
 
         fn observed(&self, time: i64, kind: FsKind, before: Option<SampleId>, after: Option<SampleId>) -> ObservedFs {
             ObservedFs {
                 raw: RawFs { path: self.checkout.0.join("a.txt"), kind, at: at(time), generation: 1, rename: None },
-                context: EventContext::Observed(self.context), before, after,
+                context: EventContext::Observed(self.context),
+                before,
+                after,
                 evidence: ObservationEvidence {
-                    observer: self.context.observer, seq: time as u64, received_at: at(time),
+                    observer: self.context.observer,
+                    seq: time as u64,
+                    received_at: at(time),
                     captured_at: after.map(|id| self.model.context_history.samples[&id].at),
                     attribution: AttributionEvidence::Unattributed,
                 },
@@ -609,12 +707,21 @@ mod tests {
         fn tool_edit(&mut self, before: Option<ContentState>, time_evidence: TimeEvidence) {
             let who = self.who();
             self.model.push_event(FileEvent {
-                who, rel: "a.txt".into(), scope: Scope::Project(0), kind: TouchKind::Write,
-                source: TouchSource::Tool("edit".into()), start: at(3), end: at(4),
-                tool_call_id: Some("tc1".into()), detail: EventDetail::None,
-                context: EventContext::Observed(self.context), time_evidence,
+                who,
+                rel: "a.txt".into(),
+                scope: Scope::Project(0),
+                kind: TouchKind::Write,
+                source: TouchSource::Tool("edit".into()),
+                start: at(3),
+                end: at(4),
+                tool_call_id: Some("tc1".into()),
+                detail: EventDetail::None,
+                context: EventContext::Observed(self.context),
+                time_evidence,
                 content: Some(ContentFacts { before, after: text("after") }),
-                observation: None, rename: None, unavailable_author: None,
+                observation: None,
+                rename: None,
+                unavailable_author: None,
             });
         }
     }
@@ -694,7 +801,10 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].at, at(2));
         assert_eq!(records[0].change, FsChange::Created);
-        assert_eq!(records[0].content.as_ref().unwrap().after, ContentState::Unavailable(ContentUnavailable::NotCaptured));
+        assert_eq!(
+            records[0].content.as_ref().unwrap().after,
+            ContentState::Unavailable(ContentUnavailable::NotCaptured)
+        );
         assert_eq!(f.model.events[0].who, Model::YOU);
         assert!(attrib.finish(&mut f.model).is_empty());
     }
@@ -764,10 +874,7 @@ mod tests {
             assert_eq!(records[0].author.is_some(), expected);
             assert_eq!(f.model.events[0].who, if expected { who } else { Model::YOU });
             if let Some(author) = &records[0].author {
-                assert_eq!(
-                    author.input.as_deref().unwrap().strip_suffix("\n… (truncated)").unwrap(),
-                    "é".repeat(2048),
-                );
+                assert_eq!(author.input.as_deref().unwrap().strip_suffix("\n… (truncated)").unwrap(), "é".repeat(2048),);
                 assert_eq!(f.model.call(who, "tc1").unwrap().input, "é".repeat(5000));
             }
         }

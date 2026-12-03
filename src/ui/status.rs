@@ -23,9 +23,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         f.render_widget(Paragraph::new(text).style(Style::default().fg(Color::Red)), area);
         return;
     }
-    const HINTS: &str = "Nav (j/k/h/l) | Zoom (+/-) | Now (t) | Fit (f) | Detail (⏎) | Sessions (s) | Help (?) | Quit (:q)";
+    const HINTS: &str =
+        "Nav (j/k/h/l) | Zoom (+/-) | Now (t) | Fit (f) | Detail (⏎) | Sessions (s) | Help (?) | Quit (:q)";
     // First, so a narrow terminal keeps it: the file-first entry to compare.
-    let file_row = app.ui.mode == super::Mode::Normal && super::file_review::reviewable(app.tree, app.rows.get(app.ui.selected).copied()).is_some();
+    let file_row = app.ui.mode == super::Mode::Normal
+        && super::file_review::reviewable(app.tree, app.rows.get(app.ui.selected).copied()).is_some();
     let hints = if file_row { format!("Compare file (d) | {HINTS}") } else { HINTS.to_owned() };
     let mut right = format!(
         "{} · {} sessions · watch:{} · follow:{} · gaps:{}",
@@ -66,12 +68,13 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         right = format!("{showcmd} · {right}");
     }
     // Keep the stats state readable even when the narrow layout clips the other status text.
-    let stats = match (app.ui.stats_window, app.ui.sidebar.stats_requested() && area.width < antty::tui::STATS_MIN_WIDTH) {
-        (true, true) => " · stats:range · stats:narrow",
-        (true, false) => " · stats:range",
-        (false, true) => " · stats:narrow",
-        (false, false) => "",
-    };
+    let stats =
+        match (app.ui.stats_window, app.ui.sidebar.stats_requested() && area.width < antty::tui::STATS_MIN_WIDTH) {
+            (true, true) => " · stats:range · stats:narrow",
+            (true, false) => " · stats:range",
+            (false, true) => " · stats:narrow",
+            (false, false) => "",
+        };
     let room = width.saturating_sub(stats.chars().count() + filtered.chars().count());
     // Notices (damaged journals, failed saves) outrank the static hints, so they keep their width.
     let joined;
@@ -221,7 +224,8 @@ pub fn render_strip(f: &mut Frame, area: Rect, app: &AppRef) {
         second = format!("resolving {revision}… · {second}");
     }
     let text = vec![
-        ratatui::text::Line::from(truncate(&first, width)).style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)),
+        ratatui::text::Line::from(truncate(&first, width))
+            .style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)),
         ratatui::text::Line::from(truncate(&second, width)),
     ];
     f.render_widget(Paragraph::new(text), area);

@@ -7,7 +7,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::context::{CheckoutId, ContentState, ContentUnavailable, EventContext, HeadState, Oid, PathKind, PathPresence, TimeEvidence};
+use crate::context::{
+    CheckoutId, ContentState, ContentUnavailable, EventContext, HeadState, Oid, PathKind, PathPresence, TimeEvidence,
+};
 use crate::git::{ContentRef, TreeEntry};
 use crate::model::{EventDetail, FsChange, Model, Scope, TouchKind, Ts};
 
@@ -60,7 +62,9 @@ pub fn base_need(model: &Model, checkout: &CheckoutId, at: Ts) -> (EventContext,
     let context = model.resolve_context(root, at, at, TimeEvidence::Recorded);
     let need = match context {
         EventContext::Observed(id) => match model.context_history.contexts.get(&id).map(|c| &c.head) {
-            Some(HeadState::Symbolic { commit: Some(commit), .. } | HeadState::Detached(commit)) => BaseNeed::Commit(commit.clone()),
+            Some(HeadState::Symbolic { commit: Some(commit), .. } | HeadState::Detached(commit)) => {
+                BaseNeed::Commit(commit.clone())
+            }
             Some(HeadState::Symbolic { commit: None, .. }) => BaseNeed::Unborn,
             _ => BaseNeed::Unavailable,
         },
@@ -98,9 +102,13 @@ fn normalized_mode(kind: PathKind, mode: u32) -> u32 {
 
 fn content_ref(state: &ContentState) -> Effect {
     match state {
-        ContentState::Text(text) => Effect::Upsert { kind: PathKind::Regular, mode: None, content: ContentRef::RecordedText(text.clone()) },
+        ContentState::Text(text) => {
+            Effect::Upsert { kind: PathKind::Regular, mode: None, content: ContentRef::RecordedText(text.clone()) }
+        }
         ContentState::Absent => Effect::Remove,
-        ContentState::Unavailable(reason) => Effect::Upsert { kind: PathKind::Regular, mode: None, content: ContentRef::Unavailable(*reason) },
+        ContentState::Unavailable(reason) => {
+            Effect::Upsert { kind: PathKind::Regular, mode: None, content: ContentRef::Unavailable(*reason) }
+        }
     }
 }
 
@@ -111,10 +119,18 @@ fn window(model: &Model, root: usize, at: Ts, context: EventContext) -> Option<T
     match context {
         EventContext::Observed(id) => model.context_history.contexts.get(&id).map(|c| c.first_observed),
         _ => {
-            let gaps = model.context_history.gaps.iter()
-                .filter(|g| here(&g.checkout) && g.start <= at && g.end.is_none_or(|end| at <= end)).map(|g| g.start);
-            let transitions = model.context_history.transitions.iter()
-                .filter(|t| here(&t.checkout) && t.earliest <= at && at <= t.latest).map(|t| t.earliest);
+            let gaps = model
+                .context_history
+                .gaps
+                .iter()
+                .filter(|g| here(&g.checkout) && g.start <= at && g.end.is_none_or(|end| at <= end))
+                .map(|g| g.start);
+            let transitions = model
+                .context_history
+                .transitions
+                .iter()
+                .filter(|t| here(&t.checkout) && t.earliest <= at && at <= t.latest)
+                .map(|t| t.earliest);
             gaps.chain(transitions).max()
         }
     }
@@ -125,7 +141,11 @@ fn facts(model: &Model, root: usize, at: Ts, context: EventContext) -> Vec<Fact>
     let in_context = |c: EventContext| !matches!(context, EventContext::Observed(_)) || c == context;
     let mut facts = Vec::new();
     for sample in model.context_history.samples.values() {
-        if model.checkout_root(&sample.checkout) != Some(root) || sample.at < start || sample.at > at || !in_context(sample.context) {
+        if model.checkout_root(&sample.checkout) != Some(root)
+            || sample.at < start
+            || sample.at > at
+            || !in_context(sample.context)
+        {
             continue;
         }
         let effect = match (sample.presence, &sample.content) {
@@ -134,7 +154,11 @@ fn facts(model: &Model, root: usize, at: Ts, context: EventContext) -> Vec<Fact>
             (PathPresence::Present { kind, mode }, content) => {
                 let content = match (sample.context, content) {
                     (EventContext::Observed(id), ContentState::Text(_)) => ContentRef::Observed {
-                        context: id, rel: sample.rel.clone(), at: sample.at, observer: sample.id.observer, seq: sample.id.seq,
+                        context: id,
+                        rel: sample.rel.clone(),
+                        at: sample.at,
+                        observer: sample.id.observer,
+                        seq: sample.id.seq,
                     },
                     (_, ContentState::Text(text)) => ContentRef::RecordedText(text.clone()),
                     (_, ContentState::Unavailable(reason)) => ContentRef::Unavailable(*reason),
@@ -146,15 +170,25 @@ fn facts(model: &Model, root: usize, at: Ts, context: EventContext) -> Vec<Fact>
         facts.push(Fact { at: sample.at, order: (0, sample.id.seq), rel: sample.rel.clone(), effect, source: None });
     }
     for (i, e) in model.events.iter().enumerate() {
-        if e.scope != Scope::Project(root) || e.kind != TouchKind::Write || e.time_evidence != TimeEvidence::Recorded
-            || e.start < start || e.end > at || !in_context(e.context)
+        if e.scope != Scope::Project(root)
+            || e.kind != TouchKind::Write
+            || e.time_evidence != TimeEvidence::Recorded
+            || e.start < start
+            || e.end > at
+            || !in_context(e.context)
         {
             continue;
         }
-        let not_captured = Effect::Upsert { kind: PathKind::Regular, mode: None, content: ContentRef::Unavailable(ContentUnavailable::NotCaptured) };
+        let not_captured = Effect::Upsert {
+            kind: PathKind::Regular,
+            mode: None,
+            content: ContentRef::Unavailable(ContentUnavailable::NotCaptured),
+        };
         let effect = match &e.detail {
             EventDetail::Moved { to } if to.scope == Scope::Project(root) => Effect::Move { to: to.rel.clone() },
-            EventDetail::Moved { .. } | EventDetail::Removed | EventDetail::Fs { change: FsChange::Removed, .. } => Effect::Remove,
+            EventDetail::Moved { .. } | EventDetail::Removed | EventDetail::Fs { change: FsChange::Removed, .. } => {
+                Effect::Remove
+            }
             // The change is known at its notification; bytes read later are not known yet at `at`.
             _ if e.captured_after(at) => not_captured,
             EventDetail::Written { content } => content_ref(&ContentState::Text(content.clone())),
@@ -169,18 +203,29 @@ fn facts(model: &Model, root: usize, at: Ts, context: EventContext) -> Vec<Fact>
 
 fn remove_tree(entries: &mut BTreeMap<PathBuf, TreeEntry>, rel: &Path) -> Option<TreeEntry> {
     let removed = entries.remove(rel);
-    let children: Vec<PathBuf> = entries.range(rel.to_path_buf()..).map(|(p, _)| p.clone()).take_while(|p| p.starts_with(rel)).collect();
+    let children: Vec<PathBuf> =
+        entries.range(rel.to_path_buf()..).map(|(p, _)| p.clone()).take_while(|p| p.starts_with(rel)).collect();
     for child in children {
         entries.remove(&child);
     }
     removed
 }
 
-fn upsert(entries: &mut BTreeMap<PathBuf, TreeEntry>, rel: &Path, kind: PathKind, mode: Option<u32>, content: ContentRef) {
+fn upsert(
+    entries: &mut BTreeMap<PathBuf, TreeEntry>,
+    rel: &Path,
+    kind: PathKind,
+    mode: Option<u32>,
+    content: ContentRef,
+) {
     // A file replaces a former directory's children; a path under a former file replaces it.
     if kind != PathKind::Directory {
-        let children: Vec<PathBuf> = entries.range(rel.to_path_buf()..).map(|(p, _)| p.clone())
-            .take_while(|p| p.starts_with(rel)).filter(|p| p != rel).collect();
+        let children: Vec<PathBuf> = entries
+            .range(rel.to_path_buf()..)
+            .map(|(p, _)| p.clone())
+            .take_while(|p| p.starts_with(rel))
+            .filter(|p| p != rel)
+            .collect();
         for child in children {
             entries.remove(&child);
         }
@@ -190,7 +235,9 @@ fn upsert(entries: &mut BTreeMap<PathBuf, TreeEntry>, rel: &Path, kind: PathKind
             entries.remove(ancestor);
         }
     }
-    let mode = mode.or_else(|| entries.get(rel).filter(|e| e.kind == kind).map(|e| e.mode)).unwrap_or(normalized_mode(kind, 0o644));
+    let mode = mode
+        .or_else(|| entries.get(rel).filter(|e| e.kind == kind).map(|e| e.mode))
+        .unwrap_or(normalized_mode(kind, 0o644));
     entries.insert(rel.to_path_buf(), TreeEntry { rel: rel.to_path_buf(), kind, mode, content });
 }
 
@@ -198,7 +245,8 @@ fn upsert(entries: &mut BTreeMap<PathBuf, TreeEntry>, rel: &Path, kind: PathKind
 /// recorded at `at`, `Some(&[])` for a verified unborn HEAD, `None` when unavailable).
 pub fn project(model: &Model, checkout: &CheckoutId, at: Ts, committed: Option<&[TreeEntry]>) -> HistoricalProjection {
     let root = model.checkout_root(checkout);
-    let context = root.map_or(EventContext::Unknown, |root| model.resolve_context(root, at, at, TimeEvidence::Recorded));
+    let context =
+        root.map_or(EventContext::Unknown, |root| model.resolve_context(root, at, at, TimeEvidence::Recorded));
     let mut entries: BTreeMap<PathBuf, TreeEntry> =
         committed.unwrap_or_default().iter().map(|e| (e.rel.clone(), e.clone())).collect();
     let mut uncertain = BTreeSet::new();
@@ -240,7 +288,8 @@ pub fn project(model: &Model, checkout: &CheckoutId, at: Ts, committed: Option<&
 fn apply(entries: &mut BTreeMap<PathBuf, TreeEntry>, uncertain: &mut BTreeSet<PathBuf>, rel: &Path, effect: Effect) {
     match effect {
         Effect::Upsert { kind, mode, content } => {
-            if matches!(content, ContentRef::Unavailable(ContentUnavailable::Unreadable | ContentUnavailable::Unstable)) {
+            if matches!(content, ContentRef::Unavailable(ContentUnavailable::Unreadable | ContentUnavailable::Unstable))
+            {
                 uncertain.insert(rel.to_path_buf());
             } else {
                 uncertain.remove(rel);
@@ -256,7 +305,9 @@ fn apply(entries: &mut BTreeMap<PathBuf, TreeEntry>, uncertain: &mut BTreeSet<Pa
             // The source was never in the shape: the destination is present, and if the shape
             // already holds it, its recorded or committed state stands.
             None if entries.contains_key(&to) => {}
-            None => upsert(entries, &to, PathKind::Regular, None, ContentRef::Unavailable(ContentUnavailable::NotCaptured)),
+            None => {
+                upsert(entries, &to, PathKind::Regular, None, ContentRef::Unavailable(ContentUnavailable::NotCaptured))
+            }
         },
         Effect::Unknown => {
             let kind = entries.get(rel).map_or(PathKind::Regular, |e| e.kind);
@@ -272,8 +323,13 @@ pub fn recorded_content(model: &Model, entry: &TreeEntry) -> Option<ContentState
         ContentRef::RecordedText(text) => Some(ContentState::Text(text.clone())),
         ContentRef::Observed { observer, seq, .. } => {
             let id = crate::context::SampleId { observer: *observer, seq: *seq };
-            Some(model.context_history.samples.get(&id)
-                .map_or(ContentState::Unavailable(ContentUnavailable::NotCaptured), |s| s.content.clone()))
+            Some(
+                model
+                    .context_history
+                    .samples
+                    .get(&id)
+                    .map_or(ContentState::Unavailable(ContentUnavailable::NotCaptured), |s| s.content.clone()),
+            )
         }
         ContentRef::Unavailable(reason) => Some(ContentState::Unavailable(*reason)),
         _ => None,
@@ -283,7 +339,10 @@ pub fn recorded_content(model: &Model, entry: &TreeEntry) -> Option<ContentState
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::{AttributionEvidence, CheckoutContext, CheckoutTransition, ContentFacts, ContextId, ObservationBatch, ObservationEvidence, TransitionReason};
+    use crate::context::{
+        AttributionEvidence, CheckoutContext, CheckoutTransition, ContentFacts, ContextId, ObservationBatch,
+        ObservationEvidence, TransitionReason,
+    };
     use crate::model::{FileEvent, TouchSource};
     use crate::moves::FileTarget;
 
@@ -296,7 +355,12 @@ mod tests {
     }
 
     fn blob(rel: &str, n: u8) -> TreeEntry {
-        TreeEntry { rel: rel.into(), kind: PathKind::Regular, mode: 0o100644, content: ContentRef::GitBlob { repo: "/r".into(), oid: oid(n) } }
+        TreeEntry {
+            rel: rel.into(),
+            kind: PathKind::Regular,
+            mode: 0o100644,
+            content: ContentRef::GitBlob { repo: "/r".into(), oid: oid(n) },
+        }
     }
 
     /// Context 1 (main @ 01) over 0..100, transition 100..110, context 2 (feature @ 02) 110..200.
@@ -307,13 +371,19 @@ mod tests {
         let ctx = |sequence| ContextId { observer: uuid::Uuid::from_u128(1), sequence };
         for (seq, name, n, first, last) in [(1, "main", 1, 0, 100), (2, "feature", 2, 110, 200)] {
             batch.contexts.push(CheckoutContext {
-                id: ctx(seq), checkout: checkout.clone(),
+                id: ctx(seq),
+                checkout: checkout.clone(),
                 head: HeadState::Symbolic { full_ref: format!("refs/heads/{name}"), commit: Some(oid(n)) },
-                first_observed: ts(first), last_observed: ts(last),
+                first_observed: ts(first),
+                last_observed: ts(last),
             });
         }
         batch.transitions.push(CheckoutTransition {
-            checkout: checkout.clone(), from: Some(ctx(1)), to: Some(ctx(2)), earliest: ts(100), latest: ts(110),
+            checkout: checkout.clone(),
+            from: Some(ctx(1)),
+            to: Some(ctx(2)),
+            earliest: ts(100),
+            latest: ts(110),
             reason: TransitionReason::HeadChanged,
         });
         model.install_observation(&batch);
@@ -322,11 +392,21 @@ mod tests {
 
     fn write(model: &mut Model, rel: &str, at: i64, detail: EventDetail) {
         model.push_event(FileEvent {
-            who: Model::YOU, rel: rel.into(), scope: Scope::Project(0), kind: TouchKind::Write,
-            source: TouchSource::Tool("edit".into()), start: ts(at), end: ts(at + 1),
+            who: Model::YOU,
+            rel: rel.into(),
+            scope: Scope::Project(0),
+            kind: TouchKind::Write,
+            source: TouchSource::Tool("edit".into()),
+            start: ts(at),
+            end: ts(at + 1),
             tool_call_id: Some(format!("c{}", model.events.len())),
-            detail, context: EventContext::Unknown, time_evidence: TimeEvidence::Recorded, content: None,
-            observation: None, rename: None, unavailable_author: None,
+            detail,
+            context: EventContext::Unknown,
+            time_evidence: TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
         });
     }
 
@@ -339,7 +419,11 @@ mod tests {
         let (model, checkout) = model();
         assert_eq!(base_need(&model, &checkout, ts(50)).1, BaseNeed::Commit(oid(1)));
         assert_eq!(base_need(&model, &checkout, ts(150)).1, BaseNeed::Commit(oid(2)));
-        assert_eq!(base_need(&model, &checkout, ts(105)), (EventContext::Uncertain, BaseNeed::Unavailable), "inside a transition");
+        assert_eq!(
+            base_need(&model, &checkout, ts(105)),
+            (EventContext::Uncertain, BaseNeed::Unavailable),
+            "inside a transition"
+        );
         assert_eq!(base_need(&model, &checkout, ts(-10)).1, BaseNeed::Unavailable, "before observation");
         assert_eq!(base_need(&model, &checkout, ts(300)).1, BaseNeed::Unavailable, "after the last observation");
     }
@@ -357,8 +441,11 @@ mod tests {
         assert_eq!(at25.entries[0].content, ContentRef::RecordedText("edited\n".into()));
         assert_eq!((at25.committed, at25.overlay), (BaseCoverage::Exact, OverlayCoverage::Partial));
         let at50 = project(&model, &checkout, ts(50), Some(&base));
-        assert_eq!(paths(&at50), [("b.rs".into(), PathKind::Regular), ("config/x.toml".into(), PathKind::Regular)],
-            "the move keeps its content; the former file config gives way to a directory");
+        assert_eq!(
+            paths(&at50),
+            [("b.rs".into(), PathKind::Regular), ("config/x.toml".into(), PathKind::Regular)],
+            "the move keeps its content; the former file config gives way to a directory"
+        );
         assert_eq!(at50.entries[0].content, ContentRef::RecordedText("edited\n".into()));
         // Later live activity never reaches back into an earlier instant.
         write(&mut model, "late.rs", 60, EventDetail::Written { content: "late".into() });
@@ -403,22 +490,41 @@ mod tests {
         let (mut model, checkout) = model();
         // Notified at 10, read at 15: the change is known at 10, its bytes only from 15.
         model.push_event(FileEvent {
-            who: Model::YOU, rel: "w.rs".into(), scope: Scope::Project(0), kind: TouchKind::Write,
-            source: TouchSource::Watcher, start: ts(10), end: ts(10), tool_call_id: None,
+            who: Model::YOU,
+            rel: "w.rs".into(),
+            scope: Scope::Project(0),
+            kind: TouchKind::Write,
+            source: TouchSource::Watcher,
+            start: ts(10),
+            end: ts(10),
+            tool_call_id: None,
             detail: EventDetail::Fs { change: FsChange::Modified, diff: None },
             context: EventContext::Observed(ContextId { observer: uuid::Uuid::from_u128(1), sequence: 1 }),
             time_evidence: TimeEvidence::Recorded,
             content: Some(ContentFacts { before: None, after: ContentState::Text("late\n".into()) }),
             observation: Some(ObservationEvidence {
-                observer: uuid::Uuid::from_u128(1), seq: 1, received_at: ts(10), captured_at: Some(ts(15)),
+                observer: uuid::Uuid::from_u128(1),
+                seq: 1,
+                received_at: ts(10),
+                captured_at: Some(ts(15)),
                 attribution: AttributionEvidence::Unattributed,
             }),
-            rename: None, unavailable_author: None,
+            rename: None,
+            unavailable_author: None,
         });
-        let content = |s| project(&model, &checkout, ts(s), Some(&[])).entries.iter()
-            .find(|e| e.rel == Path::new("w.rs")).map(|e| e.content.clone());
+        let content = |s| {
+            project(&model, &checkout, ts(s), Some(&[]))
+                .entries
+                .iter()
+                .find(|e| e.rel == Path::new("w.rs"))
+                .map(|e| e.content.clone())
+        };
         assert_eq!(content(9), None);
-        assert_eq!(content(14), Some(ContentRef::Unavailable(ContentUnavailable::NotCaptured)), "present, bytes not read yet");
+        assert_eq!(
+            content(14),
+            Some(ContentRef::Unavailable(ContentUnavailable::NotCaptured)),
+            "present, bytes not read yet"
+        );
         assert_eq!(content(15), Some(ContentRef::RecordedText("late\n".into())));
     }
 }

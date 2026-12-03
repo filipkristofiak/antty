@@ -1,5 +1,5 @@
-use std::path::Path;
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 use antty::branches::{BoundsEvidence, branch_switch, classify_bounds, local_branch, recorded_event};
 use antty::context::{CheckoutContext, ContextId, EventContext, HeadState, TimeEvidence};
@@ -20,10 +20,13 @@ use super::gantt_pane::branch_span;
 use super::history::{hms, stamp};
 use super::{AppRef, DetailItem, Mode};
 
+/// Model revision, event index, history instant and FILES view an evidence block was built for.
+type EvidenceKey = (u64, usize, Option<Ts>, FilesView);
+
 #[derive(Default)]
 pub(super) struct Cache {
     recent: Option<Recent>,
-    evidence: Option<((u64, usize, Option<Ts>, FilesView), EventEvidence)>,
+    evidence: Option<(EvidenceKey, EventEvidence)>,
 }
 
 #[derive(Default)]
@@ -52,7 +55,6 @@ fn file<'a>(app: &AppRef<'a>) -> Option<(usize, &'a Path)> {
 fn checkout(model: &Model, root: usize) -> String {
     model.roots.get(root).map_or_else(|| "Checkout unavailable".into(), |r| safe(&r.label))
 }
-
 
 fn context_branch(app: &AppRef, c: &CheckoutContext) -> Option<Span<'static>> {
     Some(branch_span(app, app.model.checkout_root(&c.checkout)?, local_branch(c)?))
@@ -89,7 +91,9 @@ pub(super) fn path_lines(lines: &mut Vec<String>, path: &Path, width: usize) {
         }
         row.push_str(suffix);
     }
-    if !row.is_empty() { lines.push(row); }
+    if !row.is_empty() {
+        lines.push(row);
+    }
     // Keep room for the evidence below even when a path is deeply nested.
     if lines.len() > first + 2 {
         let tail = path.file_name().map_or_else(String::new, |name| path_name(Path::new(name)));
@@ -121,7 +125,9 @@ fn live(app: &AppRef, width: usize) -> Vec<Line<'static>> {
     };
     let key = (app.model.revision, node);
     let recent = cache.recent.get_or_insert_with(|| recent(app, key));
-    if recent.key != key { *recent = self::recent(app, key); }
+    if recent.key != key {
+        *recent = self::recent(app, key);
+    }
     let mut location = Vec::new();
     if recent.multiple {
         location.push("Multiple checkouts".into());
@@ -137,14 +143,19 @@ fn live(app: &AppRef, width: usize) -> Vec<Line<'static>> {
     lines.push("Recent observations".into());
     lines.push(stamp(latest).into());
     let earlier = recent.count - recent.indices.len();
-    if earlier > 0 { lines.push(format!("{earlier} earlier observations").into()); }
+    if earlier > 0 {
+        lines.push(format!("{earlier} earlier observations").into());
+    }
     for &(at, i) in &recent.indices {
         let e = &app.model.events[i];
         let mut spans = Vec::with_capacity(4);
         spans.push(Span::raw(format!("{}  ", clock(at, latest))));
         event_branch_spans(app, i, &mut spans);
-        spans.push(Span::raw(format!("  {}  {}", safe(super::detail::author_label(app.model, e)),
-            safe(&super::detail::event_kind_label(e)))));
+        spans.push(Span::raw(format!(
+            "  {}  {}",
+            safe(super::detail::author_label(app.model, e)),
+            safe(&super::detail::event_kind_label(e))
+        )));
         lines.push(Line::from(spans));
     }
     lines.push("Enter  inspect events".into());
@@ -154,7 +165,9 @@ fn live(app: &AppRef, width: usize) -> Vec<Line<'static>> {
 fn recent(app: &AppRef, key: (u64, usize)) -> Recent {
     let mut recent = Recent { key, root: None, multiple: false, count: 0, indices: Vec::with_capacity(5) };
     for &i in &app.tree.nodes[key.1].events {
-        if !app.projection.visible(app.model, i) { continue; }
+        if !app.projection.visible(app.model, i) {
+            continue;
+        }
         let e = &app.model.events[i];
         if let Scope::Project(root) = e.scope {
             recent.multiple |= *recent.root.get_or_insert(root) != root;
@@ -176,7 +189,13 @@ fn bounds(app: &AppRef, root: usize, context: EventContext, range: (Ts, Ts), mar
     bounds_lines(app, classify_bounds(app.model, root, context, range), range, marker, true)
 }
 
-fn bounds_lines(app: &AppRef, evidence: BoundsEvidence<'_>, (start, end): (Ts, Ts), marker: &str, heading: bool) -> Vec<Line<'static>> {
+fn bounds_lines(
+    app: &AppRef,
+    evidence: BoundsEvidence<'_>,
+    (start, end): (Ts, Ts),
+    marker: &str,
+    heading: bool,
+) -> Vec<Line<'static>> {
     let mark = || Line::from(format!("● {} {marker}", hms(end)));
     match evidence {
         BoundsEvidence::Observed(c) => {
@@ -185,16 +204,29 @@ fn bounds_lines(app: &AppRef, evidence: BoundsEvidence<'_>, (start, end): (Ts, T
                 lines.push(Line::from(vec![Span::raw("━ Observed "), head_span(app, Some(c))]));
             }
             lines.push(format!("{} first seen", clock(c.first_observed, end)).into());
-            if start != end { lines.push(format!("{} operation began", clock(start, end)).into()); }
+            if start != end {
+                lines.push(format!("{} operation began", clock(start, end)).into());
+            }
             lines.extend([mark(), format!("{} last seen", clock(c.last_observed, end)).into()]);
             lines
         }
-        BoundsEvidence::Gap(gap) => vec!["░ Coverage gap".into(), mark(),
-            format!("{} gap began", clock(gap.start, end)).into(), safe(&gap.reason).into()],
+        BoundsEvidence::Gap(gap) => vec![
+            "░ Coverage gap".into(),
+            mark(),
+            format!("{} gap began", clock(gap.start, end)).into(),
+            safe(&gap.reason).into(),
+        ],
         BoundsEvidence::Switch(t) => {
             let endpoint = |at, id: Option<ContextId>, label| {
                 let context = id.and_then(|id| app.model.context_history.contexts.get(&id));
-                (at, Line::from(vec![Span::raw(format!("  {} ", clock(at, end))), head_span(app, context), Span::raw(label)]))
+                (
+                    at,
+                    Line::from(vec![
+                        Span::raw(format!("  {} ", clock(at, end))),
+                        head_span(app, context),
+                        Span::raw(label),
+                    ]),
+                )
             };
             let mut rows = [
                 endpoint(t.earliest, t.from, " last seen"),
@@ -204,7 +236,14 @@ fn bounds_lines(app: &AppRef, evidence: BoundsEvidence<'_>, (start, end): (Ts, T
             rows.sort_by_key(|(at, _)| *at);
             let mut lines = Vec::with_capacity(3 + usize::from(heading));
             if heading {
-                lines.push(if branch_switch(app.model, t).is_some() { "░ Uncertain switch interval" } else { "? Uncertain checkout-state interval" }.into());
+                lines.push(
+                    if branch_switch(app.model, t).is_some() {
+                        "░ Uncertain switch interval"
+                    } else {
+                        "? Uncertain checkout-state interval"
+                    }
+                    .into(),
+                );
             }
             lines.extend(rows.into_iter().map(|(_, line)| line));
             lines
@@ -228,7 +267,8 @@ fn event_evidence(app: &AppRef, i: usize) -> EventEvidence {
         if let BoundsEvidence::Observed(c) = evidence
             && let Some(name) = local_branch(c)
         {
-            result.header = Some(Line::from(vec![Span::raw("━ Branch at event: "), branch_span(app, root, name).bold()]));
+            result.header =
+                Some(Line::from(vec![Span::raw("━ Branch at event: "), branch_span(app, root, name).bold()]));
             keep_heading = false;
         } else if context == EventContext::Uncertain {
             result.header = Some(Line::from("░ Branch uncertain"));
@@ -242,7 +282,9 @@ fn event_evidence(app: &AppRef, i: usize) -> EventEvidence {
     }
     if let Some(o) = &e.observation {
         match o.captured_at {
-            Some(captured) if at.is_some_and(|at| captured > at) => lines.push("Capture after historical instant".into()),
+            Some(captured) if at.is_some_and(|at| captured > at) => {
+                lines.push("Capture after historical instant".into())
+            }
             Some(captured) => lines.push(format!("{} file contents read", clock(captured, callback)).into()),
             None => lines.push("Capture time unavailable".into()),
         }
@@ -258,7 +300,9 @@ fn detail(app: &AppRef, item: Option<&DetailItem>, width: usize) -> Vec<Line<'st
         Some(DetailItem::Event(i)) => {
             let e = &app.model.events[*i];
             let mut lines = Vec::new();
-            if let Scope::Project(root) = e.scope { lines.push(checkout(app.model, root)); }
+            if let Scope::Project(root) = e.scope {
+                lines.push(checkout(app.model, root));
+            }
             path_lines(&mut lines, &e.rel, width);
             let key = (app.model.revision, *i, app.spec.history.as_ref().map(|h| h.at), app.ui.files_view);
             let mut cache = app.ui.context_cache.borrow_mut();
@@ -266,20 +310,28 @@ fn detail(app: &AppRef, item: Option<&DetailItem>, width: usize) -> Vec<Line<'st
                 cache.evidence = Some((key, event_evidence(app, *i)));
             }
             let evidence = &cache.evidence.as_ref().unwrap().1;
-            evidence.header.iter().cloned()
+            evidence
+                .header
+                .iter()
+                .cloned()
                 .chain(lines.into_iter().map(Line::from))
                 .chain(evidence.rows.iter().cloned())
                 .collect()
         }
         Some(DetailItem::Coverage { start, end, observed_context, long, .. }) => {
-            let description = observed_coverage(app, *observed_context, (*start, *end), true).map(Line::from)
+            let description = observed_coverage(app, *observed_context, (*start, *end), true)
+                .map(Line::from)
                 .unwrap_or_else(|| Line::from(safe(long)));
             vec![
                 Line::from(if observed_context.is_some() { "━ Observed coverage" } else { "░ Uncertain coverage" }),
-                Line::from(stamp(*start)), Line::from(stamp(*end)), description,
+                Line::from(stamp(*start)),
+                Line::from(stamp(*end)),
+                description,
             ]
         }
-        Some(item) => vec![Line::from("No file event selected"), Line::from(stamp(super::detail::item_time(item, app)))],
+        Some(item) => {
+            vec![Line::from("No file event selected"), Line::from(stamp(super::detail::item_time(item, app)))]
+        }
         None => vec![Line::from("No file event selected")],
     }
 }
@@ -299,17 +351,35 @@ fn historical(app: &AppRef, width: usize) -> Vec<Line<'static>> {
         }
         return lines;
     };
-    if let Some(root) = root { lines.extend(bounds(app, root, shown.context, (spec.at, spec.at), "selected instant")); }
-    lines.push(match shown.committed { BaseCoverage::Exact => "Committed tree: exact", BaseCoverage::Unavailable => "Committed tree: unavailable" }.into());
-    lines.push(match shown.overlay { OverlayCoverage::Partial => "Local edits: partly recorded", OverlayCoverage::Unknown => "Local edits: unknown" }.into());
+    if let Some(root) = root {
+        lines.extend(bounds(app, root, shown.context, (spec.at, spec.at), "selected instant"));
+    }
+    lines.push(
+        match shown.committed {
+            BaseCoverage::Exact => "Committed tree: exact",
+            BaseCoverage::Unavailable => "Committed tree: unavailable",
+        }
+        .into(),
+    );
+    lines.push(
+        match shown.overlay {
+            OverlayCoverage::Partial => "Local edits: partly recorded",
+            OverlayCoverage::Unknown => "Local edits: unknown",
+        }
+        .into(),
+    );
     if let Some((_, path)) = file(app) {
         let mut path_rows = Vec::new();
         path_lines(&mut path_rows, path, width);
         lines.extend(path_rows.into_iter().map(Line::from));
-        if let Ok(i) = shown.entries.binary_search_by(|entry| entry.rel.as_os_str().as_bytes().cmp(path.as_os_str().as_bytes()))
+        if let Ok(i) =
+            shown.entries.binary_search_by(|entry| entry.rel.as_os_str().as_bytes().cmp(path.as_os_str().as_bytes()))
             && match &shown.entries[i].content {
                 ContentRef::GitBlob { .. } | ContentRef::RecordedText(_) => true,
-                ContentRef::Observed { observer, seq, .. } => app.model.context_history.samples
+                ContentRef::Observed { observer, seq, .. } => app
+                    .model
+                    .context_history
+                    .samples
                     .get(&antty::context::SampleId { observer: *observer, seq: *seq })
                     .is_some_and(|s| matches!(s.content, antty::context::ContentState::Text(_))),
                 _ => false,
@@ -321,15 +391,26 @@ fn historical(app: &AppRef, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, mode: Mode, item: Option<&DetailItem>, stacked_detail: bool) {
+pub(super) fn render(
+    f: &mut Frame,
+    area: Rect,
+    app: &AppRef,
+    mode: Mode,
+    item: Option<&DetailItem>,
+    stacked_detail: bool,
+) {
     let title = if stacked_detail { " Context · detail item " } else { " Context " };
     let block = Block::default().borders(Borders::ALL).title(title);
     let inner = block.inner(area);
     f.render_widget(Clear, area);
     f.render_widget(block, area);
-    if inner.is_empty() { return; }
+    if inner.is_empty() {
+        return;
+    }
     let width = usize::from(inner.width);
-    if mode != Mode::Normal || app.spec.history.is_some() { app.ui.context_cache.borrow_mut().recent = None; }
+    if mode != Mode::Normal || app.spec.history.is_some() {
+        app.ui.context_cache.borrow_mut().recent = None;
+    }
     if !matches!(mode, Mode::Detail | Mode::Diff) || !matches!(item, Some(DetailItem::Event(_))) {
         app.ui.context_cache.borrow_mut().evidence = None;
     }

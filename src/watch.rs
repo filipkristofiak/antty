@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use notify::event::{EventKind, ModifyKind, RenameMode};
 use notify::Event;
+use notify::event::{EventKind, ModifyKind, RenameMode};
 use serde::{Deserialize, Serialize};
 
 use crate::model::Ts;

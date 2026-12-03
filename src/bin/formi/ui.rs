@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use antty::sessions::Harness;
 use antty::timeline::Column;
 use antty::tui::{
-    CURSOR_BG, HIGHLIGHT_FG, SELECTED_BG, STATS_MIN_WIDTH, StatsView, bar_lines, bytes, compact, fit_head,
-    fmt_span, fold_glyph, render_stats_panel, sidebar_width, tree_width, truncate,
+    CURSOR_BG, HIGHLIGHT_FG, SELECTED_BG, STATS_MIN_WIDTH, StatsView, bar_lines, bytes, compact, fit_head, fmt_span,
+    fold_glyph, render_stats_panel, sidebar_width, tree_width, truncate,
 };
 use ratatui::Frame;
 use ratatui::style::{Color, Modifier, Style};
@@ -92,7 +92,11 @@ pub fn layout(root: Rect, stats_panel: bool) -> Layout {
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(1)])
         .split(root);
-    let columns = [Constraint::Length(tree_width(root.width)), Constraint::Min(10), Constraint::Length(sidebar_width(root.width))];
+    let columns = [
+        Constraint::Length(tree_width(root.width)),
+        Constraint::Min(10),
+        Constraint::Length(sidebar_width(root.width)),
+    ];
     let panel = stats_panel && root.width >= STATS_MIN_WIDTH;
     let panes = Split::horizontal(&columns[..if panel { 3 } else { 2 }]).split(outer[0]);
     Layout {
@@ -224,7 +228,8 @@ fn project_row(label: &str, depth: usize, marker: char, count: usize, width: usi
 fn session_row(title: &str, depth: usize, timestamp: Option<antty::model::Ts>, width: usize) -> String {
     let indent = depth.saturating_mul(2).min(width.saturating_sub(1));
     let available = width - indent;
-    let stamp = timestamp.filter(|_| available >= 8 + " · MM-DD HH:MM".width())
+    let stamp = timestamp
+        .filter(|_| available >= 8 + " · MM-DD HH:MM".width())
         .map(|start| format!(" · {}", start.with_timezone(&chrono::Local).format("%m-%d %H:%M")));
     let stamp = stamp.as_deref().unwrap_or("");
     let label = fit_title(title, available - stamp.width());
@@ -331,12 +336,15 @@ fn dashboard(f: &mut Frame, app: &App) {
     let ranked_labels = |ranking: &[(usize, usize)]| {
         let count_w = ranking.first().map_or(1, |&(_, calls)| calls.ilog10() as usize + 1);
         let budget = usize::from(right.width).saturating_sub(count_w + 3).min(22);
-        ranking.iter().map(|&(p, calls)| {
-            let mark = if d.current == Some(p) { "▶" } else { " " };
-            let label = short_label(&app.projects[p].key.path);
-            let fitted = fit_path(&label, budget.saturating_sub(1));
-            (format!("{mark}{fitted}"), calls)
-        }).collect::<Vec<_>>()
+        ranking
+            .iter()
+            .map(|&(p, calls)| {
+                let mark = if d.current == Some(p) { "▶" } else { " " };
+                let label = short_label(&app.projects[p].key.path);
+                let fitted = fit_path(&label, budget.saturating_sub(1));
+                (format!("{mark}{fitted}"), calls)
+            })
+            .collect::<Vec<_>>()
     };
     let ranked = ranked_labels(&d.ranked);
     let week = ranked_labels(&d.week);
@@ -382,11 +390,17 @@ fn tree(f: &mut Frame, app: &App) {
             }
             Row::SessionFold { project, depth } => {
                 let folded = app.projects[project].sessions.len() - app.sessions_shown(project, app.live_since);
-                (fit_head(&format!("{}⋯ {folded} older", "  ".repeat(depth)), width).into_owned(), Style::default().fg(Color::DarkGray))
+                (
+                    fit_head(&format!("{}⋯ {folded} older", "  ".repeat(depth)), width).into_owned(),
+                    Style::default().fg(Color::DarkGray),
+                )
             }
             Row::ProjectFold => {
                 let folded = app.forest.roots.len() - app.roots_shown(app.live_since);
-                (fit_head(&format!("⋯ {folded} older projects"), width).into_owned(), Style::default().fg(Color::DarkGray))
+                (
+                    fit_head(&format!("⋯ {folded} older projects"), width).into_owned(),
+                    Style::default().fg(Color::DarkGray),
+                )
             }
         };
         let y = inner.y + 2 + r as u16;

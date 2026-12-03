@@ -406,7 +406,11 @@ impl App {
     }
 
     pub fn can_toggle_stats(&self) -> bool {
-        self.cmdline.is_none() && self.help.is_none() && self.actions.is_none() && !self.dashboard && self.pending.is_none()
+        self.cmdline.is_none()
+            && self.help.is_none()
+            && self.actions.is_none()
+            && !self.dashboard
+            && self.pending.is_none()
     }
 
     /// Rebuild `projects` from `source` under the action filter. Unindexed sessions have no
@@ -1579,7 +1583,8 @@ mod tests {
         use ratatui::{layout::Rect, style::Modifier};
 
         let make = |i, end| {
-            let path = PathBuf::from("/long-hidden-prefix-that-does-not-fit/in-the-tree-or-the-stats-rail/team").join(end);
+            let path =
+                PathBuf::from("/long-hidden-prefix-that-does-not-fit/in-the-tree-or-the-stats-rail/team").join(end);
             let mut p = project(i, [10 + i as i64]);
             p.key.path = path.clone();
             p.drill = Drill::Local(path.clone());

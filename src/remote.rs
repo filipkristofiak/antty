@@ -15,7 +15,13 @@ pub fn targets(script: &str) -> Vec<(String, TouchKind)> {
 
 pub(crate) fn push_inferred(model: &mut Model, operation: TranscriptOp<'_>, script: &str) {
     for (rel, kind) in targets(script) {
-        model.push_event(operation.event(PathBuf::from(rel), Scope::Remote, kind, TouchSource::Inferred, EventDetail::None));
+        model.push_event(operation.event(
+            PathBuf::from(rel),
+            Scope::Remote,
+            kind,
+            TouchSource::Inferred,
+            EventDetail::None,
+        ));
     }
 }
 

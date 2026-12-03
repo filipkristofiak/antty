@@ -274,8 +274,7 @@ fn message_time(message: &Value, field: &str) -> Option<Ts> {
 /// A later record's fallback clock must not permanently replace a recorded entry.
 pub(crate) fn remember_entry(model: &mut Model, who: ParticipantId, time: (Ts, TimeEvidence)) {
     let last = model.last_entry_ts.entry(who.0).or_insert(time);
-    if (time.1 == TimeEvidence::Recorded && last.1 == TimeEvidence::Fallback)
-        || (time.1 == last.1 && time.0 >= last.0)
+    if (time.1 == TimeEvidence::Recorded && last.1 == TimeEvidence::Fallback) || (time.1 == last.1 && time.0 >= last.0)
     {
         *last = time;
     }
@@ -285,7 +284,13 @@ pub(crate) fn remember_entry(model: &mut Model, who: ParticipantId, time: (Ts, T
 // span bookkeeping
 // ---------------------------------------------------------------------------
 
-pub(crate) fn push_raw_interval(model: &mut Model, who: ParticipantId, start: Ts, end: Ts, time_evidence: TimeEvidence) {
+pub(crate) fn push_raw_interval(
+    model: &mut Model,
+    who: ParticipantId,
+    start: Ts,
+    end: Ts,
+    time_evidence: TimeEvidence,
+) {
     let (start, end) = if start <= end { (start, end) } else { (end, start) };
     model.raw_intervals.entry(who.0).or_default().push(ActivityInterval { start, end, time_evidence });
     model.dirty_spans.insert(who.0);
@@ -501,9 +506,10 @@ fn ingest_custom(model: &mut Model, who: ParticipantId, v: &Value) {
             let tool = data.get("toolName").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let key = (who.0, tool_call_id.to_owned());
             let previous = model.pending_tools.remove(&key);
-            let recorded = data.get("startedAt").and_then(Value::as_str).and_then(parse_ts_iso)
-                .or_else(|| entry_time(v))
-                .or_else(|| previous.as_ref().filter(|p| p.time_evidence == TimeEvidence::Recorded).map(|p| p.start));
+            let recorded =
+                data.get("startedAt").and_then(Value::as_str).and_then(parse_ts_iso).or_else(|| entry_time(v)).or_else(
+                    || previous.as_ref().filter(|p| p.time_evidence == TimeEvidence::Recorded).map(|p| p.start),
+                );
             let (start, time_evidence) = timestamp(recorded, chrono::Utc::now);
             let new_args = &data["args"];
             // Assistant arguments are authoritative; start records can contain only
@@ -525,7 +531,15 @@ fn ingest_custom(model: &mut Model, who: ParticipantId, v: &Value) {
                 }
             }
             if let Some(label) = omp_window_label(&tool, &args) {
-                model.open_window(who, tool_call_id, label, start, omp_call_input(&tool, &args), time_evidence, cwd.clone());
+                model.open_window(
+                    who,
+                    tool_call_id,
+                    label,
+                    start,
+                    omp_call_input(&tool, &args),
+                    time_evidence,
+                    cwd.clone(),
+                );
             }
             model.pending_tools.insert(key, Pending { tool, args, start, time_evidence, cwd });
         }
@@ -752,7 +766,7 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
                 ));
                 return;
             }
-            let mut paths = read_result_paths(&details);
+            let mut paths = read_result_paths(details);
             if paths.is_empty() {
                 let Some(path_arg) = path_arg else {
                     return;
@@ -763,7 +777,13 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
                 let Some((scope, rel)) = locate(model, who, p, &file_cwd) else {
                     continue;
                 };
-                model.push_event(operation.event(rel, scope, TouchKind::Read, TouchSource::Tool("read".into()), EventDetail::None));
+                model.push_event(operation.event(
+                    rel,
+                    scope,
+                    TouchKind::Read,
+                    TouchSource::Tool("read".into()),
+                    EventDetail::None,
+                ));
             }
         }
         "write" => {
@@ -776,8 +796,12 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
                 return;
             };
             let before = explicit_before(details);
-            let after = full_text(details.get("newText").and_then(Value::as_str)
-                .or_else(|| pending.args.get("content").and_then(Value::as_str)));
+            let after = full_text(
+                details
+                    .get("newText")
+                    .and_then(Value::as_str)
+                    .or_else(|| pending.args.get("content").and_then(Value::as_str)),
+            );
             let detail = write_detail(&after, details.get("diff").and_then(Value::as_str).map(str::to_owned));
             let mut event = operation.event(rel, scope, TouchKind::Write, TouchSource::Tool("write".into()), detail);
             event.content = Some(ContentFacts { before, after });

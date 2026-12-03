@@ -14,10 +14,10 @@ use antty::git::ContentRef;
 use antty::history::{BaseCoverage, OverlayCoverage};
 use antty::model::Ts;
 
-use super::{AppRef, Mode};
 use super::compare::{clip, safe};
 use super::context_panel::path_lines;
 use super::history::stamp;
+use super::{AppRef, Mode};
 
 pub enum ContentLoad {
     Loading,
@@ -32,16 +32,8 @@ pub(crate) struct ContentOrigin {
 }
 
 pub(crate) enum ContentRevision {
-    Historical {
-        at: Ts,
-        context: EventContext,
-        committed: BaseCoverage,
-        overlay: OverlayCoverage,
-    },
-    Pinned {
-        label: String,
-        short_oid: String,
-    },
+    Historical { at: Ts, context: EventContext, committed: BaseCoverage, overlay: OverlayCoverage },
+    Pinned { label: String, short_oid: String },
 }
 
 pub(crate) enum ContentSource {
@@ -141,19 +133,28 @@ fn view_context_lines(view: &ContentView, width: usize) -> Vec<String> {
     lines.push(format!("{source} · {status}"));
     lines.extend(reason);
     if let ContentRevision::Historical { context, committed, overlay, .. } = &view.origin.revision {
-        lines.push(match context {
-            EventContext::Observed(_) => "Observed checkout context",
-            EventContext::Uncertain => "Uncertain checkout context",
-            EventContext::Unknown => "Unknown checkout context",
-        }.into());
-        lines.push(match committed {
-            BaseCoverage::Exact => "Committed tree: exact",
-            BaseCoverage::Unavailable => "Committed tree: unavailable",
-        }.into());
-        lines.push(match overlay {
-            OverlayCoverage::Partial => "Local edits: partly recorded",
-            OverlayCoverage::Unknown => "Local edits: unknown",
-        }.into());
+        lines.push(
+            match context {
+                EventContext::Observed(_) => "Observed checkout context",
+                EventContext::Uncertain => "Uncertain checkout context",
+                EventContext::Unknown => "Unknown checkout context",
+            }
+            .into(),
+        );
+        lines.push(
+            match committed {
+                BaseCoverage::Exact => "Committed tree: exact",
+                BaseCoverage::Unavailable => "Committed tree: unavailable",
+            }
+            .into(),
+        );
+        lines.push(
+            match overlay {
+                OverlayCoverage::Partial => "Local edits: partly recorded",
+                OverlayCoverage::Unknown => "Local edits: unknown",
+            }
+            .into(),
+        );
     }
     for line in &mut lines {
         line.truncate(clip(line, width).len());
@@ -197,15 +198,23 @@ mod tests {
         let at = chrono::DateTime::from_timestamp(1_767_262_440, 0).unwrap();
         let view = viewer(
             ContentRevision::Historical {
-                at, context: EventContext::Uncertain, committed: BaseCoverage::Unavailable, overlay: OverlayCoverage::Partial,
+                at,
+                context: EventContext::Uncertain,
+                committed: BaseCoverage::Unavailable,
+                overlay: OverlayCoverage::Partial,
             },
             ContentSource::Recorded,
             ContentLoad::Ready(Arc::new(ContentState::Text("private file contents".into()))),
         );
         let panel = view_context_lines(&view, 32).join("\n");
         for expected in [
-            "auth-checkout", "src/auth.rs", &stamp(at), "Recorded bytes · available",
-            "Uncertain checkout context", "Committed tree: unavailable", "Local edits: partly recorded",
+            "auth-checkout",
+            "src/auth.rs",
+            &stamp(at),
+            "Recorded bytes · available",
+            "Uncertain checkout context",
+            "Committed tree: unavailable",
+            "Local edits: partly recorded",
         ] {
             assert!(panel.contains(expected), "{panel}");
         }

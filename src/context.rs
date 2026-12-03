@@ -268,15 +268,14 @@ impl ContextHistory {
         // gap is not. For a nonzero operation, touching both sides crosses it.
         let in_gap = |first, last| crate::branches::overlaps((start, end), first, last);
         if self.gaps.iter().any(|g| checkout(&g.checkout) && in_gap(g.start, g.end))
-            || self.transitions.iter().any(|t| {
-                checkout(&t.checkout) && in_gap(t.earliest, Some(t.latest))
-            })
+            || self.transitions.iter().any(|t| checkout(&t.checkout) && in_gap(t.earliest, Some(t.latest)))
         {
             return EventContext::Uncertain;
         }
-        let mut overlapping = self.contexts.values().filter(|c| {
-            checkout(&c.checkout) && c.first_observed <= end && c.last_observed >= start
-        });
+        let mut overlapping = self
+            .contexts
+            .values()
+            .filter(|c| checkout(&c.checkout) && c.first_observed <= end && c.last_observed >= start);
         let Some(first) = overlapping.next() else { return EventContext::Unknown };
         if overlapping.next().is_some() {
             return EventContext::Uncertain;

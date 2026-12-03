@@ -18,9 +18,8 @@ use uuid::Uuid;
 use crate::attrib::state_file_stem;
 use crate::context::{
     AttributionEvidence, CheckoutContext, CheckoutId, CheckoutTransition, ContentFacts, ContentState,
-    ContentUnavailable, ContextId, CoverageGap, EventContext, HeadState, ObservationBatch,
-    ObservationEvidence, ObservedFs, PathPresence, PathSample, RenameEndpoint, RenamePair, SampleId,
-    TransitionReason,
+    ContentUnavailable, ContextId, CoverageGap, EventContext, HeadState, ObservationBatch, ObservationEvidence,
+    ObservedFs, PathPresence, PathSample, RenameEndpoint, RenamePair, SampleId, TransitionReason,
 };
 use crate::model::{FsChange, Ts};
 use crate::snapshot::MAX_SNAPSHOT_BYTES;
@@ -204,7 +203,10 @@ fn cap_input(input: &str) -> Cow<'_, str> {
         return Cow::Borrowed(input);
     }
     let suffix = "\n… (truncated)";
-    let end = input.floor_char_boundary(INPUT_MAX - suffix.len());
+    let mut end = INPUT_MAX - suffix.len();
+    while !input.is_char_boundary(end) {
+        end -= 1;
+    }
     Cow::Owned(format!("{}{suffix}", &input[..end]))
 }
 
@@ -242,6 +244,8 @@ struct Raw<'a> {
     rename: Option<Rename<'a>>,
 }
 
+// Built and serialized one record at a time; boxing fields would only add allocations.
+#[allow(clippy::large_enum_variant)]
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "disposition", rename_all = "snake_case")]
 enum Watch<'a> {
@@ -261,10 +265,29 @@ enum Watch<'a> {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Record<'a> {
-    Run { format: u32, checkout: WirePath<'a>, observer: Uuid },
-    Context { id: ContextId, head: Cow<'a, HeadState>, first_observed: Ts, last_observed: Ts },
-    Gap { start: Ts, end: Option<Ts>, reason: Cow<'a, str> },
-    Transition { from: Option<ContextId>, to: Option<ContextId>, earliest: Ts, latest: Ts, reason: TransitionReason },
+    Run {
+        format: u32,
+        checkout: WirePath<'a>,
+        observer: Uuid,
+    },
+    Context {
+        id: ContextId,
+        head: Cow<'a, HeadState>,
+        first_observed: Ts,
+        last_observed: Ts,
+    },
+    Gap {
+        start: Ts,
+        end: Option<Ts>,
+        reason: Cow<'a, str>,
+    },
+    Transition {
+        from: Option<ContextId>,
+        to: Option<ContextId>,
+        earliest: Ts,
+        latest: Ts,
+        reason: TransitionReason,
+    },
     Sample {
         id: SampleId,
         #[serde(flatten)]
@@ -279,7 +302,10 @@ enum Record<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         boundary: Option<Boundary>,
     },
-    WatchEvent { evidence: Cow<'a, ObservationEvidence>, watch: Watch<'a> },
+    WatchEvent {
+        evidence: Cow<'a, ObservationEvidence>,
+        watch: Watch<'a>,
+    },
     End,
 }
 
@@ -317,8 +343,17 @@ impl Journal {
         let dir = state_dir.join("contexts").join(state_file_stem(&checkout.0));
         fs::create_dir_all(&dir).map_err(|error| persist_error(&dir, error))?;
         let path = dir.join(format!("{observer}.jsonl"));
-        let file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|error| persist_error(&path, error))?;
-        let mut journal = Self { out: BufWriter::new(file), path, checkout: checkout.clone(), observer, seq: 0, last_at: at, ended: false };
+        let file =
+            OpenOptions::new().write(true).create_new(true).open(&path).map_err(|error| persist_error(&path, error))?;
+        let mut journal = Self {
+            out: BufWriter::new(file),
+            path,
+            checkout: checkout.clone(),
+            observer,
+            seq: 0,
+            last_at: at,
+            ended: false,
+        };
         journal.write(Line {
             seq: None,
             at,
@@ -333,14 +368,18 @@ impl Journal {
             || batch.contexts.iter().any(|c| c.checkout != self.checkout || c.id.observer != self.observer)
             || batch.gaps.iter().any(|g| g.checkout != self.checkout)
             || batch.transitions.iter().any(|t| t.checkout != self.checkout)
-            || batch.samples.iter().any(|s| s.checkout != self.checkout || s.id.observer != self.observer || !safe_path(&s.rel, false))
+            || batch
+                .samples
+                .iter()
+                .any(|s| s.checkout != self.checkout || s.id.observer != self.observer || !safe_path(&s.rel, false))
         {
             return Err(persist_error(&self.path, "batch contains mismatched checkout, provenance or path"));
         }
         for observation in &batch.observed {
             let rel = observation.raw.path.strip_prefix(&self.checkout.0).ok();
-            if !rel.is_some_and(|rel| safe_path(rel, false) && valid_pair(observation.rename.as_ref(), &self.checkout, rel))
-                || observation.raw.rename.as_ref().is_some_and(|path| !safe_path(path, true))
+            if !rel.is_some_and(|rel| {
+                safe_path(rel, false) && valid_pair(observation.rename.as_ref(), &self.checkout, rel)
+            }) || observation.raw.rename.as_ref().is_some_and(|path| !safe_path(path, true))
                 || observation.raw.at != observation.evidence.received_at
                 || !self.valid_evidence(&observation.evidence)
             {
@@ -348,78 +387,106 @@ impl Journal {
             }
         }
         for context in &batch.contexts {
-            self.append(context.last_observed, Record::Context {
-                id: context.id,
-                head: Cow::Borrowed(&context.head),
-                first_observed: context.first_observed,
-                last_observed: context.last_observed,
-            })?;
+            self.append(
+                context.last_observed,
+                Record::Context {
+                    id: context.id,
+                    head: Cow::Borrowed(&context.head),
+                    first_observed: context.first_observed,
+                    last_observed: context.last_observed,
+                },
+            )?;
         }
         for gap in &batch.gaps {
-            self.append(gap.end.unwrap_or(gap.start), Record::Gap {
-                start: gap.start, end: gap.end, reason: Cow::Borrowed(&gap.reason),
-            })?;
+            self.append(
+                gap.end.unwrap_or(gap.start),
+                Record::Gap { start: gap.start, end: gap.end, reason: Cow::Borrowed(&gap.reason) },
+            )?;
         }
         for transition in &batch.transitions {
-            self.append(transition.latest, Record::Transition {
-                from: transition.from, to: transition.to, earliest: transition.earliest,
-                latest: transition.latest, reason: transition.reason,
-            })?;
+            self.append(
+                transition.latest,
+                Record::Transition {
+                    from: transition.from,
+                    to: transition.to,
+                    earliest: transition.earliest,
+                    latest: transition.latest,
+                    reason: transition.reason,
+                },
+            )?;
         }
         for sample in &batch.samples {
-            self.append(sample.at, Record::Sample {
-                id: sample.id,
-                rel: WirePath::borrowed(&sample.rel),
-                context: sample.context,
-                presence: sample.presence,
-                content: bounded_content(&sample.content),
-            })?;
+            self.append(
+                sample.at,
+                Record::Sample {
+                    id: sample.id,
+                    rel: WirePath::borrowed(&sample.rel),
+                    context: sample.context,
+                    presence: sample.presence,
+                    content: bounded_content(&sample.content),
+                },
+            )?;
         }
         for observation in &batch.observed {
             let rel = observation.raw.path.strip_prefix(&batch.checkout.0).expect("validated observation path");
-            self.append(observation.raw.at, Record::Observation { raw: Some(Raw {
-                rel: WirePath::borrowed(rel),
-                raw_kind: observation.raw.kind,
-                generation: observation.raw.generation,
-                raw_destination: observation.raw.rename.as_deref().map(WirePath::borrowed),
-                context: observation.context,
-                before: observation.before,
-                after: observation.after,
-                evidence: Cow::Borrowed(&observation.evidence),
-                rename: observation.rename.as_ref().map(Rename::from),
-            }), boundary: None })?;
+            self.append(
+                observation.raw.at,
+                Record::Observation {
+                    raw: Some(Raw {
+                        rel: WirePath::borrowed(rel),
+                        raw_kind: observation.raw.kind,
+                        generation: observation.raw.generation,
+                        raw_destination: observation.raw.rename.as_deref().map(WirePath::borrowed),
+                        context: observation.context,
+                        before: observation.before,
+                        after: observation.after,
+                        evidence: Cow::Borrowed(&observation.evidence),
+                        rename: observation.rename.as_ref().map(Rename::from),
+                    }),
+                    boundary: None,
+                },
+            )?;
         }
         let at = self.last_at.max(batch.watermark.unwrap_or(self.last_at));
-        self.append(at, Record::Observation {
-            raw: None, boundary: Some(Boundary { generation: batch.generation, watermark: batch.watermark }),
-        })?;
+        self.append(
+            at,
+            Record::Observation {
+                raw: None,
+                boundary: Some(Boundary { generation: batch.generation, watermark: batch.watermark }),
+            },
+        )?;
         self.flush()
     }
 
     pub fn watch(&mut self, watch: &WatchRecord) -> Result<(), String> {
-        if self.checkout != watch.checkout || !self.valid_evidence(&watch.evidence)
-            || !safe_path(&watch.rel, false) || !valid_pair(watch.rename.as_ref(), &watch.checkout, &watch.rel)
+        if self.checkout != watch.checkout
+            || !self.valid_evidence(&watch.evidence)
+            || !safe_path(&watch.rel, false)
+            || !valid_pair(watch.rename.as_ref(), &watch.checkout, &watch.rel)
             || watch.author.as_ref().is_some_and(|author| !safe_path(&author.file, true))
         {
             return Err(persist_error(&self.path, "watch event has invalid path or provenance"));
         }
-        self.append(watch.at, Record::WatchEvent {
-            evidence: Cow::Borrowed(&watch.evidence),
-            watch: Watch::Classified {
-                rel: WirePath::borrowed(&watch.rel),
-                change: watch.change,
-                context: watch.context,
-                content: watch.content.as_ref().map(bounded_facts),
-                rename: watch.rename.as_ref().map(Rename::from),
-                author: watch.author.as_ref().map(|author| Author {
-                    file: WirePath::borrowed(&author.file),
-                    call_id: Cow::Borrowed(&author.call_id),
-                    tool: Cow::Borrowed(&author.tool),
-                    input: author.input.as_deref().map(cap_input),
-                }),
-                diff: watch.diff.as_deref().map(Cow::Borrowed),
+        self.append(
+            watch.at,
+            Record::WatchEvent {
+                evidence: Cow::Borrowed(&watch.evidence),
+                watch: Watch::Classified {
+                    rel: WirePath::borrowed(&watch.rel),
+                    change: watch.change,
+                    context: watch.context,
+                    content: watch.content.as_ref().map(bounded_facts),
+                    rename: watch.rename.as_ref().map(Rename::from),
+                    author: watch.author.as_ref().map(|author| Author {
+                        file: WirePath::borrowed(&author.file),
+                        call_id: Cow::Borrowed(&author.call_id),
+                        tool: Cow::Borrowed(&author.tool),
+                        input: author.input.as_deref().map(cap_input),
+                    }),
+                    diff: watch.diff.as_deref().map(Cow::Borrowed),
+                },
             },
-        })?;
+        )?;
         self.flush()
     }
 
@@ -428,9 +495,10 @@ impl Journal {
         if !self.valid_evidence(&evidence) {
             return Err(persist_error(&self.path, "watch disposition has invalid provenance"));
         }
-        self.append(evidence.received_at, Record::WatchEvent {
-            evidence: Cow::Borrowed(&evidence), watch: Watch::Discarded,
-        })?;
+        self.append(
+            evidence.received_at,
+            Record::WatchEvent { evidence: Cow::Borrowed(&evidence), watch: Watch::Discarded },
+        )?;
         self.flush()
     }
 
@@ -479,8 +547,10 @@ fn file_label(path: &Path) -> String {
 
 fn valid_pair(pair: Option<&RenamePair>, checkout: &CheckoutId, rel: &Path) -> bool {
     pair.is_none_or(|pair| {
-        pair.from.checkout == *checkout && pair.from.rel == rel
-            && safe_path(&pair.to.checkout.0, true) && safe_path(&pair.to.rel, false)
+        pair.from.checkout == *checkout
+            && pair.from.rel == rel
+            && safe_path(&pair.to.checkout.0, true)
+            && safe_path(&pair.to.rel, false)
     })
 }
 
@@ -524,8 +594,9 @@ struct CachedRun {
 }
 
 fn read_replay_cache(path: &Path) -> HashMap<String, CachedRun> {
-    let Some(cache) = fs::read(path).ok().and_then(|bytes| rmp_serde::from_slice::<ReplayCache>(&bytes).ok())
-    else { return HashMap::new() };
+    let Some(cache) = fs::read(path).ok().and_then(|bytes| rmp_serde::from_slice::<ReplayCache>(&bytes).ok()) else {
+        return HashMap::new();
+    };
     if cache.format != REPLAY_CACHE_FORMAT || cache.version != env!("CARGO_PKG_VERSION") {
         return HashMap::new();
     }
@@ -570,9 +641,14 @@ pub fn load(state_dir: &Path, roots: &[PathBuf]) -> Replay {
                 Some((name, meta.len(), meta.modified().ok()?))
             });
             let hit = stamp.and_then(|(name, len, modified)| {
-                cache.get(name).is_some_and(|run| {
-                    run.len == len && run.modified == modified && roots.contains(run.outcome.batch.checkout.0.as_path())
-                }).then_some(name)
+                cache
+                    .get(name)
+                    .is_some_and(|run| {
+                        run.len == len
+                            && run.modified == modified
+                            && roots.contains(run.outcome.batch.checkout.0.as_path())
+                    })
+                    .then_some(name)
             });
             let (run, stamp) = if let Some(name) = hit {
                 (cache.remove(name).unwrap().outcome, stamp)
@@ -600,10 +676,13 @@ pub fn load(state_dir: &Path, roots: &[PathBuf]) -> Replay {
             outcomes.push((run, stamp));
         }
         if changed || !cache.is_empty() {
-            let runs = outcomes.iter().filter_map(|(outcome, stamp)| {
-                let (name, len, modified) = (*stamp)?;
-                Some(CachedRunRef { name, len, modified, outcome })
-            }).collect();
+            let runs = outcomes
+                .iter()
+                .filter_map(|(outcome, stamp)| {
+                    let (name, len, modified) = (*stamp)?;
+                    Some(CachedRunRef { name, len, modified, outcome })
+                })
+                .collect();
             let snapshot = ReplayCacheRef { format: REPLAY_CACHE_FORMAT, version: env!("CARGO_PKG_VERSION"), runs };
             // The cache is disposable: encode or write errors leave JSONL to be read next start.
             if let Ok(bytes) = rmp_serde::to_vec(&snapshot) {
@@ -705,7 +784,11 @@ impl RunReader {
     }
 
     fn definition(&self, id: ContextId) -> Option<&CheckoutContext> {
-        self.staged.contexts.iter().rev().find(|context| context.id == id)
+        self.staged
+            .contexts
+            .iter()
+            .rev()
+            .find(|context| context.id == id)
             .or_else(|| self.definitions.get(&id).map(|&index| &self.batch.contexts[index]))
     }
 
@@ -724,7 +807,9 @@ impl RunReader {
         let checkout = &self.batch.checkout;
         match record {
             Record::Context { id, head, first_observed, last_observed } => {
-                if id.observer != self.observer || first_observed > last_observed || last_observed != at
+                if id.observer != self.observer
+                    || first_observed > last_observed
+                    || last_observed != at
                     || self.definition(id).is_some_and(|old| {
                         first_observed != old.first_observed || *head != old.head || last_observed < old.last_observed
                     })
@@ -732,23 +817,38 @@ impl RunReader {
                     return Err("invalid or conflicting context definition");
                 }
                 self.staged.contexts.push(CheckoutContext {
-                    id, checkout: checkout.clone(), head: head.into_owned(), first_observed, last_observed,
+                    id,
+                    checkout: checkout.clone(),
+                    head: head.into_owned(),
+                    first_observed,
+                    last_observed,
                 });
             }
             Record::Gap { start, end, reason } => {
                 if end.is_some_and(|end| end < start) || end.unwrap_or(start) != at {
                     return Err("invalid coverage gap bounds");
                 }
-                self.staged.gaps.push(CoverageGap { checkout: checkout.clone(), start, end, reason: reason.into_owned() });
+                self.staged.gaps.push(CoverageGap {
+                    checkout: checkout.clone(),
+                    start,
+                    end,
+                    reason: reason.into_owned(),
+                });
             }
             Record::Transition { from, to, earliest, latest, reason } => {
-                if earliest > latest || latest != at
+                if earliest > latest
+                    || latest != at
                     || from.into_iter().chain(to).any(|id| self.definition(id).is_none())
                 {
                     return Err("invalid transition bounds or context reference");
                 }
                 self.staged.transitions.push(CheckoutTransition {
-                    checkout: checkout.clone(), from, to, earliest, latest, reason,
+                    checkout: checkout.clone(),
+                    from,
+                    to,
+                    earliest,
+                    latest,
+                    reason,
                 });
             }
             Record::Sample { id, rel, context, presence, content } => {
@@ -764,19 +864,27 @@ impl RunReader {
             Record::Observation { raw: Some(raw), boundary: None } => {
                 let rel = raw.rel.relative()?;
                 let rename = raw.rename.map(RenamePair::try_from).transpose()?;
-                if raw.evidence.observer != self.observer || raw.evidence.received_at != at
+                if raw.evidence.observer != self.observer
+                    || raw.evidence.received_at != at
                     || !valid_pair(rename.as_ref(), checkout, &rel)
                 {
                     return Err("invalid observation identity or rename source");
                 }
                 let raw_fs = RawFs {
-                    path: checkout.0.join(rel), kind: raw.raw_kind, at, generation: raw.generation,
+                    path: checkout.0.join(rel),
+                    kind: raw.raw_kind,
+                    at,
+                    generation: raw.generation,
                     rename: raw.raw_destination.map(WirePath::absolute).transpose()?,
                 };
                 let context = self.check_context(raw.context);
                 self.staged.observed.push(ObservedFs {
-                    raw: raw_fs, context, before: raw.before, after: raw.after,
-                    evidence: raw.evidence.into_owned(), rename,
+                    raw: raw_fs,
+                    context,
+                    before: raw.before,
+                    after: raw.after,
+                    evidence: raw.evidence.into_owned(),
+                    rename,
                 });
             }
             Record::Observation { raw: None, boundary: Some(boundary) } => {
@@ -795,8 +903,9 @@ impl RunReader {
                 }
                 let evidence = evidence.into_owned();
                 match watch {
-                    Watch::Discarded if self.authoritative && !self.stage_bad && !self.ended =>
-                        self.discards.push((checkout.clone(), evidence)),
+                    Watch::Discarded if self.authoritative && !self.stage_bad && !self.ended => {
+                        self.discards.push((checkout.clone(), evidence))
+                    }
                     Watch::Discarded => {}
                     Watch::Classified { rel, change, context, content, rename, author, diff } => {
                         let rel = rel.relative()?;
@@ -804,23 +913,33 @@ impl RunReader {
                         if !valid_pair(rename.as_ref(), checkout, &rel) {
                             return Err("watch event rename belongs to another source");
                         }
-                        let author = author.map(|author| -> Result<_, &'static str> {
-                            Ok(WatchAuthor {
-                                file: author.file.absolute()?,
-                                call_id: author.call_id.into_owned(),
-                                tool: author.tool.into_owned(),
-                                input: author.input.map(|input| match cap_input(&input) {
-                                    Cow::Borrowed(_) => input.into_owned(),
-                                    Cow::Owned(capped) => capped,
-                                }),
+                        let author = author
+                            .map(|author| -> Result<_, &'static str> {
+                                Ok(WatchAuthor {
+                                    file: author.file.absolute()?,
+                                    call_id: author.call_id.into_owned(),
+                                    tool: author.tool.into_owned(),
+                                    input: author.input.map(|input| match cap_input(&input) {
+                                        Cow::Borrowed(_) => input.into_owned(),
+                                        Cow::Owned(capped) => capped,
+                                    }),
+                                })
                             })
-                        }).transpose()?;
+                            .transpose()?;
                         let checkout = checkout.clone();
                         let checked = self.check_context(context);
                         let trusted = self.authoritative && !self.ended && !self.stage_bad && checked == context;
                         let mut record = WatchRecord {
-                            checkout, rel, at, change, context: checked, evidence, rename, author,
-                            content: content.map(checked_facts), diff: diff.map(Cow::into_owned),
+                            checkout,
+                            rel,
+                            at,
+                            change,
+                            context: checked,
+                            evidence,
+                            rename,
+                            author,
+                            content: content.map(checked_facts),
+                            diff: diff.map(Cow::into_owned),
                         };
                         if !trusted {
                             degrade(&mut record);
@@ -837,9 +956,7 @@ impl RunReader {
     }
 
     fn finish_stage(&mut self, boundary: Option<Boundary>) {
-        let mut stage = std::mem::replace(
-            &mut self.staged, ObservationBatch::new(self.batch.checkout.clone(), 0),
-        );
+        let mut stage = std::mem::replace(&mut self.staged, ObservationBatch::new(self.batch.checkout.clone(), 0));
         if let Some(boundary) = boundary.filter(|_| !self.stage_bad && self.authoritative && !self.ended) {
             self.batch.generation = boundary.generation;
             if let Some(watermark) = boundary.watermark {
@@ -858,9 +975,13 @@ impl RunReader {
                 }
             }
             for gap in stage.gaps {
-                if let Some(open) = self.batch.gaps.iter_mut().rev().find(|old| {
-                    old.start == gap.start && old.end.is_none() && old.reason == gap.reason
-                }) {
+                if let Some(open) = self
+                    .batch
+                    .gaps
+                    .iter_mut()
+                    .rev()
+                    .find(|old| old.start == gap.start && old.end.is_none() && old.reason == gap.reason)
+                {
                     open.end = gap.end;
                 } else {
                     self.batch.gaps.push(gap);
@@ -888,15 +1009,20 @@ impl RunReader {
         {
             self.batch.gaps.push(CoverageGap {
                 checkout: self.batch.checkout.clone(),
-                start, end, reason: DAMAGED.into(),
+                start,
+                end,
+                reason: DAMAGED.into(),
             });
         }
     }
 
     fn finish(mut self) -> RunOutcome {
         let stage = &self.staged;
-        if !(stage.contexts.is_empty() && stage.gaps.is_empty() && stage.transitions.is_empty()
-            && stage.samples.is_empty() && stage.observed.is_empty())
+        if !(stage.contexts.is_empty()
+            && stage.gaps.is_empty()
+            && stage.transitions.is_empty()
+            && stage.samples.is_empty()
+            && stage.observed.is_empty())
         {
             self.damage("checkout journal ended before an observation boundary");
             self.finish_stage(None);
@@ -927,8 +1053,8 @@ fn read_run(path: &Path, stem: &str, roots: &HashSet<&Path>, synthetic: &mut u64
     if !roots.contains(checkout.as_path()) {
         return Err(format!("checkout mismatch: run belongs to {}", escaped(&checkout)));
     }
-    let filename_matches = path.file_stem().and_then(|name| name.to_str())
-        .and_then(|name| Uuid::parse_str(name).ok()) == Some(observer);
+    let filename_matches =
+        path.file_stem().and_then(|name| name.to_str()).and_then(|name| Uuid::parse_str(name).ok()) == Some(observer);
     let authoritative = filename_matches && state_file_stem(&checkout) == stem;
     let mut run = RunReader::new(CheckoutId(checkout), observer, at, authoritative);
     loop {
@@ -972,30 +1098,44 @@ fn recover_line(run: &mut RunReader, bytes: &[u8], synthetic: &mut u64, check_se
     }
     let Ok(at) = from_value::<Ts>(row["at"].clone()) else { return };
     let (payload, evidence, change) = match row["kind"].as_str() {
-        Some("watch_event") if row["watch"]["disposition"] == "classified" => (
-            &row["watch"], &row["evidence"], from_value::<FsChange>(row["watch"]["change"].clone()).ok(),
-        ),
+        Some("watch_event") if row["watch"]["disposition"] == "classified" => {
+            (&row["watch"], &row["evidence"], from_value::<FsChange>(row["watch"]["change"].clone()).ok())
+        }
         Some("observation") => (
-            &row["raw"], &row["raw"]["evidence"],
+            &row["raw"],
+            &row["raw"]["evidence"],
             from_value::<FsKind>(row["raw"]["raw_kind"].clone()).ok().map(change_of),
         ),
         _ => return,
     };
-    let (Some(change), Ok(rel)) = (change, WirePath::deserialize(payload).and_then(|p| {
-        p.relative().map_err(serde::de::Error::custom)
-    })) else { return };
-    let evidence = from_value::<ObservationEvidence>(evidence.clone()).ok()
+    let (Some(change), Ok(rel)) =
+        (change, WirePath::deserialize(payload).and_then(|p| p.relative().map_err(serde::de::Error::custom)))
+    else {
+        return;
+    };
+    let evidence = from_value::<ObservationEvidence>(evidence.clone())
+        .ok()
         .filter(|evidence| evidence.observer == run.observer)
         .unwrap_or_else(|| {
             *synthetic += 1;
             ObservationEvidence {
-                observer: Uuid::nil(), seq: *synthetic, received_at: at, captured_at: None,
+                observer: Uuid::nil(),
+                seq: *synthetic,
+                received_at: at,
+                captured_at: None,
                 attribution: AttributionEvidence::TransitionUncertain,
             }
         });
     let mut record = WatchRecord {
-        checkout: run.batch.checkout.clone(), rel, at, change, context: EventContext::Uncertain,
-        content: None, evidence, rename: None, author: None,
+        checkout: run.batch.checkout.clone(),
+        rel,
+        at,
+        change,
+        context: EventContext::Uncertain,
+        content: None,
+        evidence,
+        rename: None,
+        author: None,
         diff: payload["diff"].as_str().map(str::to_owned),
     };
     degrade(&mut record);
@@ -1073,8 +1213,10 @@ fn inconsistent_ids(batches: &mut [ObservationBatch]) -> bool {
         batch.contexts.retain(|context| {
             if bad_contexts.contains(&context.id) {
                 batch.gaps.push(CoverageGap {
-                    checkout: context.checkout.clone(), start: context.first_observed,
-                    end: Some(context.last_observed), reason: DAMAGED.into(),
+                    checkout: context.checkout.clone(),
+                    start: context.first_observed,
+                    end: Some(context.last_observed),
+                    reason: DAMAGED.into(),
                 });
                 false
             } else {
@@ -1102,7 +1244,8 @@ fn merge_records(
     }
     let samples: HashMap<_, _> = replay.batches.iter().flat_map(|b| b.samples.iter().map(|s| (s.id, s))).collect();
     let contexts: HashMap<_, _> = replay.batches.iter().flat_map(|b| b.contexts.iter().map(|c| (c.id, c))).collect();
-    let discarded: HashMap<_, _> = discards.into_iter().map(|(checkout, e)| ((checkout, evidence_id(&e)), e.received_at)).collect();
+    let discarded: HashMap<_, _> =
+        discards.into_iter().map(|(checkout, e)| ((checkout, evidence_id(&e)), e.received_at)).collect();
     let mut by_id: HashMap<WatchKey, (WatchRecord, bool)> = HashMap::new();
     let mut conflict = false;
     for (checkout, event) in raw {
@@ -1125,10 +1268,10 @@ fn merge_records(
             }
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 let (prior, prior_trusted) = entry.get_mut();
-                if prior.rel != record.rel || prior.evidence.received_at != record.evidence.received_at {
-                    degrade(prior);
-                    conflict = true;
-                } else if *prior_trusted && trusted && *prior != record {
+                if prior.rel != record.rel
+                    || prior.evidence.received_at != record.evidence.received_at
+                    || (*prior_trusted && trusted && *prior != record)
+                {
                     degrade(prior);
                     conflict = true;
                 } else if !*prior_trusted && trusted {
@@ -1155,9 +1298,11 @@ fn merge_records(
         if let Some(pair) = &mut record.rename {
             for endpoint in [&mut pair.from, &mut pair.to] {
                 for id in [&mut endpoint.before, &mut endpoint.after] {
-                    if id.is_some_and(|id| samples.get(&id)
-                        .is_none_or(|sample| sample.checkout != endpoint.checkout || sample.rel != endpoint.rel))
-                    {
+                    if id.is_some_and(|id| {
+                        samples
+                            .get(&id)
+                            .is_none_or(|sample| sample.checkout != endpoint.checkout || sample.rel != endpoint.rel)
+                    }) {
                         conflict |= replay.batches.iter().any(|batch| batch.checkout == endpoint.checkout);
                         *id = None;
                     }
@@ -1167,7 +1312,12 @@ fn merge_records(
         replay.records.push(record);
     }
     replay.records.sort_unstable_by(|a, b| {
-        (a.at, evidence_id(&a.evidence), &a.checkout, &a.rel).cmp(&(b.at, evidence_id(&b.evidence), &b.checkout, &b.rel))
+        (a.at, evidence_id(&a.evidence), &a.checkout, &a.rel).cmp(&(
+            b.at,
+            evidence_id(&b.evidence),
+            &b.checkout,
+            &b.rel,
+        ))
     });
     if conflict {
         replay.notices.push("checkout evidence: conflicting watcher records or missing evidence references".into());
@@ -1182,13 +1332,12 @@ fn change_of(kind: FsKind) -> FsChange {
     }
 }
 
-fn raw_record(
-    checkout: CheckoutId, event: ObservedFs, samples: &HashMap<SampleId, &PathSample>,
-) -> WatchRecord {
+fn raw_record(checkout: CheckoutId, event: ObservedFs, samples: &HashMap<SampleId, &PathSample>) -> WatchRecord {
     let at = event.raw.at;
     let rel = event.raw.path.strip_prefix(&checkout.0).expect("decoded checkout path");
-    let sample = |id: Option<SampleId>| id.and_then(|id| samples.get(&id).copied())
-        .filter(|s| s.checkout == checkout && s.rel == rel);
+    let sample = |id: Option<SampleId>| {
+        id.and_then(|id| samples.get(&id).copied()).filter(|s| s.checkout == checkout && s.rel == rel)
+    };
     let change = change_of(event.raw.kind);
     let mut evidence = event.evidence;
     evidence.attribution = if event.context == EventContext::Uncertain {
@@ -1196,21 +1345,36 @@ fn raw_record(
     } else {
         AttributionEvidence::Unattributed
     };
-    let content = sample(event.after).filter(|s| {
-        s.context == event.context && s.at >= at && Some(s.at) == evidence.captured_at
-            && match (change, s.presence) {
-                (_, PathPresence::Unknown) | (FsChange::Removed, PathPresence::Absent) => true,
-                (FsChange::Created | FsChange::Modified, PathPresence::Present { .. }) => true,
-                _ => false,
-            }
-    }).map(|after| {
-        let before = sample(event.before).filter(|s| {
-            matches!(event.context, EventContext::Observed(_)) && s.context == event.context && s.at < at
-        }).map(|s| s.content.clone());
-        ContentFacts { before, after: after.content.clone() }
-    });
+    let content = sample(event.after)
+        .filter(|s| {
+            s.context == event.context
+                && s.at >= at
+                && Some(s.at) == evidence.captured_at
+                && matches!(
+                    (change, s.presence),
+                    (_, PathPresence::Unknown)
+                        | (FsChange::Removed, PathPresence::Absent)
+                        | (FsChange::Created | FsChange::Modified, PathPresence::Present { .. })
+                )
+        })
+        .map(|after| {
+            let before = sample(event.before)
+                .filter(|s| {
+                    matches!(event.context, EventContext::Observed(_)) && s.context == event.context && s.at < at
+                })
+                .map(|s| s.content.clone());
+            ContentFacts { before, after: after.content.clone() }
+        });
     WatchRecord {
-        rel: rel.to_path_buf(), checkout, at, change, context: event.context, content,
-        evidence, rename: event.rename, author: None, diff: None,
+        rel: rel.to_path_buf(),
+        checkout,
+        at,
+        change,
+        context: event.context,
+        content,
+        evidence,
+        rename: event.rename,
+        author: None,
+        diff: None,
     }
 }

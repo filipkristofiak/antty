@@ -26,7 +26,16 @@ pub struct MovesView {
 
 impl MovesView {
     pub fn new(start: FileTarget, back: Mode) -> Self {
-        Self { chain: MoveChain::new(start), selected: 0, history_scroll: 0, history_focus: false, back, links: Vec::new(), history: Vec::new(), revision: 0 }
+        Self {
+            chain: MoveChain::new(start),
+            selected: 0,
+            history_scroll: 0,
+            history_focus: false,
+            back,
+            links: Vec::new(),
+            history: Vec::new(),
+            revision: 0,
+        }
     }
 
     pub fn reset_cursor(&mut self) {
@@ -37,8 +46,11 @@ impl MovesView {
 
     pub fn refresh(&mut self, model: &Model, projection: &ActivityProjection, git_links: &[MoveLink]) {
         let end = self.chain.end();
-        self.links = moves::recorded_links(model).into_iter().chain(git_links.iter().cloned())
-            .filter(|link| link.from == *end || link.to == *end).collect();
+        self.links = moves::recorded_links(model)
+            .into_iter()
+            .chain(git_links.iter().cloned())
+            .filter(|link| link.from == *end || link.to == *end)
+            .collect();
         self.links.sort_by_key(|link| (matches!(link.provenance, MoveProvenance::Git { .. }), link.at));
         self.history = moves::chain_events(model, projection, &self.chain);
         self.revision = model.revision;
@@ -52,7 +64,9 @@ impl MovesView {
 }
 
 pub fn in_scope(model: &Model, scope: &ActivityScope, link: &MoveLink) -> bool {
-    if *scope == ActivityScope::All { return true; }
+    if *scope == ActivityScope::All {
+        return true;
+    }
     if let MoveProvenance::Git { a, b, .. } = &link.provenance {
         let Scope::Project(root) = link.from.scope else { return false };
         model.context_history.contexts.values().any(|c| {
@@ -91,7 +105,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         "Enter follow · Tab history"
     };
     let undo = if view.chain.edges.is_empty() { "" } else { " · Backspace undo edge" };
-    let block = Block::default().borders(Borders::ALL).title(" Move links ")
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Move links ")
         .title_bottom(format!(" {focus}{undo} · q back · ? help "));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -109,10 +125,13 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     super::detail::evidence_line(&mut crumbs, &breadcrumb, inner.width);
     crumbs.truncate(3);
     let [header, caption, links, history_header, history] = Layout::vertical([
-        Constraint::Length(1 + crumbs.len() as u16), Constraint::Length(1),
+        Constraint::Length(1 + crumbs.len() as u16),
+        Constraint::Length(1),
         Constraint::Length((inner.height / 2).min(view.links.len().saturating_mul(2).max(2) as u16)),
-        Constraint::Length(1), Constraint::Min(0),
-    ]).areas(inner);
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
     let mut header_lines = vec![Line::from(format!("Current path: {}", target(app.model, view.chain.end()))).bold()];
     header_lines.extend(crumbs);
     f.render_widget(Paragraph::new(header_lines), header);
@@ -127,14 +146,22 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     } else {
         let list = view.links.iter().map(|link| {
             let direction = if link.from == *view.chain.end() { Direction::Out } else { Direction::In };
-            let (arrow, other) = match direction { Direction::Out => ("→", &link.to), Direction::In => ("←", &link.from) };
+            let (arrow, other) = match direction {
+                Direction::Out => ("→", &link.to),
+                Direction::In => ("←", &link.from),
+            };
             let context = if !in_scope(app.model, &app.spec.activity, link) { " · outside scope" } else { "" };
             ListItem::new(vec![
                 Line::from(format!("{arrow} {}{context}", target(app.model, other))),
-                Line::from(format!("  {} · {} · {}", provenance(link), link.confidence(), match link.provenance {
-                    MoveProvenance::Git { .. } => "from :compare".to_string(),
-                    _ => link.at.with_timezone(&chrono::Local).format("%H:%M:%S").to_string(),
-                })),
+                Line::from(format!(
+                    "  {} · {} · {}",
+                    provenance(link),
+                    link.confidence(),
+                    match link.provenance {
+                        MoveProvenance::Git { .. } => "from :compare".to_string(),
+                        _ => link.at.with_timezone(&chrono::Local).format("%H:%M:%S").to_string(),
+                    }
+                )),
             ])
         });
         let selected = (!view.history_focus).then_some(view.selected);
@@ -143,15 +170,29 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         f.render_stateful_widget(List::new(list).highlight_style(selection()), links, &mut list_state);
     }
     let events = view.history(app.model);
-    f.render_widget(Paragraph::new(Line::from(format!("{}Recorded history on this chain · {} events in scope", if view.history_focus { "> " } else { "" }, events.len())).bold()), history_header);
+    f.render_widget(
+        Paragraph::new(
+            Line::from(format!(
+                "{}Recorded history on this chain · {} events in scope",
+                if view.history_focus { "> " } else { "" },
+                events.len()
+            ))
+            .bold(),
+        ),
+        history_header,
+    );
     if events.is_empty() {
         f.render_widget(Paragraph::new("No recorded activity in this scope"), history);
     } else {
         let entries = events.iter().skip(view.history_scroll).take(usize::from(history.height)).map(|&i| {
             let event = &app.model.events[i];
-            ListItem::new(format!("{}  {}  {}  {}", event.start.with_timezone(&chrono::Local).format("%H:%M:%S"),
-                super::detail::event_kind_label(event), safe(super::detail::author_label(app.model, event)),
-                safe(&super::detail::display_target(app.model, event))))
+            ListItem::new(format!(
+                "{}  {}  {}  {}",
+                event.start.with_timezone(&chrono::Local).format("%H:%M:%S"),
+                super::detail::event_kind_label(event),
+                safe(super::detail::author_label(app.model, event)),
+                safe(&super::detail::display_target(app.model, event))
+            ))
         });
         f.render_widget(List::new(entries), history);
     }

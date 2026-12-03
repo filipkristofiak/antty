@@ -9,7 +9,9 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use antty::model::{Model, Ts};
 use antty::stats::{SessionEvents, Stats, Subject, compute, compute_all_with_session_events, subject_for};
 use antty::tree::Row;
-use antty::tui::{Bar, SELECTED_BG, StatsView, append_stats_chart, ordered_bar_lines, render_stats_column, stats_block, stats_grid};
+use antty::tui::{
+    Bar, SELECTED_BG, StatsView, append_stats_chart, ordered_bar_lines, render_stats_column, stats_block, stats_grid,
+};
 
 use super::{AppRef, Mode};
 
@@ -21,11 +23,19 @@ enum Group {
     /// Participants without a session other than `you`; they have no timeline row.
     NoSession,
     /// Sessions folded into the timeline's `⋯ N older` row.
-    Older { sessions: usize, active: usize },
+    Older {
+        sessions: usize,
+        active: usize,
+    },
     /// Sessions merged into one bar on the rail for lack of rows.
-    More { sessions: usize, active: usize },
+    More {
+        sessions: usize,
+        active: usize,
+    },
     /// Every session: the bottom `sessions` row.
-    All { active: usize },
+    All {
+        active: usize,
+    },
 }
 
 /// Merge only session events; groups with no session never contribute to an average.
@@ -88,7 +98,9 @@ impl<'a> Comparison<'a> {
         groups.push((Group::NoSession, events.no_session));
         groups.retain(|&(_, count)| count > 0);
         let all_row = all_row(&events);
-        let ranked = app.ui.stats_cursor
+        let ranked = app
+            .ui
+            .stats_cursor
             .filter(|_| app.ui.view_mode() == Mode::Stats)
             .and_then(|i| groups.iter().chain(all_row.iter()).nth(i).copied());
         let row = match ranked {
@@ -122,8 +134,12 @@ impl<'a> Comparison<'a> {
             Row::Participant(Model::YOU, _) => self.groups.iter().position(|&(group, _)| group == Group::You),
             Row::Participant(p, _) => {
                 let s = self.model.participants[p.0].session?;
-                if self.model.sessions[s].main != p { return None; }
-                self.groups.iter().position(|&(group, _)| group == Group::Session(s))
+                if self.model.sessions[s].main != p {
+                    return None;
+                }
+                self.groups
+                    .iter()
+                    .position(|&(group, _)| group == Group::Session(s))
                     .or_else(|| if self.folded.contains(&s) { older() } else { None })
             }
             Row::Fold => older(),
@@ -226,7 +242,11 @@ fn window(app: &AppRef, gantt_width: u16) -> Option<(Ts, Ts)> {
 }
 
 pub(super) fn render_panel(
-    f: &mut Frame, area: Rect, comparison: &Comparison<'_>, stacked_detail: bool, hide_hint: bool,
+    f: &mut Frame,
+    area: Rect,
+    comparison: &Comparison<'_>,
+    stacked_detail: bool,
+    hide_hint: bool,
 ) {
     let view = StatsView {
         label: &comparison.label,
@@ -264,7 +284,11 @@ pub(super) fn render_panel(
 }
 
 pub(super) fn render_popup(
-    f: &mut Frame, area: Rect, comparison: &Comparison<'_>, cursor: Option<usize>, scroll: &Cell<usize>,
+    f: &mut Frame,
+    area: Rect,
+    comparison: &Comparison<'_>,
+    cursor: Option<usize>,
+    scroll: &Cell<usize>,
 ) {
     let title = if comparison.range {
         "Stats  (v range/all · j/k move · Enter go · q/Esc close) · range"

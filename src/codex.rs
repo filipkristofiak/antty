@@ -11,10 +11,12 @@ use std::time::SystemTime;
 use serde_json::Value;
 
 use crate::context::{ContentFacts, ContentState, TimeEvidence};
-use crate::model::{EventDetail, Model, ParticipantId, ParticipantKind, Prompt, Scope, Session, TouchKind, TouchSource, Ts};
+use crate::model::{
+    EventDetail, Model, ParticipantId, ParticipantKind, Prompt, Scope, Session, TouchKind, TouchSource, Ts,
+};
 use crate::parse::{
-    TranscriptOp, entry_time, full_text, interval_evidence, locate, locating_cwd, mcp_label, parse_ts_ms, push_mcp_event,
-    push_raw_interval, recorded_cwd, timestamp, write_detail,
+    TranscriptOp, entry_time, full_text, interval_evidence, locate, locating_cwd, mcp_label, parse_ts_ms,
+    push_mcp_event, push_raw_interval, recorded_cwd, timestamp, write_detail,
 };
 use crate::sessions::scan_jsonl_files;
 use crate::shell::{ShellCall, push_shell};
@@ -354,11 +356,16 @@ fn ingest_response(
                 if let Some(command) = args.get("command").and_then(Value::as_array) {
                     command.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")
                 } else {
-                    args["cmd"].as_str().or_else(|| args["command"].as_str()).or_else(|| args.as_str())
-                        .unwrap_or_default().to_owned()
+                    args["cmd"]
+                        .as_str()
+                        .or_else(|| args["command"].as_str())
+                        .or_else(|| args.as_str())
+                        .unwrap_or_default()
+                        .to_owned()
                 }
             }
-            "local_shell_call" => payload["action"]["command"].as_array()
+            "local_shell_call" => payload["action"]["command"]
+                .as_array()
                 .map(|command| command.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
                 .unwrap_or_default(),
             _ => String::new(),
@@ -403,12 +410,21 @@ fn call_start(model: &Model, who: ParticipantId, id: Option<&str>) -> Option<(Ts
 fn call_cwd<'a>(model: &'a Model, operation: TranscriptOp<'_>) -> Option<&'a Path> {
     let id = operation.id?;
     model.tool_calls.get(&(operation.who.0, id.to_owned())).and_then(|call| call.cwd.as_deref()).or_else(|| {
-        model.tool_windows.iter().rev().find(|w| w.who == operation.who && w.tool_call_id == id)
+        model
+            .tool_windows
+            .iter()
+            .rev()
+            .find(|w| w.who == operation.who && w.tool_call_id == id)
             .and_then(|w| w.cwd.as_deref())
     })
 }
 
-fn legacy_operation<'a>(model: &Model, who: ParticipantId, payload: &'a Value, end: (Ts, TimeEvidence)) -> TranscriptOp<'a> {
+fn legacy_operation<'a>(
+    model: &Model,
+    who: ParticipantId,
+    payload: &'a Value,
+    end: (Ts, TimeEvidence),
+) -> TranscriptOp<'a> {
     let id = payload.get("call_id").and_then(Value::as_str);
     let start = call_start(model, who, id).unwrap_or((end.0, TimeEvidence::Fallback));
     TranscriptOp { who, id, start: start.0, end: end.0, time_evidence: interval_evidence(start, end) }
@@ -419,8 +435,10 @@ fn ingest_item(model: &mut Model, who: ParticipantId, entry: &Value, payload: &V
     let id = item.get("id").and_then(Value::as_str);
     let millis = |field| payload.get(field).and_then(Value::as_i64).and_then(parse_ts_ms);
     let end = millis("completed_at_ms").map_or(time, |at| (at, TimeEvidence::Recorded));
-    let start = millis("started_at_ms").map(|at| (at, TimeEvidence::Recorded))
-        .or_else(|| call_start(model, who, id)).unwrap_or((end.0, TimeEvidence::Fallback));
+    let start = millis("started_at_ms")
+        .map(|at| (at, TimeEvidence::Recorded))
+        .or_else(|| call_start(model, who, id))
+        .unwrap_or((end.0, TimeEvidence::Fallback));
     let operation = TranscriptOp { who, id, start: start.0, end: end.0, time_evidence: interval_evidence(start, end) };
     let cwd = recorded_cwd(&[&item["arguments"], item, payload, entry])
         .or_else(|| call_cwd(model, operation).map(Path::to_path_buf));
@@ -460,7 +478,13 @@ fn ingest_item(model: &mut Model, who: ParticipantId, entry: &Value, payload: &V
                 if let Some(path) = cmd.get("path").and_then(Value::as_str)
                     && let Some((scope, rel)) = locate(model, who, path, &cwd)
                 {
-                    model.push_event(operation.event(rel, scope, TouchKind::Read, TouchSource::Tool("read".into()), EventDetail::None));
+                    model.push_event(operation.event(
+                        rel,
+                        scope,
+                        TouchKind::Read,
+                        TouchSource::Tool("read".into()),
+                        EventDetail::None,
+                    ));
                 }
             }
         }
@@ -471,7 +495,15 @@ fn ingest_item(model: &mut Model, who: ParticipantId, entry: &Value, payload: &V
             if let Some(id) = id {
                 let server = item.get("server").and_then(Value::as_str).unwrap_or("");
                 let tool = item.get("tool").and_then(Value::as_str).unwrap_or("");
-                model.open_window(who, id, mcp_label(server, tool), start.0, item["arguments"].to_string(), start.1, cwd);
+                model.open_window(
+                    who,
+                    id,
+                    mcp_label(server, tool),
+                    start.0,
+                    item["arguments"].to_string(),
+                    start.1,
+                    cwd,
+                );
                 model.close_window(who, id, end.0, operation.time_evidence);
                 if item.get("status").and_then(Value::as_str) == Some("completed") {
                     push_mcp_event(model, operation, server, tool);
@@ -511,7 +543,13 @@ fn file_changes(model: &mut Model, operation: TranscriptOp<'_>, changes: &Value,
         event.content = content;
         let moved = to.and_then(|to| locate(model, operation.who, to, &cwd)).map(|(to_scope, to)| {
             let to = crate::moves::FileTarget { scope: to_scope, rel: to };
-            operation.event(event.rel.clone(), scope, TouchKind::Write, TouchSource::Tool("edit".into()), EventDetail::Moved { to })
+            operation.event(
+                event.rel.clone(),
+                scope,
+                TouchKind::Write,
+                TouchSource::Tool("edit".into()),
+                EventDetail::Moved { to },
+            )
         });
         model.push_event(event);
         if let Some(moved) = moved {
@@ -525,7 +563,13 @@ fn web_search(model: &mut Model, operation: TranscriptOp<'_>, obj: &Value) {
     if matches!(action.get("type").and_then(Value::as_str), Some("open_page" | "find_in_page"))
         && let Some(url) = action.get("url").and_then(Value::as_str).filter(|url| !url.is_empty())
     {
-        model.push_event(operation.event(PathBuf::from(url), Scope::WebFetch, TouchKind::Read, TouchSource::Tool("read".into()), EventDetail::None));
+        model.push_event(operation.event(
+            PathBuf::from(url),
+            Scope::WebFetch,
+            TouchKind::Read,
+            TouchSource::Tool("read".into()),
+            EventDetail::None,
+        ));
     }
     let query = obj
         .get("query")
@@ -550,7 +594,6 @@ fn web_search(model: &mut Model, operation: TranscriptOp<'_>, obj: &Value) {
         ));
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -847,7 +890,9 @@ mod tests {
         let b = events("b.rs");
         assert_eq!(b.len(), 2);
         assert!(matches!(&b[0].detail, EventDetail::Diff(diff) if diff == "@@ -1 +1 @@"));
-        assert!(matches!(&b[1].detail, EventDetail::Moved { to } if *to == crate::moves::FileTarget::project(0, "c.rs")));
+        assert!(
+            matches!(&b[1].detail, EventDetail::Moved { to } if *to == crate::moves::FileTarget::project(0, "c.rs"))
+        );
         assert!(matches!(&events("new.rs")[0].detail, EventDetail::Written { content } if &**content == "hi\n"));
         assert!(matches!(&events("gone.rs")[0].detail, EventDetail::Removed));
         assert!(matches!(&events("legacy.rs")[0].detail, EventDetail::Written { content } if &**content == "legacy"));

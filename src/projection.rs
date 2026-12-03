@@ -11,7 +11,10 @@ use crate::model::{FileEvent, Model, ParticipantId, Span, Ts};
 pub enum ActivityScope {
     All,
     Checkout(CheckoutId),
-    ObservedRef { checkout: CheckoutId, full_ref: String },
+    ObservedRef {
+        checkout: CheckoutId,
+        full_ref: String,
+    },
     Context(ContextId),
     /// Unknown and uncertain contexts (counted separately).
     Unknown,
@@ -34,8 +37,7 @@ impl ActivityScope {
             ActivityScope::All => true,
             ActivityScope::Checkout(checkout) => c.checkout == *checkout,
             ActivityScope::ObservedRef { checkout, full_ref } => {
-                c.checkout == *checkout
-                    && matches!(&c.head, HeadState::Symbolic { full_ref: r, .. } if r == full_ref)
+                c.checkout == *checkout && matches!(&c.head, HeadState::Symbolic { full_ref: r, .. } if r == full_ref)
             }
             ActivityScope::Context(want) => *want == id,
             ActivityScope::Unknown => false,
@@ -292,7 +294,7 @@ pub fn context_counts(model: &Model) -> HashMap<EventContext, usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{EventDetail, ParticipantKind, Prompt, Scope, Session, TouchKind, TouchSource, ToolCall};
+    use crate::model::{EventDetail, ParticipantKind, Prompt, Scope, Session, ToolCall, TouchKind, TouchSource};
     use std::path::PathBuf;
 
     fn at(secs: i64) -> Ts {
@@ -315,7 +317,13 @@ mod tests {
         let feature = model.observe_for_tests(0, 2, at(12), at(20), "refs/heads/feature");
         model.observe_for_tests(0, 3, at(22), at(30), "refs/heads/main");
         model.observe_for_tests(1, 4, at(0), at(30), "refs/heads/side");
-        let who = model.get_or_create_participant(&repo.join("s.jsonl"), ParticipantKind::Main, "agent".into(), Some(0), None);
+        let who = model.get_or_create_participant(
+            &repo.join("s.jsonl"),
+            ParticipantKind::Main,
+            "agent".into(),
+            Some(0),
+            None,
+        );
         model.sessions.push(Session {
             file: repo.join("s.jsonl"),
             id: "s".into(),
@@ -348,11 +356,18 @@ mod tests {
         for (s, e) in [(1, 2), (9, 13), (23, 24)] {
             crate::parse::push_raw_interval(&mut model, who, at(s), at(e), TimeEvidence::Recorded);
         }
-        for (secs, evidence) in [(5, TimeEvidence::Recorded), (15, TimeEvidence::Recorded), (25, TimeEvidence::Fallback)] {
+        for (secs, evidence) in
+            [(5, TimeEvidence::Recorded), (15, TimeEvidence::Recorded), (25, TimeEvidence::Fallback)]
+        {
             model.prompts.push(Prompt { at: at(secs), session: 0, time_evidence: evidence });
         }
-        for (id, secs, evidence) in [("c1", 1, TimeEvidence::Recorded), ("c2", 13, TimeEvidence::Recorded), ("c3", 2, TimeEvidence::Fallback)] {
-            model.tool_calls.insert((who.0, id.into()), ToolCall { tool: "bash".into(), start: at(secs), time_evidence: evidence, cwd: None });
+        for (id, secs, evidence) in
+            [("c1", 1, TimeEvidence::Recorded), ("c2", 13, TimeEvidence::Recorded), ("c3", 2, TimeEvidence::Fallback)]
+        {
+            model.tool_calls.insert(
+                (who.0, id.into()),
+                ToolCall { tool: "bash".into(), start: at(secs), time_evidence: evidence, cwd: None },
+            );
         }
         let main_ref = ActivityScope::ObservedRef { checkout: CheckoutId(repo), full_ref: "refs/heads/main".into() };
         Fixture { model, main_ref, feature, side: CheckoutId(side) }
@@ -391,7 +406,10 @@ mod tests {
         assert_eq!(spans, vec![(at(1), at(10)), (at(23), at(24))]);
         let feature = ActivityProjection::build(&f.model, &ActivityScope::Context(f.feature), None, None, 30);
         // Only the feature piece of the crossing raw interval; its main piece stays on main.
-        assert_eq!(feature.spans(&f.model).iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(), vec![(at(12), at(13))]);
+        assert_eq!(
+            feature.spans(&f.model).iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(),
+            vec![(at(12), at(13))]
+        );
     }
 
     #[test]
@@ -402,7 +420,10 @@ mod tests {
         assert_eq!((main.prompt(0), main.prompt(1), main.prompt(2)), (true, false, false));
         assert!(main.call(&(who, "c1".into())) && !main.call(&(who, "c2".into())) && !main.call(&(who, "c3".into())));
         let unknown = ActivityProjection::build(&f.model, &ActivityScope::Unknown, None, None, 30);
-        assert!(unknown.prompt(2) && unknown.call(&(who, "c3".into())), "fallback-timed activity is unknown, not borrowed");
+        assert!(
+            unknown.prompt(2) && unknown.call(&(who, "c3".into())),
+            "fallback-timed activity is unknown, not borrowed"
+        );
     }
 
     #[test]

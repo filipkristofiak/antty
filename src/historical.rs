@@ -28,14 +28,27 @@ impl App {
             Some(Row::Node(i)) => Some(self.tree.nodes[i].key.clone()),
             _ => None,
         };
-        let saved = Saved { source: self.spec.source.clone(), pinned: self.pinned.clone(), collapse: self.view.collapse_gaps(), selection };
+        let saved = Saved {
+            source: self.spec.source.clone(),
+            pinned: self.pinned.clone(),
+            collapse: self.view.collapse_gaps(),
+            selection,
+        };
         if saved.collapse {
             // Collapsed idle gaps depend on the cut-off activity; a linear axis keeps h/l steady.
             self.view.toggle_collapse_gaps();
         }
         let at = at.unwrap_or(self.view.cursor);
-        self.history = Some(HistoryState { shown: None, base: Base::Pending, pending: None, trees: Vec::new(), saved, want: None });
-        self.spec.history = Some(HistoricalSpec { checkout: CheckoutId(self.model.roots[self.target].path.clone()), at });
+        self.history = Some(HistoryState {
+            shown: None,
+            base: Base::Pending,
+            pending: None,
+            trees: Vec::new(),
+            saved,
+            want: None,
+        });
+        self.spec.history =
+            Some(HistoricalSpec { checkout: CheckoutId(self.model.roots[self.target].path.clone()), at });
         self.place_cursor(at);
         self.rebuild();
     }
@@ -116,7 +129,8 @@ impl App {
             Base::Empty => Some(&[][..]),
             Base::Pending | Base::Unavailable(_) => None,
         };
-        let shown = (!matches!(base, Base::Pending)).then(|| history::project(&self.model, &spec.checkout, spec.at, committed));
+        let shown =
+            (!matches!(base, Base::Pending)).then(|| history::project(&self.model, &spec.checkout, spec.at, committed));
         let state = self.history.as_mut().unwrap();
         if let Some(shown) = shown {
             state.shown = Some(shown);
@@ -128,7 +142,10 @@ impl App {
         let Some(tx) = &self.git_tx else { return Base::Unavailable("Git queries unavailable".into()) };
         self.git_next += 1;
         let request_id = self.git_next;
-        if tx.send(GitRequest::LoadHistoricalTree { request_id, checkout: checkout.clone(), commit: commit.clone() }).is_err() {
+        if tx
+            .send(GitRequest::LoadHistoricalTree { request_id, checkout: checkout.clone(), commit: commit.clone() })
+            .is_err()
+        {
             return Base::Unavailable("Git queries unavailable".into());
         }
         // Superseded tree requests may still warm the worker cache, but cannot apply here.
@@ -153,7 +170,8 @@ impl App {
         }
         state.trees.push(((checkout, commit), tree));
         self.rebuild();
-        if self.history_stale().is_none() && self.ui.flash.as_deref().is_some_and(|s| s.starts_with("loading tree at ")) {
+        if self.history_stale().is_none() && self.ui.flash.as_deref().is_some_and(|s| s.starts_with("loading tree at "))
+        {
             self.ui.flash = None;
         }
         true
@@ -162,7 +180,8 @@ impl App {
     /// While a newer instant loads, the shown tree is for another time: no content actions.
     pub(super) fn history_stale(&self) -> Option<String> {
         let (spec, state) = (self.spec.history.as_ref()?, self.history.as_ref()?);
-        (!state.current(spec)).then(|| format!("loading tree at {}; wait before opening files", crate::ui::history::hms(spec.at)))
+        (!state.current(spec))
+            .then(|| format!("loading tree at {}; wait before opening files", crate::ui::history::hms(spec.at)))
     }
 
     /// A selected path missing from the historical shape at the new instant: follow a unique
@@ -171,7 +190,8 @@ impl App {
     pub(super) fn history_relocate(&self, key: &NodeKey, from: Ts, to: Ts) -> Option<Row> {
         let NodeKey::File { owner, rel, .. } = key else { return None };
         let in_shape = |rel: &std::path::Path, kind: PathKind| {
-            self.tree.find_by_key(&NodeKey::File { owner: owner.clone(), rel: rel.to_path_buf(), kind })
+            self.tree
+                .find_by_key(&NodeKey::File { owner: owner.clone(), rel: rel.to_path_buf(), kind })
                 .filter(|&i| !self.tree.nodes[i].activity_only)
         };
         let root = match owner {
@@ -179,19 +199,30 @@ impl App {
             FileOwner::Merged => self.pinned_root(),
         }?;
         let forward = to >= from;
-        let links: Vec<_> = moves::recorded_links(&self.model).into_iter().filter(|l| {
-            matches!(l.provenance, MoveProvenance::Tool { .. } | MoveProvenance::Watcher { .. })
-                && l.from.scope == Scope::Project(root) && l.to.scope == Scope::Project(root)
-                && if forward { l.from.rel == *rel && from < l.at && l.at <= to } else { l.to.rel == *rel && to < l.at && l.at <= from }
-        }).collect();
+        let links: Vec<_> = moves::recorded_links(&self.model)
+            .into_iter()
+            .filter(|l| {
+                matches!(l.provenance, MoveProvenance::Tool { .. } | MoveProvenance::Watcher { .. })
+                    && l.from.scope == Scope::Project(root)
+                    && l.to.scope == Scope::Project(root)
+                    && if forward {
+                        l.from.rel == *rel && from < l.at && l.at <= to
+                    } else {
+                        l.to.rel == *rel && to < l.at && l.at <= from
+                    }
+            })
+            .collect();
         if let [link] = links.as_slice() {
             let dest = if forward { &link.to.rel } else { &link.from.rel };
             if let Some(i) = in_shape(dest, PathKind::Regular) {
                 return Some(Row::Node(i));
             }
         }
-        rel.ancestors().skip(1).take_while(|a| !a.as_os_str().is_empty())
-            .find_map(|a| in_shape(a, PathKind::Directory)).map(Row::Node)
+        rel.ancestors()
+            .skip(1)
+            .take_while(|a| !a.as_os_str().is_empty())
+            .find_map(|a| in_shape(a, PathKind::Directory))
+            .map(Row::Node)
             .or(Some(Row::Section("files")))
     }
 }

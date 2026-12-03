@@ -36,16 +36,22 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded:
 fn cell_readout(app: &AppRef) -> Option<String> {
     use antty::branches::{BoundsEvidence, branch_switch};
     let members: Vec<usize> = match *app.rows.get(app.ui.selected)? {
-        Row::Branch(i) if app.projection.revision == app.model.revision => app.tree.branches.lanes.get(i)?.events.clone(),
-        Row::Node(i) if matches!(app.tree.nodes[i].key, NodeKey::File { .. }) => app.tree.nodes[i].events.iter()
-            .copied().filter(|&e| app.projection.visible(app.model, e)).collect(),
+        Row::Branch(i) if app.projection.revision == app.model.revision => {
+            app.tree.branches.lanes.get(i)?.events.clone()
+        }
+        Row::Node(i) if matches!(app.tree.nodes[i].key, NodeKey::File { .. }) => {
+            app.tree.nodes[i].events.iter().copied().filter(|&e| app.projection.visible(app.model, e)).collect()
+        }
         _ => return None,
     };
     let Column::Time { start: bs, end: be } = app.view.column(app.view.col_for(app.view.cursor)) else { return None };
-    let mut hits: Vec<usize> = members.into_iter().filter(|&i| {
-        let e = &app.model.events[i];
-        e.start < be && e.end >= bs
-    }).collect();
+    let mut hits: Vec<usize> = members
+        .into_iter()
+        .filter(|&i| {
+            let e = &app.model.events[i];
+            e.start < be && e.end >= bs
+        })
+        .collect();
     hits.sort_by_key(|&i| app.model.events[i].start);
     let verdict = |i: usize| {
         let mut text = super::detail::event_branch(app, i).into_owned();
@@ -66,19 +72,34 @@ fn cell_readout(app: &AppRef) -> Option<String> {
         [] => None,
         &[i] => {
             let e = &app.model.events[i];
-            Some(format!("{} · {} {} · {}", verdict(i), super::history::hms(e.start), action(i),
-                super::compare::safe(super::detail::author_label(app.model, e))))
+            Some(format!(
+                "{} · {} {} · {}",
+                verdict(i),
+                super::history::hms(e.start),
+                action(i),
+                super::compare::safe(super::detail::author_label(app.model, e))
+            ))
         }
         many => {
             let mut verdicts: Vec<String> = Vec::new();
             let mut actions: Vec<String> = Vec::new();
             for &i in many {
                 let (v, a) = (verdict(i), action(i));
-                if !verdicts.contains(&v) { verdicts.push(v); }
-                if !actions.contains(&a) { actions.push(a); }
+                if !verdicts.contains(&v) {
+                    verdicts.push(v);
+                }
+                if !actions.contains(&a) {
+                    actions.push(a);
+                }
             }
-            Some(format!("{} events {}–{} · {} · {}", many.len(), super::history::hms(bs), super::history::hms(be),
-                verdicts.join(", "), actions.join(", ")))
+            Some(format!(
+                "{} events {}–{} · {} · {}",
+                many.len(),
+                super::history::hms(bs),
+                super::history::hms(be),
+                verdicts.join(", "),
+                actions.join(", ")
+            ))
         }
     }
 }
@@ -137,15 +158,19 @@ fn glyph_for_participant(
         return (' ', None);
     }
     if pid == Model::YOU {
-        let has_prompt = app.model.prompts.iter().enumerate().any(|(i, p)| {
-            p.at >= bs && p.at < be && app.projection.prompt(i) && app.model.session_visible(p.session)
-        });
+        let has_prompt =
+            app.model.prompts.iter().enumerate().any(|(i, p)| {
+                p.at >= bs && p.at < be && app.projection.prompt(i) && app.model.session_visible(p.session)
+            });
         if has_prompt {
             return ('●', Some(palette_color(0)));
         }
-        let has_event = app.model.events.iter().enumerate().any(|(i, e)| {
-            e.who == Model::YOU && e.start < be && e.end >= bs && app.projection.contains(i)
-        });
+        let has_event = app
+            .model
+            .events
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.who == Model::YOU && e.start < be && e.end >= bs && app.projection.contains(i));
         if has_event {
             return ('█', Some(palette_color(0)));
         }
@@ -223,11 +248,14 @@ impl BranchCell {
         match self {
             Self::Empty => (' ', None),
             Self::Named { lane, write, .. } => (if write { '█' } else { 'r' }, colors[lane]),
-            Self::Unassigned { reason, .. } => (match reason {
-                Unassigned::Gap => '▒',
-                Unassigned::Switching => '░',
-                _ => '?',
-            }, Some(Color::DarkGray)),
+            Self::Unassigned { reason, .. } => (
+                match reason {
+                    Unassigned::Gap => '▒',
+                    Unassigned::Switching => '░',
+                    _ => '?',
+                },
+                Some(Color::DarkGray),
+            ),
             Self::Mixed => ('≋', Some(Color::DarkGray)),
         }
     }
@@ -239,18 +267,28 @@ fn branch_cell(app: &AppRef, members: &[usize], bs: Ts, be: Ts) -> BranchCell {
     let merged = app.ui.files_view == FilesView::Merged;
     for &i in members {
         let e = &app.model.events[i];
-        if e.start >= be || e.end < bs { continue; }
+        if e.start >= be || e.end < bs {
+            continue;
+        }
         let (Some(lane), Scope::Project(root)) = (band.lane_of(i), e.scope) else { continue };
         let next = match band.lanes[lane].key {
             LaneKey::Named { .. } => BranchCell::Named { lane, root, write: e.kind == TouchKind::Write },
-            LaneKey::Unassigned => BranchCell::Unassigned { root, reason: unassigned(app.model, app.branches.evidence(app.model, i)) },
+            LaneKey::Unassigned => {
+                BranchCell::Unassigned { root, reason: unassigned(app.model, app.branches.evidence(app.model, i)) }
+            }
         };
         cell = match (cell, next) {
             (BranchCell::Empty, next) => next,
             (BranchCell::Named { lane: a, root: r, write: x }, BranchCell::Named { lane: b, root: s, write: y })
-                if a == b && r == s => BranchCell::Named { lane: a, root: r, write: x || y },
+                if a == b && r == s =>
+            {
+                BranchCell::Named { lane: a, root: r, write: x || y }
+            }
             (BranchCell::Unassigned { root: r, reason: a }, BranchCell::Unassigned { root: s, reason: b })
-                if a == b && (!merged || r == s) => cell,
+                if a == b && (!merged || r == s) =>
+            {
+                cell
+            }
             _ => return BranchCell::Mixed,
         };
     }
@@ -286,7 +324,8 @@ fn named_lanes<'a>(app: &AppRef<'a>) -> impl Iterator<Item = (&'a str, Option<us
 pub(super) fn branch_color(app: &AppRef, name: &str, root: Option<usize>) -> Color {
     let hash = |(name, root)| antty::branches::palette_hash(app.model, name, root);
     let n = super::PALETTE.len();
-    named_lanes(app).zip(palette_slots(named_lanes(app).map(hash), n))
+    named_lanes(app)
+        .zip(palette_slots(named_lanes(app).map(hash), n))
         .find_map(|(key, slot)| (key == (name, root)).then_some(slot))
         .map_or_else(|| palette_color((hash((name, root)) % n as u64) as usize), palette_color)
 }
@@ -346,15 +385,21 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
         lanes
     });
     let fold = fold_lanes(app.model, app.projection.spans(app.model), folded, lanes.as_deref());
-    let branch_band = app.ui.expand.show_branches && !app.tree.branches.lanes.is_empty()
+    let branch_band = app.ui.expand.show_branches
+        && !app.tree.branches.lanes.is_empty()
         && app.projection.revision == app.model.revision;
     let colors: Vec<_> = if branch_band {
         let hashes = named_lanes(app).map(|(name, root)| antty::branches::palette_hash(app.model, name, root));
         let mut slots = palette_slots(hashes, super::PALETTE.len());
-        app.tree.branches.lanes.iter().map(|lane| match lane.key {
-            LaneKey::Named { .. } => slots.next().map(palette_color),
-            LaneKey::Unassigned => Some(Color::DarkGray),
-        }).collect()
+        app.tree
+            .branches
+            .lanes
+            .iter()
+            .map(|lane| match lane.key {
+                LaneKey::Named { .. } => slots.next().map(palette_color),
+                LaneKey::Unassigned => Some(Color::DarkGray),
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -373,11 +418,16 @@ fn render_body(f: &mut Frame, area: Rect, app: &AppRef, touched: &[bool], folded
         let members = if branch_band {
             match row {
                 Row::Branch(i) => Some(app.tree.branches.lanes[i].events.as_slice()),
-                Row::Node(i) if matches!(app.tree.nodes[i].key, NodeKey::File { .. }) => Some(app.tree.nodes[i].events.as_slice()),
+                Row::Node(i) if matches!(app.tree.nodes[i].key, NodeKey::File { .. }) => {
+                    Some(app.tree.nodes[i].events.as_slice())
+                }
                 _ => None,
             }
-        } else { None };
-        let mark_root = merged && matches!(row, Row::Node(i) if matches!(app.tree.nodes[i].key, NodeKey::File { owner: FileOwner::Merged, .. }));
+        } else {
+            None
+        };
+        let mark_root = merged
+            && matches!(row, Row::Node(i) if matches!(app.tree.nodes[i].key, NodeKey::File { owner: FileOwner::Merged, .. }));
         for (col, &column) in cols.iter().enumerate() {
             let col = col as i64;
             let (ch, color, linked) = match column {

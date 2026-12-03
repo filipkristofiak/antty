@@ -79,11 +79,24 @@ pub enum Mode {
 #[derive(Clone)]
 pub enum DetailItem {
     Event(usize),
-    Span { who: ParticipantId, start: antty::model::Ts, end: antty::model::Ts },
-    Prompt { at: antty::model::Ts },
+    Span {
+        who: ParticipantId,
+        start: antty::model::Ts,
+        end: antty::model::Ts,
+    },
+    Prompt {
+        at: antty::model::Ts,
+    },
     /// A recorded context, transition or gap of the historical checkout (context lane).
     /// `observed_context` identifies a recorded interval, which owns the instants at its bounds.
-    Coverage { start: antty::model::Ts, end: antty::model::Ts, observed_context: Option<antty::context::ContextId>, short: String, long: String, transition: Option<usize> },
+    Coverage {
+        start: antty::model::Ts,
+        end: antty::model::Ts,
+        observed_context: Option<antty::context::ContextId>,
+        short: String,
+        long: String,
+        transition: Option<usize>,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -372,7 +385,13 @@ pub fn compute_layout(root: Rect, mode: Mode, sidebar: Sidebar, strip: bool) -> 
         (body, None)
     };
 
-    if wide && sidebar.stats_requested() && stats_area.is_none() && context_area.is_none() && !reader && !matches!(mode, Mode::Moves | Mode::FileReview) {
+    if wide
+        && sidebar.stats_requested()
+        && stats_area.is_none()
+        && context_area.is_none()
+        && !reader
+        && !matches!(mode, Mode::Moves | Mode::FileReview)
+    {
         stats_area = Some(take_sidebar(&mut main_area, side_width));
     }
     let main = Layout::horizontal([Constraint::Length(tree_width(root.width)), Constraint::Min(10)]).split(main_area);
@@ -408,12 +427,8 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
     if let Some(area) = layout.detail_area {
         detail::render(f, area, app, items.as_deref().unwrap(), item);
     }
-    let touched = antty::tree::touching_participants(
-        app.model,
-        app.tree,
-        app.projection,
-        app.rows.get(app.ui.selected).copied(),
-    );
+    let touched =
+        antty::tree::touching_participants(app.model, app.tree, app.projection, app.rows.get(app.ui.selected).copied());
     let start = app.ui.scroll.min(app.rows.len());
     let end = (start + usize::from(layout.body_height)).min(app.rows.len());
     let folded = if app.rows[start..end].contains(&Row::Fold) {
@@ -439,8 +454,11 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
         Mode::Picker => picker::render(f, layout.picker_area, app),
         Mode::Actions => actions::render(f, layout.picker_area, app),
         Mode::Stats => stats::render_popup(
-            f, centered_rect(80, 80, root), comparison.as_ref().unwrap(),
-            app.ui.stats_cursor, &app.ui.stats_scroll,
+            f,
+            centered_rect(80, 80, root),
+            comparison.as_ref().unwrap(),
+            app.ui.stats_cursor,
+            &app.ui.stats_scroll,
         ),
         Mode::Diff | Mode::Content => {
             let area = layout.reader_area;
@@ -494,10 +512,7 @@ mod tests {
             assert_eq!((off.tree_area.width, off.gantt_width), (tree, gantt + rail));
             assert_eq!(normal.status_area.width, cols);
             assert_eq!(off.stats_area, None);
-            assert_eq!(
-                normal.stats_area,
-                (rail > 0).then(|| Rect::new(normal.gantt_area.right(), 0, rail, 49))
-            );
+            assert_eq!(normal.stats_area, (rail > 0).then(|| Rect::new(normal.gantt_area.right(), 0, rail, 49)));
         }
 
         let root = Rect::new(0, 0, 150, 50);
@@ -521,7 +536,9 @@ mod tests {
         let pair = compute_layout(root, Mode::CompareDetail, Sidebar::Context, true);
         assert_eq!(pair.reader_area.right(), pair.context_area.unwrap().x);
         assert_eq!(pair.reader_area.bottom(), pair.status_area.y);
-        assert!(compute_layout(Rect { width: 139, ..root }, Mode::Normal, Sidebar::Context, false).context_area.is_none());
+        assert!(
+            compute_layout(Rect { width: 139, ..root }, Mode::Normal, Sidebar::Context, false).context_area.is_none()
+        );
     }
 
     #[test]

@@ -8,14 +8,17 @@ use ratatui::text::{Line, Span as TSpan};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
-use antty::context::{AttributionEvidence, CheckoutTransition, ContentState, ContentUnavailable, ContextId, EventContext, HeadState, TimeEvidence};
+use antty::context::{
+    AttributionEvidence, CheckoutTransition, ContentState, ContentUnavailable, ContextId, EventContext, HeadState,
+    TimeEvidence,
+};
 
 use antty::model::{EventDetail, FileEvent, FsChange, Model, ParticipantKind, Scope, TouchSource, Ts};
 use antty::tree::Row;
 
-use antty::branches::{BoundsEvidence, branch_switch, local_branch, unassigned};
 use super::gantt_pane::branch_span;
 use super::{AppRef, DetailItem};
+use antty::branches::{BoundsEvidence, branch_switch, local_branch, unassigned};
 use antty::tui::{HIGHLIGHT_FG, SELECTED_BG};
 
 pub fn event_kind_label(e: &FileEvent) -> Cow<'_, str> {
@@ -31,11 +34,14 @@ pub fn event_kind_label(e: &FileEvent) -> Cow<'_, str> {
         },
         TouchSource::Window(t) => {
             if let EventDetail::Fs { change, .. } = e.detail {
-                return Cow::Owned(format!("{t} {}", match change {
-                    FsChange::Created => "created",
-                    FsChange::Modified => "modified",
-                    FsChange::Removed => "removed",
-                }));
+                return Cow::Owned(format!(
+                    "{t} {}",
+                    match change {
+                        FsChange::Created => "created",
+                        FsChange::Modified => "modified",
+                        FsChange::Removed => "removed",
+                    }
+                ));
             }
             t.as_str()
         }
@@ -141,13 +147,27 @@ pub fn resolve_items(app: &AppRef) -> Vec<DetailItem> {
             v
         }
         Row::ContextLane => match app.spec.history.as_ref() {
-            Some(spec) => super::history::coverage(app.model, &spec.checkout).into_iter()
-                .map(|c| (c.start, DetailItem::Coverage { start: c.start, end: c.end, observed_context: c.observed_context, short: c.short, long: c.long, transition: c.transition }))
+            Some(spec) => super::history::coverage(app.model, &spec.checkout)
+                .into_iter()
+                .map(|c| {
+                    (
+                        c.start,
+                        DetailItem::Coverage {
+                            start: c.start,
+                            end: c.end,
+                            observed_context: c.observed_context,
+                            short: c.short,
+                            long: c.long,
+                            transition: c.transition,
+                        },
+                    )
+                })
                 .collect(),
             None => Vec::new(),
         },
-        Row::Branch(i) if app.projection.revision == app.model.revision => app.tree.branches.lanes[i].events.iter()
-            .map(|&i| (app.model.events[i].end, DetailItem::Event(i))).collect(),
+        Row::Branch(i) if app.projection.revision == app.model.revision => {
+            app.tree.branches.lanes[i].events.iter().map(|&i| (app.model.events[i].end, DetailItem::Event(i))).collect()
+        }
         Row::Section(_) | Row::Fold | Row::BranchFold | Row::Branch(_) => Vec::new(),
     };
     items.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -177,9 +197,10 @@ pub fn item_time(item: &DetailItem, app: &AppRef) -> Ts {
 pub fn closest_to(app: &AppRef, items: &[DetailItem], cursor: Ts) -> usize {
     // At a shared bound the recorded interval wins, as it does for the strip's context.
     let distance = |item: &DetailItem| match item {
-        DetailItem::Coverage { start, end, observed_context, .. } => {
-            ((*start - cursor).max(cursor - *end).max(chrono::TimeDelta::zero()).num_seconds(), observed_context.is_none())
-        }
+        DetailItem::Coverage { start, end, observed_context, .. } => (
+            (*start - cursor).max(cursor - *end).max(chrono::TimeDelta::zero()).num_seconds(),
+            observed_context.is_none(),
+        ),
         _ => ((item_time(item, app) - cursor).num_seconds().abs(), false),
     };
     items.iter().enumerate().min_by_key(|(_, it)| distance(it)).map(|(i, _)| i).unwrap_or(0)
@@ -205,7 +226,10 @@ fn coverage_switch(app: &AppRef, transition: Option<usize>) -> Option<Line<'stat
 }
 
 pub(super) fn observed_coverage(
-    app: &AppRef, id: Option<ContextId>, (start, end): (Ts, Ts), long: bool,
+    app: &AppRef,
+    id: Option<ContextId>,
+    (start, end): (Ts, Ts),
+    long: bool,
 ) -> Option<Vec<TSpan<'static>>> {
     let c = app.model.context_history.contexts.get(&id?)?;
     let HeadState::Symbolic { commit, .. } = &c.head else { return None };
@@ -287,14 +311,22 @@ fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
                     Some(ActivityClass::Both) => "A+B",
                     _ => "other",
                 };
-                Line::from(format!("[{label}] {} {} {}", local(e.start).format("%H:%M:%S"), event_kind_label(e), super::compare::safe(&target)))
+                Line::from(format!(
+                    "[{label}] {} {} {}",
+                    local(e.start).format("%H:%M:%S"),
+                    event_kind_label(e),
+                    super::compare::safe(&target)
+                ))
             } else {
                 let mut spans = Vec::with_capacity(4);
                 spans.push(TSpan::raw(format!("{}  ", local(e.start).format("%H:%M:%S"))));
                 event_branch_spans(app, *idx, &mut spans);
                 let separator = if spans.len() == 1 { "" } else { "  " };
-                spans.push(TSpan::raw(format!("{separator}{}  {}  {target}",
-                    author_label(app.model, e), event_kind_label(e))));
+                spans.push(TSpan::raw(format!(
+                    "{separator}{}  {}  {target}",
+                    author_label(app.model, e),
+                    event_kind_label(e)
+                )));
                 Line::from(spans)
             }
         }
@@ -303,7 +335,8 @@ fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
         }
         DetailItem::Prompt { at, .. } => Line::from(format!("{}  you  prompt", local(*at).format("%H:%M:%S"))),
         DetailItem::Coverage { start, end, short, transition, observed_context, .. } => {
-            let time = if transition.is_some() { super::history::interval(*start, *end) } else { super::history::hms(*start) };
+            let time =
+                if transition.is_some() { super::history::interval(*start, *end) } else { super::history::hms(*start) };
             if let Some(mut spans) = observed_coverage(app, *observed_context, (*start, *end), false) {
                 spans.insert(0, TSpan::raw(format!("{time}  ")));
                 Line::from(spans)
@@ -413,7 +446,9 @@ fn content_change(lines: &mut Vec<Line<'static>>, model: &Model, e: &FileEvent) 
 }
 
 fn safe_label(text: &str) -> String {
-    text.chars().flat_map(|c| if c.is_control() { c.escape_default().to_string().chars().collect::<Vec<_>>() } else { vec![c] }).collect()
+    text.chars()
+        .flat_map(|c| if c.is_control() { c.escape_default().to_string().chars().collect::<Vec<_>>() } else { vec![c] })
+        .collect()
 }
 
 fn strong_line(lines: &mut Vec<Line<'static>>, text: &str, width: u16) {
@@ -573,8 +608,11 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
                 EventDetail::Fs { change, diff } => {
                     lines.push(Line::from(format!("fs {change:?}").to_lowercase()));
                     match (diff, withheld(app, e)) {
-                        (_, Some(at)) => evidence_line(&mut lines,
-                            &format!("Content captured after {}: not shown in history", super::history::hms(at)), width),
+                        (_, Some(at)) => evidence_line(
+                            &mut lines,
+                            &format!("Content captured after {}: not shown in history", super::history::hms(at)),
+                            width,
+                        ),
                         (Some(d), None) => lines.extend(diff_lines(d)),
                         (None, None) => content_change(&mut lines, app.model, e),
                     }
@@ -625,7 +663,11 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
             } else {
                 lines.extend(wrap(long));
             }
-            lines.push(Line::from(format!("{} – {}", local(*start).format("%Y-%m-%d %H:%M:%S"), local(*end).format("%H:%M:%S"))));
+            lines.push(Line::from(format!(
+                "{} – {}",
+                local(*start).format("%Y-%m-%d %H:%M:%S"),
+                local(*end).format("%H:%M:%S")
+            )));
             lines.extend(wrap("Checkout evidence, not an edit; bounds, not exact times."));
             lines
         }
@@ -722,13 +764,11 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailIte
     draw_legend(f);
 
     let selected = app.ui.detail_selected.min(items.len() - 1);
-    let list_items: Vec<ListItem> = items.iter().enumerate()
-        .map(|(i, it)| ListItem::new(item_line(app, it, i == selected)))
-        .collect();
+    let list_items: Vec<ListItem> =
+        items.iter().enumerate().map(|(i, it)| ListItem::new(item_line(app, it, i == selected))).collect();
     let mut state = ListState::default();
     state.select(Some(selected));
-    let list = List::new(list_items)
-        .highlight_style(Style::default().bg(SELECTED_BG));
+    let list = List::new(list_items).highlight_style(Style::default().bg(SELECTED_BG));
     f.render_stateful_widget(list, cols[0], &mut state);
 
     if let Some(text) = text {

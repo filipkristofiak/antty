@@ -147,9 +147,9 @@ impl Command {
             ["tree", "work"] => Ok(Command::TreeWork),
             ["tree", "ref", revision] => Ok(Command::TreeRef((*revision).to_owned())),
             ["tree", ..] => Err(TREE_USAGE.into()),
-            ["compare", a, b] => Ok(Command::Compare([
-                crate::compare::EndpointSpec::parse(a)?, crate::compare::EndpointSpec::parse(b)?,
-            ])),
+            ["compare", a, b] => {
+                Ok(Command::Compare([crate::compare::EndpointSpec::parse(a)?, crate::compare::EndpointSpec::parse(b)?]))
+            }
             ["compare", ..] => Err(crate::compare::COMPARE_USAGE.into()),
             ["followmoves"] => Ok(Command::FollowMoves),
             ["followmoves", ..] => Err("usage: :followmoves from a file row or Detail".into()),
@@ -217,7 +217,10 @@ mod tests {
     fn commands_parse_with_usage_for_incomplete_arguments() {
         assert_eq!(Command::parse("qa!"), Ok(Command::Quit));
         assert_eq!(Command::parse(" scope "), Ok(Command::Scope(ScopeArg::Picker)));
-        assert_eq!(Command::parse("scope ref feat/auth"), Ok(Command::Scope(ScopeArg::Ref("refs/heads/feat/auth".into()))));
+        assert_eq!(
+            Command::parse("scope ref feat/auth"),
+            Ok(Command::Scope(ScopeArg::Ref("refs/heads/feat/auth".into())))
+        );
         assert_eq!(Command::parse("scope ref refs/tags/v1"), Ok(Command::Scope(ScopeArg::Ref("refs/tags/v1".into()))));
         assert_eq!(Command::parse("scope ref"), Err(SCOPE_USAGE.into()));
         assert_eq!(Command::parse("tree ref main"), Ok(Command::TreeRef("main".into())));

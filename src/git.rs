@@ -15,12 +15,12 @@ use chrono::Utc;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use uuid::Uuid;
 
-use crate::context::{
-    AttributionEvidence, CheckoutContext, CheckoutId, CheckoutTransition, ContentState, ContentUnavailable,
-    ContextId, CoverageGap, EventContext, HeadState, ObservationBatch, ObservationEvidence, ObservedFs, Oid,
-    PathKind, PathPresence, PathSample, RenameEndpoint, RenamePair, SampleId, TransitionReason,
-};
 use crate::compare::{CompareResult, EndpointSpec, PairContent, WorkingCapture};
+use crate::context::{
+    AttributionEvidence, CheckoutContext, CheckoutId, CheckoutTransition, ContentState, ContentUnavailable, ContextId,
+    CoverageGap, EventContext, HeadState, ObservationBatch, ObservationEvidence, ObservedFs, Oid, PathKind,
+    PathPresence, PathSample, RenameEndpoint, RenamePair, SampleId, TransitionReason,
+};
 use crate::context_log::{Journal, WatchRecord};
 use crate::model::Ts;
 use crate::sessions::Msg;
@@ -45,7 +45,7 @@ pub struct Observer {
 
 pub enum ObserverCommand {
     StopIntake,
-    PersistWatch(WatchRecord),
+    PersistWatch(Box<WatchRecord>),
     DiscardWatch { checkout: CheckoutId, evidence: ObservationEvidence },
     FlushAndStop,
 }
@@ -78,39 +78,91 @@ pub struct TreeEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentRef {
-    GitBlob { repo: PathBuf, oid: Oid },
+    GitBlob {
+        repo: PathBuf,
+        oid: Oid,
+    },
     Gitlink(Oid),
-    Capture { id: Uuid, rel: PathBuf },
-    Observed { context: ContextId, rel: PathBuf, at: Ts, observer: Uuid, seq: u64 },
+    Capture {
+        id: Uuid,
+        rel: PathBuf,
+    },
+    Observed {
+        context: ContextId,
+        rel: PathBuf,
+        at: Ts,
+        observer: Uuid,
+        seq: u64,
+    },
     /// Exact event-local text whose checkout context may be unknown.
     RecordedText(Arc<str>),
     Unavailable(ContentUnavailable),
 }
 
 pub enum GitRequest {
-    ResolveTree { request_id: u64, checkout: CheckoutId, revision: String },
-    LoadContent { request_id: u64, content: ContentRef },
-    CaptureWorktree { request_id: u64, checkout: CheckoutId, nested: Vec<PathBuf>, watch: Option<CaptureWatch> },
-    Compare {
-        request_id: u64, checkout: CheckoutId, endpoints: [EndpointSpec; 2],
-        nested: Vec<PathBuf>, watch: Option<CaptureWatch>,
+    ResolveTree {
+        request_id: u64,
+        checkout: CheckoutId,
+        revision: String,
     },
-    InspectPair { request_id: u64, comparison: Arc<CompareResult>, row: usize },
+    LoadContent {
+        request_id: u64,
+        content: ContentRef,
+    },
+    CaptureWorktree {
+        request_id: u64,
+        checkout: CheckoutId,
+        nested: Vec<PathBuf>,
+        watch: Option<CaptureWatch>,
+    },
+    Compare {
+        request_id: u64,
+        checkout: CheckoutId,
+        endpoints: [EndpointSpec; 2],
+        nested: Vec<PathBuf>,
+        watch: Option<CaptureWatch>,
+    },
+    InspectPair {
+        request_id: u64,
+        comparison: Arc<CompareResult>,
+        row: usize,
+    },
     /// The tree of a commit recorded as HEAD; never resolves a name, so refs moving later
     /// cannot change what an instant shows.
-    LoadHistoricalTree { request_id: u64, checkout: CheckoutId, commit: Oid },
+    LoadHistoricalTree {
+        request_id: u64,
+        checkout: CheckoutId,
+        commit: Oid,
+    },
     /// One path at two immutable endpoints: HEAD vs a bounded capture of just that path now,
     /// or a commit against one of its actual parents.
     InspectFile {
-        request_id: u64, checkout: CheckoutId, rel: PathBuf, source: FilePairSource,
-        nested: Vec<PathBuf>, watch: Option<CaptureWatch>,
+        request_id: u64,
+        checkout: CheckoutId,
+        rel: PathBuf,
+        source: FilePairSource,
+        nested: Vec<PathBuf>,
+        watch: Option<CaptureWatch>,
     },
     /// Commits reachable from `anchor` (live HEAD when `None`) that change the exact path.
-    FileHistory { request_id: u64, checkout: CheckoutId, rel: PathBuf, anchor: Option<Oid>, skip: usize },
+    FileHistory {
+        request_id: u64,
+        checkout: CheckoutId,
+        rel: PathBuf,
+        anchor: Option<Oid>,
+        skip: usize,
+    },
     /// A commit's parents in header order, read from the raw commit object.
-    FileParents { request_id: u64, checkout: CheckoutId, commit: Oid },
+    FileParents {
+        request_id: u64,
+        checkout: CheckoutId,
+        commit: Oid,
+    },
     /// The checkout's HEAD now, read once when Compare file chooses it.
-    FileHead { request_id: u64, checkout: CheckoutId },
+    FileHead {
+        request_id: u64,
+        checkout: CheckoutId,
+    },
 }
 
 #[derive(Clone)]
@@ -129,9 +181,12 @@ pub enum GitAnswer {
 const TREE_CACHE: usize = 32;
 const BLOB_CACHE_BYTES: usize = 64 << 20;
 
+/// Checkout root, prefix and commit of a cached tree listing.
+type TreeKey = (PathBuf, PathBuf, Oid);
+
 #[derive(Default)]
 struct QueryCache {
-    trees: VecDeque<((PathBuf, PathBuf, Oid), Arc<Vec<TreeEntry>>)>,
+    trees: VecDeque<(TreeKey, Arc<Vec<TreeEntry>>)>,
     blobs: VecDeque<((PathBuf, Oid), Arc<ContentState>)>,
     blob_bytes: usize,
     comparisons: VecDeque<(compare_queries::CommitPairKey, Arc<CompareResult>)>,
@@ -187,16 +242,20 @@ pub fn spawn_queries(tx: SyncSender<Msg>) -> Sender<GitRequest> {
                 GitRequest::LoadContent { request_id, content } => (request_id, load_content(&mut cache, &content)),
                 GitRequest::CaptureWorktree { request_id, checkout, nested, watch } => (
                     request_id,
-                    compare_queries::capture_worktree(checkout, &nested, watch.as_ref()).map(|c| GitAnswer::Capture(Arc::new(c))),
+                    compare_queries::capture_worktree(checkout, &nested, watch.as_ref())
+                        .map(|c| GitAnswer::Capture(Arc::new(c))),
                 ),
                 GitRequest::Compare { request_id, checkout, endpoints, nested, watch } => (
-                    request_id, compare_queries::compare(&mut cache, checkout, endpoints, &nested, watch.as_ref())
+                    request_id,
+                    compare_queries::compare(&mut cache, checkout, endpoints, &nested, watch.as_ref())
                         .map(GitAnswer::Comparison),
                 ),
-                GitRequest::InspectPair { request_id, comparison, row } => (
-                    request_id, compare_queries::inspect_pair(&mut cache, &comparison, row).map(GitAnswer::Pair),
-                ),
-                GitRequest::LoadHistoricalTree { request_id, checkout, commit } => (request_id, historical_tree(&mut cache, &checkout.0, commit)),
+                GitRequest::InspectPair { request_id, comparison, row } => {
+                    (request_id, compare_queries::inspect_pair(&mut cache, &comparison, row).map(GitAnswer::Pair))
+                }
+                GitRequest::LoadHistoricalTree { request_id, checkout, commit } => {
+                    (request_id, historical_tree(&mut cache, &checkout.0, commit))
+                }
                 GitRequest::InspectFile { request_id, checkout, rel, source, nested, watch } => (
                     request_id,
                     file_queries::inspect_file(&mut cache, &checkout, &rel, source, &nested, watch.as_ref())
@@ -204,14 +263,15 @@ pub fn spawn_queries(tx: SyncSender<Msg>) -> Sender<GitRequest> {
                 ),
                 GitRequest::FileHistory { request_id, checkout, rel, anchor, skip } => (
                     request_id,
-                    file_queries::file_history(&checkout.0, &rel, anchor, skip).map(|page| GitAnswer::FileHistory(Arc::new(page))),
+                    file_queries::file_history(&checkout.0, &rel, anchor, skip)
+                        .map(|page| GitAnswer::FileHistory(Arc::new(page))),
                 ),
-                GitRequest::FileParents { request_id, checkout, commit } => (
-                    request_id, file_queries::commit_parents(&checkout.0, &commit).map(GitAnswer::FileParents),
-                ),
-                GitRequest::FileHead { request_id, checkout } => (
-                    request_id, file_queries::checkout_head(&checkout.0).map(GitAnswer::Head),
-                ),
+                GitRequest::FileParents { request_id, checkout, commit } => {
+                    (request_id, file_queries::commit_parents(&checkout.0, &commit).map(GitAnswer::FileParents))
+                }
+                GitRequest::FileHead { request_id, checkout } => {
+                    (request_id, file_queries::checkout_head(&checkout.0).map(GitAnswer::Head))
+                }
             };
             if tx.send(Msg::GitResult { request_id, result }).is_err() {
                 return;
@@ -223,7 +283,10 @@ pub fn spawn_queries(tx: SyncSender<Msg>) -> Sender<GitRequest> {
 
 fn git_oid(root: &Path, args: &[&str]) -> Result<Oid, String> {
     let out = require_git(root, args)?;
-    std::str::from_utf8(&out).ok().and_then(|s| Oid::parse(s.trim())).ok_or_else(|| "Git returned an invalid object ID".into())
+    std::str::from_utf8(&out)
+        .ok()
+        .and_then(|s| Oid::parse(s.trim()))
+        .ok_or_else(|| "Git returned an invalid object ID".into())
 }
 
 fn resolve_tree(cache: &mut QueryCache, root: &Path, revision: &str) -> Result<GitAnswer, String> {
@@ -244,9 +307,15 @@ fn resolve_commit(root: &Path, revision: &str) -> Result<Oid, String> {
     let spec = format!("{revision}^{{commit}}");
     let out = read_git(root, &["rev-parse", "--verify", "--quiet", "--end-of-options", &spec])?;
     if !out.status.success() {
-        return if out.stderr.is_empty() { Err(format!("unknown revision: {revision}")) } else { Err(git_error("rev-parse", &out)) };
+        return if out.stderr.is_empty() {
+            Err(format!("unknown revision: {revision}"))
+        } else {
+            Err(git_error("rev-parse", &out))
+        };
     }
-    std::str::from_utf8(&out.stdout).ok().and_then(|s| Oid::parse(s.trim()))
+    std::str::from_utf8(&out.stdout)
+        .ok()
+        .and_then(|s| Oid::parse(s.trim()))
         .ok_or_else(|| "Git returned an invalid object ID".into())
 }
 
@@ -255,7 +324,12 @@ fn checkout_prefix(root: &Path) -> Result<PathBuf, String> {
     Ok(Path::new(OsStr::from_bytes(prefix.strip_suffix(b"\n").unwrap_or(&prefix))).to_path_buf())
 }
 
-fn load_tree(cache: &mut QueryCache, root: &Path, layout: &GitLayout, commit: &Oid) -> Result<(Oid, Arc<Vec<TreeEntry>>), String> {
+fn load_tree(
+    cache: &mut QueryCache,
+    root: &Path,
+    layout: &GitLayout,
+    commit: &Oid,
+) -> Result<(Oid, Arc<Vec<TreeEntry>>), String> {
     let tree = git_oid(root, &["rev-parse", "--verify", "--end-of-options", &format!("{}^{{tree}}", commit.as_str())])?;
     let prefix = checkout_prefix(root)?;
     let key = (layout.common_dir.clone(), prefix.clone(), tree.clone());
@@ -280,7 +354,8 @@ fn parse_ls_tree(listing: &[u8], prefix: &Path, repo: &Path) -> Result<Vec<TreeE
         let (Some(mode), Some(_), Some(oid)) = (fields.next(), fields.next(), fields.next()) else {
             return Err("malformed Git tree listing".into());
         };
-        let mode = std::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).ok_or("malformed Git mode")?;
+        let mode =
+            std::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).ok_or("malformed Git mode")?;
         let oid = std::str::from_utf8(oid).ok().and_then(Oid::parse).ok_or("malformed Git object ID")?;
         let path = Path::new(OsStr::from_bytes(&record[tab + 1..]));
         let Ok(rel) = path.strip_prefix(prefix) else { continue };
@@ -307,7 +382,8 @@ fn load_content(cache: &mut QueryCache, content: &ContentRef) -> Result<GitAnswe
         return Ok(GitAnswer::Content(hit));
     }
     let size = require_git(repo, &["cat-file", "-s", oid.as_str()])?;
-    let size: u64 = std::str::from_utf8(&size).ok().and_then(|s| s.trim().parse().ok()).ok_or("malformed object size")?;
+    let size: u64 =
+        std::str::from_utf8(&size).ok().and_then(|s| s.trim().parse().ok()).ok_or("malformed object size")?;
     let state = if size > snapshot::MAX_SNAPSHOT_BYTES {
         ContentState::Unavailable(ContentUnavailable::TooLarge)
     } else {
@@ -331,11 +407,24 @@ fn git_command(root: &Path, args: &[&str]) -> Command {
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0");
     for name in [
-        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG", "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_PARAMETERS", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_SHALLOW_FILE",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_SHALLOW_FILE",
         // Pathspecs stay literal (`--literal-pathspecs`); these would conflict or reinterpret them.
-        "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
     ] {
         command.env_remove(name);
     }
@@ -399,8 +488,10 @@ fn unlocked(path: &Path) -> Result<(), String> {
 
 fn basic_locks(layout: &GitLayout) -> Result<(), String> {
     for (dir, lock) in [
-        (&layout.git_dir, "HEAD.lock"), (&layout.git_dir, "index.lock"),
-        (&layout.common_dir, "packed-refs.lock"), (&layout.common_dir, "reftable/tables.list.lock"),
+        (&layout.git_dir, "HEAD.lock"),
+        (&layout.git_dir, "index.lock"),
+        (&layout.common_dir, "packed-refs.lock"),
+        (&layout.common_dir, "reftable/tables.list.lock"),
     ] {
         unlocked(&dir.join(lock))?;
     }
@@ -426,7 +517,9 @@ fn read_head(root: &Path, git: &GitLayout) -> Result<HeadState, String> {
     let symbolic = read_git(root, &["symbolic-ref", "-q", "HEAD"])?;
     let commit = || -> Result<Oid, String> {
         let out = require_git(root, &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"])?;
-        std::str::from_utf8(&out).ok().and_then(|s| Oid::parse(s.trim()))
+        std::str::from_utf8(&out)
+            .ok()
+            .and_then(|s| Oid::parse(s.trim()))
             .ok_or_else(|| "Git returned an invalid HEAD object ID".into())
     };
     Ok(match symbolic.status.code() {
@@ -573,8 +666,12 @@ impl Intake {
     }
 
     fn root_at(&self, path: &Path) -> Option<usize> {
-        self.roots.iter().enumerate().filter(|(_, root)| path.starts_with(root))
-            .max_by_key(|(_, root)| root.as_os_str().len()).map(|(i, _)| i)
+        self.roots
+            .iter()
+            .enumerate()
+            .filter(|(_, root)| path.starts_with(root))
+            .max_by_key(|(_, root)| root.as_os_str().len())
+            .map(|(i, _)| i)
     }
 
     fn binding(&mut self, path: &Path) -> Option<Binding> {
@@ -611,7 +708,11 @@ impl Intake {
             if let Some(target) = rename.as_ref().filter(|_| to.is_some()) {
                 self.latest.insert(target.clone(), self.file_sequence);
             }
-            self.pending.push_back(Receipt { raw: RawFs { path, kind, at, generation: owner.generation, rename }, from, to });
+            self.pending.push_back(Receipt {
+                raw: RawFs { path, kind, at, generation: owner.generation, rename },
+                from,
+                to,
+            });
         }
     }
 
@@ -658,9 +759,15 @@ impl Intake {
                     boundary = true;
                 }
                 if matches!(local.and_then(Path::to_str), Some("index" | "index.lock"))
-                    || shared == named("packed-refs") || shared == named("packed-refs.lock")
+                    || shared == named("packed-refs")
+                    || shared == named("packed-refs.lock")
                     || shared.is_some_and(|p| p.starts_with("reftable"))
-                    || shared.is_some_and(|p| signal.active_ref.as_ref().is_some_and(|r| p == r || r.starts_with(p) && !p.as_os_str().is_empty()))
+                    || shared.is_some_and(|p| {
+                        signal
+                            .active_ref
+                            .as_ref()
+                            .is_some_and(|r| p == r || r.starts_with(p) && !p.as_os_str().is_empty())
+                    })
                 {
                     invalidates = true;
                 }
@@ -679,7 +786,9 @@ fn callback(intake: &SharedIntake, wake: &SyncSender<()>, result: notify::Result
         return;
     }
     match result {
-        Ok(event) if event.need_rescan() => intake.lose(&event.paths, "filesystem watcher requested a rescan", metadata),
+        Ok(event) if event.need_rescan() => {
+            intake.lose(&event.paths, "filesystem watcher requested a rescan", metadata)
+        }
         Ok(event) if metadata => intake.metadata(&event),
         Ok(event) => watch::file_events(event, |path, kind, to| intake.push(path, kind, to, at)),
         Err(err) => intake.lose(&err.paths, &format!("filesystem watcher: {err}"), metadata),
@@ -699,9 +808,12 @@ struct Watches {
 impl Watches {
     fn new(len: usize) -> Self {
         Self {
-            files: None, metadata: None, registered: HashSet::new(),
+            files: None,
+            metadata: None,
+            registered: HashSet::new(),
             per_dir: RecommendedWatcher::kind() == notify::WatcherKind::Inotify,
-            file_errors: vec![None; len], file_ready: vec![false; len],
+            file_errors: vec![None; len],
+            file_ready: vec![false; len],
         }
     }
 
@@ -709,7 +821,8 @@ impl Watches {
         let new_watcher = |metadata| {
             let intake = intake.clone();
             let wake = wake.clone();
-            notify::recommended_watcher(move |result| callback(&intake, &wake, result, metadata)).map_err(|err| err.to_string())
+            notify::recommended_watcher(move |result| callback(&intake, &wake, result, metadata))
+                .map_err(|err| err.to_string())
         };
         if self.files.is_none() {
             match new_watcher(false) {
@@ -717,7 +830,9 @@ impl Watches {
                 Err(err) => return vec![Some(format!("filesystem watch unavailable: {err}")); checkouts.len()],
             }
         }
-        if self.metadata.is_none() && let Ok(watcher) = new_watcher(true) {
+        if self.metadata.is_none()
+            && let Ok(watcher) = new_watcher(true)
+        {
             self.metadata = Some(watcher);
         }
 
@@ -759,7 +874,9 @@ impl Watches {
             for (path, (mode, owners)) in targets {
                 if !self.registered.contains(&path) {
                     match watcher.watch(&path, mode) {
-                        Ok(()) => { self.registered.insert(path); }
+                        Ok(()) => {
+                            self.registered.insert(path);
+                        }
                         Err(err) => {
                             for owner in owners {
                                 metadata_errors[owner] = Some(format!("Git metadata watch unavailable: {err}"));
@@ -809,7 +926,14 @@ struct Checkout {
 }
 
 impl Checkout {
-    fn open(root: PathBuf, excludes: Vec<PathBuf>, state_dir: &Path, observer: Uuid, tx: &SyncSender<Msg>, failures: &mut Vec<String>) -> Self {
+    fn open(
+        root: PathBuf,
+        excludes: Vec<PathBuf>,
+        state_dir: &Path,
+        observer: Uuid,
+        tx: &SyncSender<Msg>,
+        failures: &mut Vec<String>,
+    ) -> Self {
         let id = CheckoutId(root);
         let journal = match Journal::open(state_dir, &id, observer, Utc::now()) {
             Ok(journal) => Some(journal),
@@ -843,24 +967,51 @@ impl Checkout {
         }
     }
 
-    fn new_interval(&mut self, state: GitState, start: Ts, end: Ts, reason: TransitionReason, ids: &mut Ids, batch: &mut ObservationBatch) {
+    fn new_interval(
+        &mut self,
+        state: GitState,
+        start: Ts,
+        end: Ts,
+        reason: TransitionReason,
+        ids: &mut Ids,
+        batch: &mut ObservationBatch,
+    ) {
         let id = ids.context();
         let old = self.verified.as_ref().map(|last| &last.context);
-        let earliest = self.gap.as_ref().map(|gap| gap.start).or_else(|| old.map(|ctx| ctx.last_observed)).unwrap_or(start);
+        let earliest =
+            self.gap.as_ref().map(|gap| gap.start).or_else(|| old.map(|ctx| ctx.last_observed)).unwrap_or(start);
         if let Some(mut gap) = self.gap.take() {
             gap.end = Some(start.max(gap.start));
             batch.gaps.push(gap);
         }
-        let context = CheckoutContext { id, checkout: self.id.clone(), head: state.head.clone(), first_observed: start, last_observed: end };
+        let context = CheckoutContext {
+            id,
+            checkout: self.id.clone(),
+            head: state.head.clone(),
+            first_observed: start,
+            last_observed: end,
+        };
         batch.transitions.push(CheckoutTransition {
-            checkout: self.id.clone(), from: old.map(|ctx| ctx.id), to: Some(id), earliest: earliest.min(start), latest: start, reason,
+            checkout: self.id.clone(),
+            from: old.map(|ctx| ctx.id),
+            to: Some(id),
+            earliest: earliest.min(start),
+            latest: start,
+            reason,
         });
         self.verified = Some(Verified { git: state, context });
         self.samples.clear();
     }
 
-    fn journal(&mut self, f: impl FnOnce(&mut Journal) -> Result<(), String>, failures: &mut Vec<String>, tx: &SyncSender<Msg>) {
-        if let Some(writer) = self.journal.as_mut() && let Err(err) = f(writer) {
+    fn journal(
+        &mut self,
+        f: impl FnOnce(&mut Journal) -> Result<(), String>,
+        failures: &mut Vec<String>,
+        tx: &SyncSender<Msg>,
+    ) {
+        if let Some(writer) = self.journal.as_mut()
+            && let Err(err) = f(writer)
+        {
             self.journal = None;
             report_recording_error(&self.id, &err, failures, tx);
         }
@@ -906,14 +1057,21 @@ struct Round {
     pending_loss: bool,
 }
 
-fn capture_paths(checkout: &Checkout, state: &GitState, requested: &BTreeSet<PathBuf>, reseed: bool) -> (BTreeSet<PathBuf>, HashSet<PathBuf>, bool) {
+fn capture_paths(
+    checkout: &Checkout,
+    state: &GitState,
+    requested: &BTreeSet<PathBuf>,
+    reseed: bool,
+) -> (BTreeSet<PathBuf>, HashSet<PathBuf>, bool) {
     let mut paths = requested.clone();
     let mut gitlinks = HashSet::new();
     if reseed || !requested.is_empty() {
         for (rel, gitlink) in state.entries() {
             if gitlink || reseed {
                 let abs = checkout.id.0.join(rel);
-                if checkout.excludes.iter().any(|p| abs.starts_with(p)) || rel.components().any(|part| part.as_os_str() == ".git") {
+                if checkout.excludes.iter().any(|p| abs.starts_with(p))
+                    || rel.components().any(|part| part.as_os_str() == ".git")
+                {
                     continue;
                 }
                 if gitlink {
@@ -932,7 +1090,9 @@ fn capture_paths(checkout: &Checkout, state: &GitState, requested: &BTreeSet<Pat
         for entry in snapshot::project_walker(start, excludes.clone()) {
             match entry {
                 Ok(entry) if entry.error().is_none() => {
-                    if let Ok(rel) = entry.path().strip_prefix(&checkout.id.0) && !rel.as_os_str().is_empty() {
+                    if let Ok(rel) = entry.path().strip_prefix(&checkout.id.0)
+                        && !rel.as_os_str().is_empty()
+                    {
                         paths.insert(rel.to_path_buf());
                     }
                 }
@@ -944,7 +1104,13 @@ fn capture_paths(checkout: &Checkout, state: &GitState, requested: &BTreeSet<Pat
         add_walk(&checkout.id.0);
         // A previously known file that vanished after a reset still has an
         // independently observed absence, without inventing an author or edit.
-        paths.extend(checkout.samples.keys().filter(|rel| !matches!(checkout.samples[*rel].presence, PathPresence::Absent)).cloned());
+        paths.extend(
+            checkout
+                .samples
+                .keys()
+                .filter(|rel| !matches!(checkout.samples[*rel].presence, PathPresence::Absent))
+                .cloned(),
+        );
     } else {
         for rel in requested {
             let abs = checkout.id.0.join(rel);
@@ -958,8 +1124,9 @@ fn capture_paths(checkout: &Checkout, state: &GitState, requested: &BTreeSet<Pat
             }
         }
         for rel in requested {
-            if checkout.samples.get(rel).is_some_and(|sample| matches!(sample.presence, PathPresence::Present { kind: PathKind::Directory, .. }))
-                && !fs::symlink_metadata(checkout.id.0.join(rel)).is_ok_and(|meta| meta.is_dir())
+            if checkout.samples.get(rel).is_some_and(|sample| {
+                matches!(sample.presence, PathPresence::Present { kind: PathKind::Directory, .. })
+            }) && !fs::symlink_metadata(checkout.id.0.join(rel)).is_ok_and(|meta| meta.is_dir())
             {
                 paths.extend(checkout.samples.keys().filter(|old| old.starts_with(rel)).cloned());
             }
@@ -968,13 +1135,23 @@ fn capture_paths(checkout: &Checkout, state: &GitState, requested: &BTreeSet<Pat
     (paths, gitlinks, walk_error)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn capture_round(
-    i: usize, checkout: &mut Checkout, requested: &BTreeSet<PathBuf>, invalidation: Invalidation,
-    watch_error: Option<String>, drained_sequence: u64, intake: &SharedIntake, ids: &mut Ids,
+    i: usize,
+    checkout: &mut Checkout,
+    requested: &BTreeSet<PathBuf>,
+    invalidation: Invalidation,
+    watch_error: Option<String>,
+    drained_sequence: u64,
+    intake: &SharedIntake,
+    ids: &mut Ids,
 ) -> Round {
     let mut round = Round {
-        batch: ObservationBatch::new(checkout.id.clone(), invalidation.generation), captured: HashMap::new(),
-        changed_during_capture: HashSet::new(), notice: invalidation.loss.clone(), pending_loss: false,
+        batch: ObservationBatch::new(checkout.id.clone(), invalidation.generation),
+        captured: HashMap::new(),
+        changed_during_capture: HashSet::new(),
+        notice: invalidation.loss.clone(),
+        pending_loss: false,
     };
     let now = Utc::now();
     let watch_lost = watch_error.is_some();
@@ -987,9 +1164,10 @@ fn capture_round(
     let mut transition = match &pre {
         Ok(state) => match &checkout.verified {
             None => Some(TransitionReason::RecordingStarted),
-            Some(old) => old.git.transition_to(state).or_else(|| {
-                (checkout.gap.is_some() || invalidation.hint).then_some(TransitionReason::ObservationLost)
-            }),
+            Some(old) => old
+                .git
+                .transition_to(state)
+                .or_else(|| (checkout.gap.is_some() || invalidation.hint).then_some(TransitionReason::ObservationLost)),
         },
         Err(_) => None,
     };
@@ -1041,7 +1219,10 @@ fn capture_round(
             round.pending_loss = true;
         }
         round.batch.generation = signal.generation;
-        if failed.is_none() && !watch_lost && let Ok(state) = &pre {
+        if failed.is_none()
+            && !watch_lost
+            && let Ok(state) = &pre
+        {
             signal.active_ref = match &state.head {
                 HeadState::Symbolic { full_ref, .. } => Some(PathBuf::from(full_ref)),
                 _ => None,
@@ -1059,9 +1240,11 @@ fn capture_round(
             round.notice.get_or_insert(why);
         }
     }
-    let context = if checkout.gap.is_some() && watch_lost || pre.is_err() || round.pending_loss || (
-        checkout.gap.as_ref().is_some_and(|gap| gap.end.is_none()) && round.notice.is_some() && !reseed
-    ) {
+    let context = if checkout.gap.is_some() && watch_lost
+        || pre.is_err()
+        || round.pending_loss
+        || (checkout.gap.as_ref().is_some_and(|gap| gap.end.is_none()) && round.notice.is_some() && !reseed)
+    {
         EventContext::Uncertain
     } else if let Ok(state) = pre {
         // Failed captures cannot establish a watermark even when they found a
@@ -1082,14 +1265,25 @@ fn capture_round(
         EventContext::Uncertain
     };
     for (rel, at, captured) in samples {
-        let prior = checkout.samples.get(&rel).filter(|old| old.context == context && matches!(context, EventContext::Observed(_)));
+        let prior = checkout
+            .samples
+            .get(&rel)
+            .filter(|old| old.context == context && matches!(context, EventContext::Observed(_)));
         let before = prior.map(|old| (old.id, old.at));
         let presence = captured.presence;
         let after = if prior.is_some_and(|old| old.presence == presence && old.content == captured.content) {
             None
         } else {
             let id = ids.sample();
-            let sample = PathSample { id, checkout: checkout.id.clone(), rel: rel.clone(), at, context, presence, content: captured.content };
+            let sample = PathSample {
+                id,
+                checkout: checkout.id.clone(),
+                rel: rel.clone(),
+                at,
+                context,
+                presence,
+                content: captured.content,
+            };
             if matches!(context, EventContext::Observed(_)) {
                 checkout.samples.insert(rel.clone(), sample.clone());
             }
@@ -1103,18 +1297,38 @@ fn capture_round(
     round
 }
 
-fn failed_capture(round: &Round, samples: &[(PathBuf, Ts, CapturedPath)], checkout: &Checkout, reseed: bool, watch_lost: bool) -> bool {
-    watch_lost || round.pending_loss
+fn failed_capture(
+    round: &Round,
+    samples: &[(PathBuf, Ts, CapturedPath)],
+    checkout: &Checkout,
+    reseed: bool,
+    watch_lost: bool,
+) -> bool {
+    watch_lost
+        || round.pending_loss
         || samples.iter().any(|(_, _, fact)| fact.content == ContentState::Unavailable(ContentUnavailable::Unstable))
         || checkout.gap.is_some() && !reseed
 }
 
-fn endpoint(checkout: &Checkout, round: &Round, bind: Binding, path: &Path, kind: FsKind, at: Ts, latest: bool) -> (RenameEndpoint, EventContext, Option<Ts>) {
+fn endpoint(
+    checkout: &Checkout,
+    round: &Round,
+    bind: Binding,
+    path: &Path,
+    kind: FsKind,
+    at: Ts,
+    latest: bool,
+) -> (RenameEndpoint, EventContext, Option<Ts>) {
     let rel = checkout.rel(path);
     let context = if let Some(ctx) = round.batch.contexts.last() {
         if ctx.first_observed <= at && at <= ctx.last_observed && bind.generation <= round.batch.generation {
             EventContext::Observed(ctx.id)
-        } else if round.batch.transitions.iter().any(|transition| transition.reason != TransitionReason::RecordingStarted) {
+        } else if round
+            .batch
+            .transitions
+            .iter()
+            .any(|transition| transition.reason != TransitionReason::RecordingStarted)
+        {
             EventContext::Uncertain
         } else {
             EventContext::Unknown
@@ -1123,13 +1337,17 @@ fn endpoint(checkout: &Checkout, round: &Round, bind: Binding, path: &Path, kind
         EventContext::Uncertain
     };
     let captured = round.captured.get(&rel).filter(|_| latest && !round.changed_during_capture.contains(&rel));
-    let before = captured.and_then(|capture| capture.before.filter(|(_, time)| *time < at))
-        .map(|(id, _)| id).filter(|_| matches!(context, EventContext::Observed(_)));
-    let after = captured.filter(|capture| match kind {
-        FsKind::Removed => capture.presence == PathPresence::Absent,
-        FsKind::Created => !matches!(capture.presence, PathPresence::Absent),
-        FsKind::Modified => !matches!(capture.presence, PathPresence::Absent),
-    }).and_then(|capture| capture.after.filter(|(_, time)| *time >= at));
+    let before = captured
+        .and_then(|capture| capture.before.filter(|(_, time)| *time < at))
+        .map(|(id, _)| id)
+        .filter(|_| matches!(context, EventContext::Observed(_)));
+    let after = captured
+        .filter(|capture| match kind {
+            FsKind::Removed => capture.presence == PathPresence::Absent,
+            FsKind::Created => !matches!(capture.presence, PathPresence::Absent),
+            FsKind::Modified => !matches!(capture.presence, PathPresence::Absent),
+        })
+        .and_then(|capture| capture.after.filter(|(_, time)| *time >= at));
     let (after, captured_at) = after.map_or((None, None), |(id, time)| (Some(id), Some(time)));
     (RenameEndpoint { checkout: checkout.id.clone(), rel, before, after }, context, captured_at)
 }
@@ -1147,15 +1365,38 @@ fn attach_observations(checkouts: &[Checkout], rounds: &mut [Option<Round>], rec
         let path = &receipt.raw.path;
         let at = receipt.raw.at;
         let source = receipt.from.map(|bind| {
-            endpoint(&checkouts[bind.root], rounds[bind.root].as_ref().unwrap(), bind, path, receipt.raw.kind, at, latest[path.as_path()] == seq)
+            endpoint(
+                &checkouts[bind.root],
+                rounds[bind.root].as_ref().unwrap(),
+                bind,
+                path,
+                receipt.raw.kind,
+                at,
+                latest[path.as_path()] == seq,
+            )
         });
         let dest = receipt.to.zip(receipt.raw.rename.as_deref()).map(|(bind, to)| {
-            endpoint(&checkouts[bind.root], rounds[bind.root].as_ref().unwrap(), bind, to, FsKind::Created, at, latest[to] == seq)
+            endpoint(
+                &checkouts[bind.root],
+                rounds[bind.root].as_ref().unwrap(),
+                bind,
+                to,
+                FsKind::Created,
+                at,
+                latest[to] == seq,
+            )
         });
         let (binding, raw, endpoint, context, captured_at, rename) = match (source, dest) {
             (Some((from, context, captured_at)), Some((to, dest_context, _))) => {
                 let ctx = if dest_context == EventContext::Uncertain { EventContext::Uncertain } else { context };
-                (receipt.from.unwrap(), receipt.raw.clone(), from.clone(), ctx, captured_at, Some(RenamePair { from, to }))
+                (
+                    receipt.from.unwrap(),
+                    receipt.raw.clone(),
+                    from.clone(),
+                    ctx,
+                    captured_at,
+                    Some(RenamePair { from, to }),
+                )
             }
             (Some((from, context, captured_at)), None) => {
                 let mut raw = receipt.raw.clone();
@@ -1164,7 +1405,13 @@ fn attach_observations(checkouts: &[Checkout], rounds: &mut [Option<Round>], rec
             }
             (None, Some((to, context, captured_at))) => {
                 let binding = receipt.to.unwrap();
-                let raw = RawFs { path: receipt.raw.rename.clone().unwrap(), kind: FsKind::Created, at, generation: binding.generation, rename: None };
+                let raw = RawFs {
+                    path: receipt.raw.rename.clone().unwrap(),
+                    kind: FsKind::Created,
+                    at,
+                    generation: binding.generation,
+                    rename: None,
+                };
                 (binding, raw, to, context, captured_at, None)
             }
             (None, None) => continue,
@@ -1177,20 +1424,42 @@ fn attach_observations(checkouts: &[Checkout], rounds: &mut [Option<Round>], rec
         } else {
             AttributionEvidence::Unattributed
         };
-        observations.push((binding.root, ObservedFs {
-            raw, context, before: endpoint.before, after: endpoint.after,
-            evidence: ObservationEvidence { observer: stamp.observer, seq: stamp.seq, received_at: at, captured_at, attribution }, rename,
-        }));
+        observations.push((
+            binding.root,
+            ObservedFs {
+                raw,
+                context,
+                before: endpoint.before,
+                after: endpoint.after,
+                evidence: ObservationEvidence {
+                    observer: stamp.observer,
+                    seq: stamp.seq,
+                    received_at: at,
+                    captured_at,
+                    attribution,
+                },
+                rename,
+            },
+        ));
     }
     for (root, observed) in observations {
         rounds[root].as_mut().unwrap().batch.observed.push(observed);
     }
 }
 
-fn run(roots: Vec<(PathBuf, Vec<PathBuf>)>, state_dir: &Path, tx: &SyncSender<Msg>, commands: Receiver<ObserverCommand>, intake: SharedIntake) -> Result<(), String> {
+fn run(
+    roots: Vec<(PathBuf, Vec<PathBuf>)>,
+    state_dir: &Path,
+    tx: &SyncSender<Msg>,
+    commands: Receiver<ObserverCommand>,
+    intake: SharedIntake,
+) -> Result<(), String> {
     let mut ids = Ids { observer: Uuid::new_v4(), seq: 0, interval: 0 };
     let mut failures = Vec::new();
-    let mut checkouts: Vec<_> = roots.into_iter().map(|(root, excludes)| Checkout::open(root, excludes, state_dir, ids.observer, tx, &mut failures)).collect();
+    let mut checkouts: Vec<_> = roots
+        .into_iter()
+        .map(|(root, excludes)| Checkout::open(root, excludes, state_dir, ids.observer, tx, &mut failures))
+        .collect();
     let (wake, wake_rx) = mpsc::sync_channel(1);
     let mut watches = Watches::new(checkouts.len());
     let mut metadata_errors = vec![None; checkouts.len()];
@@ -1202,7 +1471,10 @@ fn run(roots: Vec<(PathBuf, Vec<PathBuf>)>, state_dir: &Path, tx: &SyncSender<Ms
         for command in commands.try_iter() {
             match command {
                 ObserverCommand::StopIntake => stop = true,
-                ObserverCommand::FlushAndStop => { stop = true; flush = true; }
+                ObserverCommand::FlushAndStop => {
+                    stop = true;
+                    flush = true;
+                }
                 ObserverCommand::PersistWatch(record) => {
                     if let Some(checkout) = checkouts.iter_mut().find(|c| c.id == record.checkout) {
                         checkout.journal(|writer| writer.watch(&record), &mut failures, tx);
@@ -1249,7 +1521,11 @@ fn run(roots: Vec<(PathBuf, Vec<PathBuf>)>, state_dir: &Path, tx: &SyncSender<Ms
                     return;
                 }
                 requested[owner.root].insert(checkout.rel(path));
-                if watches.per_dir && !stop && kind == FsKind::Created && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+                if watches.per_dir
+                    && !stop
+                    && kind == FsKind::Created
+                    && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+                {
                     watches.watch_dirs(owner.root, checkout, path);
                 }
             };
@@ -1258,21 +1534,35 @@ fn run(roots: Vec<(PathBuf, Vec<PathBuf>)>, state_dir: &Path, tx: &SyncSender<Ms
                 accept(&mut receipt.to, to, FsKind::Created);
             }
         }
-        let mut rounds: Vec<_> = invalidations.into_iter().enumerate().map(|(i, signal)| {
-            (periodic || !requested[i].is_empty() || signal.hint || signal.loss.is_some()).then(|| {
-                let error = metadata_errors[i].clone().or_else(|| watches.file_errors[i].clone());
-                capture_round(i, &mut checkouts[i], &requested[i], signal, error, drained_sequence, &intake, &mut ids)
+        let mut rounds: Vec<_> = invalidations
+            .into_iter()
+            .enumerate()
+            .map(|(i, signal)| {
+                (periodic || !requested[i].is_empty() || signal.hint || signal.loss.is_some()).then(|| {
+                    let error = metadata_errors[i].clone().or_else(|| watches.file_errors[i].clone());
+                    capture_round(
+                        i,
+                        &mut checkouts[i],
+                        &requested[i],
+                        signal,
+                        error,
+                        drained_sequence,
+                        &intake,
+                        &mut ids,
+                    )
+                })
             })
-        }).collect();
+            .collect();
         attach_observations(&checkouts, &mut rounds, receipts.into(), &mut ids);
         // Publish all sample/context facts first so an explicit cross-checkout pair can
         // reference both endpoints before the attributor sees the source receipt.
         let mut delivery = Vec::new();
-        for (checkout, round) in checkouts.iter_mut().zip(rounds.into_iter()) {
+        for (checkout, round) in checkouts.iter_mut().zip(rounds) {
             let Some(mut round) = round else { continue };
             if round.notice != checkout.notice {
                 if let Some(notice) = &round.notice {
-                    tx.send(Msg::Notice(format!("{notice} (checkout {})", checkout.id.0.display()))).map_err(|_| "observer UI disconnected")?;
+                    tx.send(Msg::Notice(format!("{notice} (checkout {})", checkout.id.0.display())))
+                        .map_err(|_| "observer UI disconnected")?;
                 }
                 checkout.notice = round.notice;
             }
@@ -1293,7 +1583,9 @@ fn run(roots: Vec<(PathBuf, Vec<PathBuf>)>, state_dir: &Path, tx: &SyncSender<Ms
         }
         if flush {
             for checkout in &mut checkouts {
-                if let Some(mut journal) = checkout.journal.take() && let Err(err) = journal.end(Utc::now()) {
+                if let Some(mut journal) = checkout.journal.take()
+                    && let Err(err) = journal.end(Utc::now())
+                {
                     // Errors during final flush are reported after terminal restoration.
                     failures.push(format!("{}: {err}", checkout.id.0.display()));
                 }
@@ -1305,7 +1597,10 @@ fn run(roots: Vec<(PathBuf, Vec<PathBuf>)>, state_dir: &Path, tx: &SyncSender<Ms
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err("observer owner disconnected before flush".into()),
             Ok(command) => match command {
                 ObserverCommand::StopIntake => stop = true,
-                ObserverCommand::FlushAndStop => { stop = true; flush = true; }
+                ObserverCommand::FlushAndStop => {
+                    stop = true;
+                    flush = true;
+                }
                 ObserverCommand::PersistWatch(record) => {
                     if let Some(checkout) = checkouts.iter_mut().find(|c| c.id == record.checkout) {
                         checkout.journal(|writer| writer.watch(&record), &mut failures, tx);
@@ -1317,7 +1612,9 @@ fn run(roots: Vec<(PathBuf, Vec<PathBuf>)>, state_dir: &Path, tx: &SyncSender<Ms
                     }
                 }
             },
-            Err(mpsc::RecvTimeoutError::Timeout) => { let _ = wake_rx.recv_timeout(COMMAND_POLL); }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = wake_rx.recv_timeout(COMMAND_POLL);
+            }
         }
     }
 }

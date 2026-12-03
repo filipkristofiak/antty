@@ -117,16 +117,16 @@ pub fn event_patch(model: &Model, e: &FileEvent) -> Result<String, &'static str>
             if matches!(e.detail, EventDetail::Removed) && e.content.is_none() {
                 return Err("no diff for this event");
             }
-            let prev = model.event_before(e).and_then(|s| s.patch_text())
-                .ok_or("baseline unavailable in this context")?;
+            let prev =
+                model.event_before(e).and_then(|s| s.patch_text()).ok_or("baseline unavailable in this context")?;
             let after = e.after_text().ok_or("result content unavailable in this context")?;
             snapshot::unified(prev, after)
         }
         EventDetail::Diff(d) if has_unified_hunk(d) => d.clone(),
         EventDetail::Diff(d) => numbered_hunks(d).ok_or("no unified diff for this event")?,
-        EventDetail::Moved { .. }
-        | EventDetail::Search { .. }
-        | EventDetail::None => return Err("no diff for this event"),
+        EventDetail::Moved { .. } | EventDetail::Search { .. } | EventDetail::None => {
+            return Err("no diff for this event");
+        }
     };
     if hunks.is_empty() {
         return Err("no changes to show");
@@ -143,8 +143,29 @@ pub fn event_patch(model: &Model, e: &FileEvent) -> Result<String, &'static str>
 pub fn invocation(patch: String, no_color: bool) -> antty::tui::Invocation {
     let mut args: Vec<std::ffi::OsString> = vec!["--paging".into(), "always".into()];
     if no_color {
-        args.extend(["--syntax-theme", "none", "--keep-plus-minus-markers", "--file-decoration-style", "none", "--hunk-header-decoration-style", "none"].map(Into::into));
-        for style in ["--minus-style", "--plus-style", "--minus-emph-style", "--plus-emph-style", "--minus-non-emph-style", "--plus-non-emph-style", "--zero-style", "--file-style", "--hunk-header-style"] {
+        args.extend(
+            [
+                "--syntax-theme",
+                "none",
+                "--keep-plus-minus-markers",
+                "--file-decoration-style",
+                "none",
+                "--hunk-header-decoration-style",
+                "none",
+            ]
+            .map(Into::into),
+        );
+        for style in [
+            "--minus-style",
+            "--plus-style",
+            "--minus-emph-style",
+            "--plus-emph-style",
+            "--minus-non-emph-style",
+            "--plus-non-emph-style",
+            "--zero-style",
+            "--file-style",
+            "--hunk-header-style",
+        ] {
             args.extend([style.into(), "normal".into()]);
         }
     }
@@ -288,7 +309,11 @@ mod tests {
         ];
         for (detail, before, after) in [
             (EventDetail::Written { content: "x\n".into() }, ContentState::Absent, ContentState::Text("x\n".into())),
-            (EventDetail::Fs { change: FsChange::Modified, diff: None }, ContentState::Text("x\n".into()), ContentState::Text("x\n".into())),
+            (
+                EventDetail::Fs { change: FsChange::Modified, diff: None },
+                ContentState::Text("x\n".into()),
+                ContentState::Text("x\n".into()),
+            ),
             (EventDetail::Removed, ContentState::Text("x\n".into()), ContentState::Absent),
         ] {
             let mut e = event(detail);

@@ -14,8 +14,8 @@ use crate::App;
 use crate::drift::{compare_page, navigate, pair_cursor_key};
 use crate::ui::compare::PairCursor;
 use crate::ui::file_review::{
-    self as review, CheckoutChoice, CommitList, FileReview, HeadFact, Page, PairPage, Recorded, RecordedPatch, ReviewSource,
-    ReviewTarget,
+    self as review, CheckoutChoice, CommitList, FileReview, HeadFact, Page, PairPage, Recorded, RecordedPatch,
+    ReviewSource, ReviewTarget,
 };
 use crate::ui::{self, Mode};
 
@@ -146,7 +146,8 @@ impl App {
     pub(super) fn refresh_file_review(&mut self) {
         let Some(file) = self.ui.file_review.as_mut() else { return };
         let Some(target) = &file.target else { return };
-        file.recorded = Recorded::collect(&self.model, &self.projection, &self.tree, &file.origin, target.root, &file.rel);
+        file.recorded =
+            Recorded::collect(&self.model, &self.projection, &self.tree, &file.origin, target.root, &file.rel);
         let recorded = &file.recorded;
         let mut lost = false;
         let mut forget = |selected: &mut Option<review::ObsKey>| {
@@ -165,7 +166,9 @@ impl App {
                 }
                 Page::Call { lead, cursor, selected } => {
                     let group = recorded.find(lead).and_then(|pos| recorded.group_of(pos)).map(|g| &recorded.groups[g]);
-                    let found = selected.as_ref().map(|key| recorded.find(key).and_then(|pos| group?.iter().position(|&p| p == pos)));
+                    let found = selected
+                        .as_ref()
+                        .map(|key| recorded.find(key).and_then(|pos| group?.iter().position(|&p| p == pos)));
                     match found {
                         Some(Some(at)) => *cursor = at,
                         Some(None) => forget(selected),
@@ -215,7 +218,10 @@ impl App {
             return true;
         }
         // An answer not on screen still takes its reply, so switching back shows it.
-        let Some(page) = file.pages.iter_mut().chain(file.parked.iter_mut().flatten()).find(|page| page.awaits(id)) else { return false };
+        let Some(page) = file.pages.iter_mut().chain(file.parked.iter_mut().flatten()).find(|page| page.awaits(id))
+        else {
+            return false;
+        };
         let mut parents = None;
         let mut fresh_head = None;
         match page {
@@ -278,7 +284,11 @@ impl App {
                 _ => None,
             };
             file.all_pages().find_map(|page| match page {
-                Page::Commits(list) => list.commits.iter().find(|c| c.oid == commit).map(|c| review::commit_context(list, source, c, header)),
+                Page::Commits(list) => list
+                    .commits
+                    .iter()
+                    .find(|c| c.oid == commit)
+                    .map(|c| review::commit_context(list, source, c, header)),
                 _ => None,
             })
         });
@@ -312,7 +322,12 @@ impl App {
         let nested = self.model.nested_roots(root);
         let watch = self.observer.as_ref().map(|o| o.capture_watch.clone());
         let sent = self.send_query(|request_id| GitRequest::InspectFile {
-            request_id, checkout, rel, source: source.clone(), nested, watch,
+            request_id,
+            checkout,
+            rel,
+            source: source.clone(),
+            nested,
+            watch,
         });
         let (pending, result) = match sent {
             Ok(id) => (Some(id), None),
@@ -337,7 +352,9 @@ impl App {
         let target = self.ui.file_review.as_ref()?.target.as_ref()?;
         match &target.source {
             ReviewSource::Working => Some(None),
-            ReviewSource::Pinned { commit, .. } | ReviewSource::Historical { head: BaseNeed::Commit(commit), .. } => Some(Some(commit.clone())),
+            ReviewSource::Pinned { commit, .. } | ReviewSource::Historical { head: BaseNeed::Commit(commit), .. } => {
+                Some(Some(commit.clone()))
+            }
             ReviewSource::Historical { .. } => None,
         }
     }
@@ -415,10 +432,21 @@ impl App {
             None => crate::delta::event_patch(&self.model, e).map_err(str::to_owned),
         };
         // The strip as it stands now, marker included, travels with the patch.
-        let marks = app.ui.file_review.as_ref().map(|file| review::strip_marks(&app, file, Some(i))).unwrap_or_default();
+        let marks =
+            app.ui.file_review.as_ref().map(|file| review::strip_marks(&app, file, Some(i))).unwrap_or_default();
         if let Some(file) = self.ui.file_review.as_mut() {
             let (range, members) = (file.recorded.range(&self.model), file.recorded.members(&self.model));
-            file.pages.push(Page::Patch(RecordedPatch { event, crumb, heading, patch, scroll: 0, wrap: false, range, marks, members }));
+            file.pages.push(Page::Patch(Box::new(RecordedPatch {
+                event,
+                crumb,
+                heading,
+                patch,
+                scroll: 0,
+                wrap: false,
+                range,
+                marks,
+                members,
+            })));
         }
     }
 
@@ -504,7 +532,8 @@ impl App {
                     return false;
                 };
                 let recorded = &file.recorded;
-                match recorded.find(&key).and_then(|pos| recorded.group_of(pos)).map(|g| recorded.groups[g].as_slice()) {
+                match recorded.find(&key).and_then(|pos| recorded.group_of(pos)).map(|g| recorded.groups[g].as_slice())
+                {
                     // A call that left one record opens it; several get their own page first.
                     Some([pos]) => {
                         let i = recorded.writes[*pos];
@@ -519,7 +548,8 @@ impl App {
             }
             Some(Page::Call { lead, cursor, selected }) => {
                 let recorded = &file.recorded;
-                let group = recorded.find(lead).and_then(|pos| recorded.group_of(pos)).map(|g| recorded.groups[g].clone());
+                let group =
+                    recorded.find(lead).and_then(|pos| recorded.group_of(pos)).map(|g| recorded.groups[g].clone());
                 let Some(group) = group else { return false };
                 if !enter {
                     if moves(key) {
@@ -542,7 +572,9 @@ impl App {
                 }
             }
             Some(Page::Patch(patch)) => match (&patch.patch, key.code) {
-                (Ok(text), KeyCode::Char('D')) => self.launch = Some(crate::delta::invocation(text.clone(), self.ui.no_color)),
+                (Ok(text), KeyCode::Char('D')) => {
+                    self.launch = Some(crate::delta::invocation(text.clone(), self.ui.no_color))
+                }
                 (Err(_), KeyCode::Char('D')) => self.ui.flash = Some("No recorded patch for this change".into()),
                 (Ok(_), KeyCode::Char('w')) => patch.wrap = !patch.wrap,
                 (Ok(text), _) => {
@@ -562,7 +594,10 @@ impl App {
                     let (known, skip) = (list.anchor.clone(), list.next_skip);
                     let Some(anchor) = known.or_else(|| self.source_anchor()) else { return false };
                     let sent = self.request_file_history(anchor, skip);
-                    let Some(Page::Commits(list)) = self.ui.file_review.as_mut().and_then(|f| f.pages.last_mut()) else { return false };
+                    let Some(Page::Commits(list)) = self.ui.file_review.as_mut().and_then(|f| f.pages.last_mut())
+                    else {
+                        return false;
+                    };
                     match sent {
                         Ok(id) => {
                             list.error = None;
@@ -580,7 +615,10 @@ impl App {
                     let anchor = list.anchor.clone().flatten();
                     let skip = list.next_skip;
                     let sent = self.request_file_history(anchor, skip);
-                    let Some(Page::Commits(list)) = self.ui.file_review.as_mut().and_then(|f| f.pages.last_mut()) else { return false };
+                    let Some(Page::Commits(list)) = self.ui.file_review.as_mut().and_then(|f| f.pages.last_mut())
+                    else {
+                        return false;
+                    };
                     match sent {
                         Ok(id) => list.pending = Some(id),
                         Err(why) => list.error = Some(why),
@@ -591,7 +629,8 @@ impl App {
                 let (Some((_, checkout, _)), oid) = (self.review_checkout(), commit.clone()) else { return false };
                 match self.send_query(|request_id| GitRequest::FileParents { request_id, checkout, commit: oid }) {
                     Ok(id) => {
-                        if let Some(Page::Commits(list)) = self.ui.file_review.as_mut().and_then(|f| f.pages.last_mut()) {
+                        if let Some(Page::Commits(list)) = self.ui.file_review.as_mut().and_then(|f| f.pages.last_mut())
+                        {
                             list.opening = Some((id, commit));
                         }
                     }
@@ -600,8 +639,14 @@ impl App {
             }
             Some(Page::Parents { commit, parents, selected }) => {
                 if enter {
-                    let source = FilePairSource::Commit { commit: commit.oid.clone(), parent: Some(parents[*selected].clone()) };
-                    let context = Some(format!("{} · parent {} of {}", review::commit_summary(commit), *selected + 1, parents.len()));
+                    let source =
+                        FilePairSource::Commit { commit: commit.oid.clone(), parent: Some(parents[*selected].clone()) };
+                    let context = Some(format!(
+                        "{} · parent {} of {}",
+                        review::commit_summary(commit),
+                        *selected + 1,
+                        parents.len()
+                    ));
                     self.request_file_pair(source, context);
                 } else {
                     *selected = navigate(key, *selected, parents.len().saturating_sub(1), list_page);
@@ -621,12 +666,26 @@ impl App {
                 match key.code {
                     KeyCode::Char('D') => match pair.patch() {
                         Some(patch) => self.launch = Some(crate::delta::invocation(patch.to_owned(), self.ui.no_color)),
-                        None => self.ui.flash = Some(if pair.pending.is_some() { "Reading this path" } else { "No text patch for this pair" }.into()),
+                        None => {
+                            self.ui.flash = Some(
+                                if pair.pending.is_some() {
+                                    "Reading this path"
+                                } else {
+                                    "No text patch for this pair"
+                                }
+                                .into(),
+                            )
+                        }
                     },
                     KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right if sideless => {}
                     _ => {
                         let max = pair.lines().saturating_sub(1);
-                        let page = compare_page(self.layout.reader_area.height, self.layout.reader_area.width, pair.cursor, has_patch);
+                        let page = compare_page(
+                            self.layout.reader_area.height,
+                            self.layout.reader_area.width,
+                            pair.cursor,
+                            has_patch,
+                        );
                         pair_cursor_key(key, &mut pair.cursor, has_patch, max, page);
                     }
                 }
@@ -641,7 +700,13 @@ impl App {
 fn moves(key: KeyEvent) -> bool {
     use crossterm::event::KeyModifiers;
     match key.code {
-        KeyCode::Char('j' | 'k' | 'g' | 'G') | KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End | KeyCode::PageUp | KeyCode::PageDown => true,
+        KeyCode::Char('j' | 'k' | 'g' | 'G')
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Home
+        | KeyCode::End
+        | KeyCode::PageUp
+        | KeyCode::PageDown => true,
         KeyCode::Char('d' | 'u') => key.modifiers.contains(KeyModifiers::CONTROL),
         _ => false,
     }

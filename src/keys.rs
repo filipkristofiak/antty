@@ -4,8 +4,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKi
 use ratatui::layout::Position;
 
 use crate::App;
-use crate::ui::{self, Mode};
 use crate::ui::help::HelpTab;
+use crate::ui::{self, Mode};
 use antty::cmdline::{self, CmdKind, CmdLine};
 use antty::timeline;
 use antty::tree::Row;
@@ -69,7 +69,9 @@ impl App {
             Mode::Picker | Mode::Actions | Mode::Stats | Mode::Context => {
                 return Some((WheelPane::OverlayArrows, delta.signum()));
             }
-            Mode::Compare | Mode::CompareDetail | Mode::Moves | Mode::FileReview if layout.reader_area.contains(point) => {
+            Mode::Compare | Mode::CompareDetail | Mode::Moves | Mode::FileReview
+                if layout.reader_area.contains(point) =>
+            {
                 return Some((WheelPane::OverlayArrows, delta.signum()));
             }
             Mode::Diff if layout.reader_area.contains(point) => WheelPane::Diff,
@@ -162,7 +164,16 @@ impl App {
         // Commands are reachable from every reading view, ahead of its own keys.
         if key.code == KeyCode::Char(':')
             && !key.modifiers.contains(KeyModifiers::CONTROL)
-            && matches!(self.ui.mode, Mode::Normal | Mode::Detail | Mode::Diff | Mode::Content | Mode::Compare | Mode::CompareDetail | Mode::Moves)
+            && matches!(
+                self.ui.mode,
+                Mode::Normal
+                    | Mode::Detail
+                    | Mode::Diff
+                    | Mode::Content
+                    | Mode::Compare
+                    | Mode::CompareDetail
+                    | Mode::Moves
+            )
         {
             self.ui.pending = None;
             self.ui.count = None;
@@ -490,12 +501,17 @@ impl App {
         let n = ui::detail::resolve_items(&app_ref).len();
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => {
-                if !self.close_linked_activity() { self.ui.mode = Mode::Normal; }
+                if !self.close_linked_activity() {
+                    self.ui.mode = Mode::Normal;
+                }
             }
             KeyCode::Char('?') => self.open_help(),
             KeyCode::Char('e') => {
-                if self.history.is_some() { self.open_detail_read_only(); }
-                else if !self.readonly_linked() { self.open_in_editor(self.detail_target()); }
+                if self.history.is_some() {
+                    self.open_detail_read_only();
+                } else if !self.readonly_linked() {
+                    self.open_in_editor(self.detail_target());
+                }
             }
             KeyCode::Char('D') => self.open_in_delta(),
             KeyCode::Enter => {
@@ -538,8 +554,11 @@ impl App {
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.ui.mode = Mode::Detail,
             KeyCode::Char('e') => {
-                if self.history.is_some() { self.open_detail_read_only(); }
-                else if !self.readonly_linked() { self.open_in_editor(self.detail_target()); }
+                if self.history.is_some() {
+                    self.open_detail_read_only();
+                } else if !self.readonly_linked() {
+                    self.open_in_editor(self.detail_target());
+                }
             }
             KeyCode::Char('D') => self.open_in_delta(),
             KeyCode::Char('j') | KeyCode::Down => self.ui.diff_scroll = self.ui.diff_scroll.saturating_add(1),
@@ -642,11 +661,14 @@ mod tests {
     use crate::ui::UiState;
     use antty::attrib::Attributor;
     use antty::model::{EventDetail, FileEvent, Model, ParticipantKind, Scope, Session, TouchKind, TouchSource};
-    use antty::timeline::View;
     use antty::projection::{ActivityProjection, ProjectionSpec};
+    use antty::timeline::View;
     use antty::tree::{self, FilesSource, FilesView, NodeKey, Tree};
     use ratatui::layout::Rect;
-    use ratatui::{buffer::{Buffer, Cell}, style::{Color, Modifier}};
+    use ratatui::{
+        buffer::{Buffer, Cell},
+        style::{Color, Modifier},
+    };
 
     fn test_app(root: &std::path::Path, state_dir: &std::path::Path) -> App {
         test_app_with_roots(vec![root.to_path_buf()], state_dir)
@@ -907,8 +929,14 @@ mod tests {
         let file = base.join("agent.jsonl");
         let main = app.model.get_or_create_participant(&file, ParticipantKind::Main, "Agent".into(), Some(0), None);
         app.model.sessions.push(Session {
-            file, id: "agent-id".into(), title: "Agent".into(), cwd,
-            start: ts(0), end: None, last_seen: ts(751), main,
+            file,
+            id: "agent-id".into(),
+            title: "Agent".into(),
+            cwd,
+            start: ts(0),
+            end: None,
+            last_seen: ts(751),
+            main,
         });
         for (id, at) in [("first", 1), ("outside", 750)] {
             app.model.record_tool_call(main, id, "write", ts(at), TimeEvidence::Recorded, None);
@@ -948,7 +976,10 @@ mod tests {
         let popup = antty::tui::centered_rect(80, 80, size).inner(ratatui::layout::Margin::new(1, 1));
         let ranged = frame(&app);
         assert!(text(&ranged, popup).contains("3 events · 1.0/active session"));
-        assert_eq!(row(&ranged, popup, popup.y + 1).split_whitespace().collect::<Vec<_>>(), ["calls", "0", "calls", "1"]);
+        assert_eq!(
+            row(&ranged, popup, popup.y + 1).split_whitespace().collect::<Vec<_>>(),
+            ["calls", "0", "calls", "1"]
+        );
         app.handle_key(key(KeyCode::Char('v')));
         let all = frame(&app);
         assert!(text(&all, popup).contains("4 events · 2.0/active session"));
@@ -965,7 +996,10 @@ mod tests {
         app.view.origin = ts(0);
         app.view.cursor = ts(0);
         app.handle_key(key(KeyCode::Char('c')));
-        assert!(text(&frame(&app), rail).contains("4 events · 2.0/active session"), "collapsed gaps count in the viewport");
+        assert!(
+            text(&frame(&app), rail).contains("4 events · 2.0/active session"),
+            "collapsed gaps count in the viewport"
+        );
 
         let short = Rect { height: 19, ..size };
         app.update_layout(short);
@@ -1008,7 +1042,14 @@ mod tests {
             let at = now - chrono::Duration::hours(i as i64 + 1);
             let main = app.model.get_or_create_participant(&file, ParticipantKind::Main, title.clone(), Some(i), None);
             app.model.sessions.push(Session {
-                file, id: String::new(), title, cwd: root.clone(), start: at, last_seen: at, end: None, main,
+                file,
+                id: String::new(),
+                title,
+                cwd: root.clone(),
+                start: at,
+                last_seen: at,
+                end: None,
+                main,
             });
             let count = if i == 5 { 0 } else { i + 1 };
             for _ in 0..count {
@@ -1027,7 +1068,8 @@ mod tests {
         // Bar rows after the line containing `header`, skipping `skip` lines: bar-less text and
         // the colour of the first bar cell.
         let bars = |buf: &Buffer, area: Rect, header: &str, skip: u16| -> Vec<(String, Option<Color>)> {
-            let first = (area.y..area.bottom()).find(|&y| row(buf, area, y).contains(header))
+            let first = (area.y..area.bottom())
+                .find(|&y| row(buf, area, y).contains(header))
                 .unwrap_or_else(|| panic!("Missing {header:?}:\n{}", text(buf, area)));
             (first + 1 + skip..area.bottom())
                 .map_while(|y| {
@@ -1061,8 +1103,12 @@ mod tests {
         expected.push(all.clone());
         assert_eq!(bars(&render_buffer(&app, size.width, size.height), popup, header, 0), expected);
 
-        for _ in 0..30 { app.handle_key(key(KeyCode::Char('k'))); }
-        for _ in 0..12 { app.handle_key(key(KeyCode::Char('j'))); }
+        for _ in 0..30 {
+            app.handle_key(key(KeyCode::Char('k')));
+        }
+        for _ in 0..12 {
+            app.handle_key(key(KeyCode::Char('j')));
+        }
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(app.ui.mode, Mode::Stats);
         assert!(!app.ui.fold_sessions);
@@ -1076,7 +1122,9 @@ mod tests {
         let first = render_buffer(&app, size.width, size.height);
         assert_eq!(bars(&first, popup, header, 0), expected);
         assert!(text(&first, popup).contains("· 1-17/20"));
-        for _ in 0..7 { app.handle_key(key(KeyCode::Char('j'))); }
+        for _ in 0..7 {
+            app.handle_key(key(KeyCode::Char('j')));
+        }
         let mut expected = session_bars(&app, 2..20);
         expected.push(all);
         let last = render_buffer(&app, size.width, size.height);
@@ -1271,9 +1319,16 @@ mod tests {
             Mode::Normal,
         ));
         app.ui.file_review = Some(ui::file_review::FileReview {
-            origin: NodeKey::Other("help".into()), rel: "x".into(), kind: antty::context::PathKind::Regular,
-            target: None, head: None, opened_head: None, recorded: Default::default(), pages: vec![ui::file_review::Page::Actions { selected: 0 }],
-            parked: Default::default(), active: None,
+            origin: NodeKey::Other("help".into()),
+            rel: "x".into(),
+            kind: antty::context::PathKind::Regular,
+            target: None,
+            head: None,
+            opened_head: None,
+            recorded: Default::default(),
+            pages: vec![ui::file_review::Page::Actions { selected: 0 }],
+            parked: Default::default(),
+            active: None,
         });
         for (mode, tab, title) in [
             (Mode::Stats, HelpTab::Keys, "Stats"),
@@ -1407,7 +1462,10 @@ mod tests {
             .collect::<Vec<String>>()
             .join(" ");
         let legend = first_cell.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(legend.contains("underline Linked-worktree activity on a merged file row; the cell keeps r or █."), "{git}");
+        assert!(
+            legend.contains("underline Linked-worktree activity on a merged file row; the cell keeps r or █."),
+            "{git}"
+        );
 
         app.handle_key(key(KeyCode::Char('G')));
         let git_max = antty::tui::help_max_scroll(HelpTab::Git.sections(), area);
@@ -1564,7 +1622,9 @@ mod tests {
     // :scope / :tree / :edit-live
     // ---------------------------------------------------------------------------
 
-    use antty::context::{CheckoutContext, CheckoutId, ContextId, EventContext, HeadState, ObservationBatch, TimeEvidence};
+    use antty::context::{
+        CheckoutContext, CheckoutId, ContextId, EventContext, HeadState, ObservationBatch, TimeEvidence,
+    };
     use antty::projection::{ActivityScope, TreeSource};
 
     fn ts(secs: i64) -> antty::model::Ts {
@@ -1651,8 +1711,11 @@ mod tests {
     }
 
     fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
-        buffer.content().chunks(usize::from(buffer.area.width))
-            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>() + "\n").collect()
+        buffer
+            .content()
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>() + "\n")
+            .collect()
     }
 
     #[test]
@@ -1670,7 +1733,8 @@ mod tests {
         layout(&mut app, 140);
         assert!(screen_at(&app, 140).contains("Select a file for context"));
         let slot = app.layout.context_area.unwrap();
-        let mouse = MouseEvent { kind: MouseEventKind::ScrollDown, column: slot.x, row: slot.y, modifiers: KeyModifiers::NONE };
+        let mouse =
+            MouseEvent { kind: MouseEventKind::ScrollDown, column: slot.x, row: slot.y, modifiers: KeyModifiers::NONE };
         assert!(app.wheel_action(mouse).is_none());
         layout(&mut app, 139);
         assert!(app.layout.context_area.is_none() && app.ui.sidebar.context_requested());
@@ -1725,7 +1789,9 @@ mod tests {
 
     #[test]
     fn branch_lanes_render_activity_not_coverage() {
-        use antty::context::{AttributionEvidence, CheckoutTransition, CoverageGap, ObservationEvidence, TransitionReason};
+        use antty::context::{
+            AttributionEvidence, CheckoutTransition, CoverageGap, ObservationEvidence, TransitionReason,
+        };
         use ratatui::style::Color;
         let (mut app, base) = context_app("branch-cells");
         let checkout = CheckoutId(app.model.roots[0].path.clone());
@@ -1738,16 +1804,24 @@ mod tests {
         batch.contexts.push(context);
         for (from, to, earliest, latest) in [(1, 2, 10, 20), (2, 3, 30, 40)] {
             batch.transitions.push(CheckoutTransition {
-                checkout: checkout.clone(), from: Some(id(from)), to: Some(id(to)),
-                earliest: ts(earliest), latest: ts(latest), reason: TransitionReason::HeadChanged,
+                checkout: checkout.clone(),
+                from: Some(id(from)),
+                to: Some(id(to)),
+                earliest: ts(earliest),
+                latest: ts(latest),
+                reason: TransitionReason::HeadChanged,
             });
         }
         batch.gaps.push(CoverageGap { checkout, start: ts(52), end: Some(ts(58)), reason: "paused".into() });
         app.apply_observation(batch);
-        for (at, kind, callback) in [(1, TouchKind::Write, false), (15, TouchKind::Write, true),
-            (21, TouchKind::Write, false), (35, TouchKind::Write, true), (45, TouchKind::Read, false),
-            (55, TouchKind::Write, true)]
-        {
+        for (at, kind, callback) in [
+            (1, TouchKind::Write, false),
+            (15, TouchKind::Write, true),
+            (21, TouchKind::Write, false),
+            (35, TouchKind::Write, true),
+            (45, TouchKind::Read, false),
+            (55, TouchKind::Write, true),
+        ] {
             let mut event = app.model.events[0].clone();
             event.rel = "src/auth.rs".into();
             event.start = ts(at);
@@ -1757,7 +1831,10 @@ mod tests {
                 event.source = TouchSource::Watcher;
                 event.context = EventContext::Uncertain;
                 event.observation = Some(ObservationEvidence {
-                    observer: id(1).observer, seq: at as u64, received_at: ts(at), captured_at: Some(ts(95)),
+                    observer: id(1).observer,
+                    seq: at as u64,
+                    received_at: ts(at),
+                    captured_at: Some(ts(95)),
                     attribution: AttributionEvidence::TransitionUncertain,
                 });
             }
@@ -1771,8 +1848,10 @@ mod tests {
         let web_event = app.model.events.len() - 1;
         app.model.events[web_event].context = EventContext::Observed(id(1));
         app.rebuild();
-        assert!(app.rows.iter().position(|r| *r == Row::Section("branches")).unwrap()
-            < app.rows.iter().position(|r| *r == Row::Section("participants")).unwrap());
+        assert!(
+            app.rows.iter().position(|r| *r == Row::Section("branches")).unwrap()
+                < app.rows.iter().position(|r| *r == Row::Section("participants")).unwrap()
+        );
         let file = app.tree.nodes.iter().position(|n| n.name == "auth.rs").unwrap();
         app.reveal(Row::Node(file));
         let size = Rect::new(0, 0, 150, 32);
@@ -1798,7 +1877,9 @@ mod tests {
         let web = app.rows.iter().position(|&row| matches!(row, Row::Node(i) if app.tree.web.contains(&i))).unwrap();
         assert_eq!(buffer[(x, 3 + (web - app.ui.scroll) as u16)].symbol(), "░", "non-file encodings stay unchanged");
         let text: String = ui::detail::detail_lines(&app.as_ref(), &ui::DetailItem::Event(web_event), 120)
-            .iter().map(|line| line.to_string() + "\n").collect();
+            .iter()
+            .map(|line| line.to_string() + "\n")
+            .collect();
         assert!(text.contains("Observed ref: main"), "non-project events keep their recorded context: {text}");
         let bottom = |app: &App, buffer: &ratatui::buffer::Buffer| -> String {
             let area = app.layout.gantt_area;
@@ -1807,12 +1888,19 @@ mod tests {
         let hms = |secs| ts(secs).with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
         app.view.cursor = ts(15);
         let readout = bottom(&app, &draw(&app));
-        assert!(readout.contains(&format!("? switching main → feature {}–{} · {}", hms(10), hms(20), hms(15))), "{readout}");
+        assert!(
+            readout.contains(&format!("? switching main → feature {}–{} · {}", hms(10), hms(20), hms(15))),
+            "{readout}"
+        );
         app.view.cursor = ts(45);
-        assert!(bottom(&app, &draw(&app)).contains(&format!("feature · {} ", hms(45))), "the read cell names its branch");
+        assert!(
+            bottom(&app, &draw(&app)).contains(&format!("feature · {} ", hms(45))),
+            "the read cell names its branch"
+        );
         app.view.cursor = ts(70);
         assert!(!bottom(&app, &draw(&app)).contains('·'), "no readout for an empty cell");
-        app.model.action_filter = Some(antty::filter::ActionFilter { actions: [antty::filter::Action::Read].into(), ..Default::default() });
+        app.model.action_filter =
+            Some(antty::filter::ActionFilter { actions: [antty::filter::Action::Read].into(), ..Default::default() });
         assert!(screen_at_size(&app, 109, 32).contains("filter:read (F)"), "a narrow status bar keeps the filter");
         app.model.action_filter = None;
         app.ui.no_color = true;
@@ -1834,7 +1922,10 @@ mod tests {
         let items = ui::detail::resolve_items(&app.as_ref());
         assert_eq!(items.len(), 2);
         assert!(items.iter().all(|item| matches!(item, ui::DetailItem::Event(i) if [0, 3].contains(i))));
-        assert!(matches!(antty::stats::subject_for(&app.model, &app.tree, app.selected_row()).1, antty::stats::Subject::All));
+        assert!(matches!(
+            antty::stats::subject_for(&app.model, &app.tree, app.selected_row()).1,
+            antty::stats::Subject::All
+        ));
         app.model.revision += 1;
         assert!(ui::detail::resolve_items(&app.as_ref()).is_empty(), "stale lane IDs are not resolved");
         drop(app);
@@ -1881,12 +1972,10 @@ mod tests {
 
         for (first, second) in [(&repo, &side), (&side, &repo)] {
             let mut app = test_app_with_roots(vec![first.clone(), second.clone()], &base.join("state"));
-            for (sequence, (path, branch, start, end, kind, tool)) in [
-                (&repo, "topic", 1, 1, TouchKind::Read, "read"),
-                (&side, "main", 61, 75, TouchKind::Write, "write"),
-            ]
-            .into_iter()
-            .enumerate()
+            for (sequence, (path, branch, start, end, kind, tool)) in
+                [(&repo, "topic", 1, 1, TouchKind::Read, "read"), (&side, "main", 61, 75, TouchKind::Write, "write")]
+                    .into_iter()
+                    .enumerate()
             {
                 let root = app.model.roots.iter().position(|root| &root.path == path).unwrap();
                 let checkout = CheckoutId(path.clone());
@@ -1930,11 +2019,17 @@ mod tests {
             let y = area.y + 3 + (app.ui.selected - app.ui.scroll) as u16;
             assert_eq!(buffer[(x, y)].symbol(), "r", "main checkout on topic, launched from {first:?}");
             assert!(buffer[(x, y)].modifier.contains(Modifier::REVERSED), "reads render as filled cells");
-            assert!(!buffer[(x, y)].modifier.contains(Modifier::UNDERLINED), "main checkout on topic, launched from {first:?}");
+            assert!(
+                !buffer[(x, y)].modifier.contains(Modifier::UNDERLINED),
+                "main checkout on topic, launched from {first:?}"
+            );
             for col in [x + 6, x + 7] {
                 let cell = &buffer[(col, y)];
                 assert_eq!(cell.symbol(), "█", "linked checkout on main, launched from {first:?}");
-                assert!(cell.modifier.contains(Modifier::UNDERLINED), "linked checkout on main, launched from {first:?}");
+                assert!(
+                    cell.modifier.contains(Modifier::UNDERLINED),
+                    "linked checkout on main, launched from {first:?}"
+                );
                 assert_eq!(cell.underline_color, Color::White, "linked checkout on main, launched from {first:?}");
             }
             let readout = |buffer: &ratatui::buffer::Buffer| -> String {
@@ -1970,7 +2065,11 @@ mod tests {
         let repo = &app.model.roots[0].path;
         let side = repo.parent().unwrap().join("side");
         add_linked_checkout(repo, &side);
-        app.model.roots.push(antty::model::ProjectRoot { label: "side".into(), path: side.clone(), aliases: Vec::new() });
+        app.model.roots.push(antty::model::ProjectRoot {
+            label: "side".into(),
+            path: side.clone(),
+            aliases: Vec::new(),
+        });
         app.linked_worktrees = crate::linked_worktrees(&app.model);
         antty::disk::list_now(&mut app.model);
         let checkout = CheckoutId(side);
@@ -1981,8 +2080,10 @@ mod tests {
             let last = if i == 0 { 79 } else { first + 9 };
             batch.contexts.push(CheckoutContext {
                 id: ContextId { observer: uuid::Uuid::from_u128(8), sequence: i as u64 },
-                checkout: checkout.clone(), head: HeadState::Symbolic { full_ref: format!("refs/heads/{name}"), commit: None },
-                first_observed: ts(first), last_observed: ts(last),
+                checkout: checkout.clone(),
+                head: HeadState::Symbolic { full_ref: format!("refs/heads/{name}"), commit: None },
+                first_observed: ts(first),
+                last_observed: ts(last),
             });
         }
         app.apply_observation(batch);
@@ -2002,7 +2103,9 @@ mod tests {
         let unknown = app.model.events.len() - 1;
         app.rebuild();
         let text: String = ui::detail::detail_lines(&app.as_ref(), &ui::DetailItem::Event(unknown), 120)
-            .iter().map(|line| line.to_string()).collect();
+            .iter()
+            .map(|line| line.to_string())
+            .collect();
         assert!(text.contains("? unknown ⎇ linked: side"), "unassigned work keeps its checkout: {text}");
         assert_eq!(app.tree.branches.named_count(), 10);
         assert!(app.rows.contains(&Row::BranchFold));
@@ -2140,18 +2243,28 @@ mod tests {
 
     #[track_caller]
     fn check(buffer: &Buffer, area: Rect, needle: &str, fg: Color, bold: bool, bg: Option<Color>) -> u16 {
-        let (y, cells) = token(buffer, area, needle).unwrap_or_else(|| panic!("Missing {needle:?}:\n{}", text(buffer, area)));
+        let (y, cells) =
+            token(buffer, area, needle).unwrap_or_else(|| panic!("Missing {needle:?}:\n{}", text(buffer, area)));
         for cell in cells {
             assert_eq!(cell.fg, fg, "{needle:?}");
             assert_eq!(cell.modifier.contains(Modifier::BOLD), bold, "{needle:?}");
-            if let Some(bg) = bg { assert_eq!(cell.bg, bg, "{needle:?}"); }
+            if let Some(bg) = bg {
+                assert_eq!(cell.bg, bg, "{needle:?}");
+            }
         }
         y
     }
 
-    fn check_context_branch(buffer: &Buffer, area: Rect, (prefix, branch, suffix): (&str, &str, &str), fg: Color, bold: bool) -> u16 {
+    fn check_context_branch(
+        buffer: &Buffer,
+        area: Rect,
+        (prefix, branch, suffix): (&str, &str, &str),
+        fg: Color,
+        bold: bool,
+    ) -> u16 {
         let needle = format!("{prefix}{branch}{suffix}");
-        let (y, cells) = token(buffer, area, &needle).unwrap_or_else(|| panic!("Missing {needle:?}:\n{}", text(buffer, area)));
+        let (y, cells) =
+            token(buffer, area, &needle).unwrap_or_else(|| panic!("Missing {needle:?}:\n{}", text(buffer, area)));
         let start = prefix.chars().count();
         let name = start..start + branch.chars().count();
         for (x, cell) in cells.into_iter().enumerate() {
@@ -2185,7 +2298,9 @@ mod tests {
 
     #[test]
     fn context_detail_follows_selected_observation() {
-        use antty::context::{AttributionEvidence, CheckoutTransition, CoverageGap, ObservationEvidence, Oid, TransitionReason};
+        use antty::context::{
+            AttributionEvidence, CheckoutTransition, CoverageGap, ObservationEvidence, Oid, TransitionReason,
+        };
         use antty::tui::{HIGHLIGHT_FG, SELECTED_BG};
 
         let (mut app, base) = context_app("panel-event");
@@ -2193,7 +2308,12 @@ mod tests {
         let mut batch = ObservationBatch::new(checkout.clone(), 1);
         let id = |sequence| Some(ContextId { observer: uuid::Uuid::from_u128(7), sequence });
         batch.transitions.push(CheckoutTransition {
-            checkout: checkout.clone(), from: id(1), to: id(2), earliest: ts(10), latest: ts(20), reason: TransitionReason::HeadChanged,
+            checkout: checkout.clone(),
+            from: id(1),
+            to: id(2),
+            earliest: ts(10),
+            latest: ts(20),
+            reason: TransitionReason::HeadChanged,
         });
         app.model.install_observation(&batch);
         app.model.events[0].context = EventContext::Observed(id(1).unwrap());
@@ -2204,7 +2324,10 @@ mod tests {
         event.source = TouchSource::Watcher;
         event.detail = EventDetail::Diff("@@ range @@\n-old\n+new".into());
         event.observation = Some(ObservationEvidence {
-            observer: uuid::Uuid::from_u128(7), seq: 9, received_at: ts(15), captured_at: Some(ts(25)),
+            observer: uuid::Uuid::from_u128(7),
+            seq: 9,
+            received_at: ts(15),
+            captured_at: Some(ts(25)),
             attribution: AttributionEvidence::TransitionUncertain,
         });
         app.model.push_event(event);
@@ -2222,7 +2345,13 @@ mod tests {
         check(&live, context, "? switching", Color::Reset, false, None);
         select_file(&mut app, "feat.rs");
         let live = context_frame(&mut app);
-        check_context_branch(&live, context, (&format!("{}  ", time(22)), "feature", "  you  write"), feature_fg, false);
+        check_context_branch(
+            &live,
+            context,
+            (&format!("{}  ", time(22)), "feature", "  you  write"),
+            feature_fg,
+            false,
+        );
         select_file(&mut app, "shared.rs");
         let live = context_frame(&mut app);
         check(&live, context, &format!("{}  ? unknown  you  write", time(51)), Color::Reset, false, None);
@@ -2230,7 +2359,10 @@ mod tests {
         select_file(&mut app, "main.rs");
         app.handle_key(key(KeyCode::Enter));
         app.ui.detail_selected = 0;
-        assert!(matches!(ui::detail::resolve_items(&app.as_ref()).as_slice(), [ui::DetailItem::Event(_), ui::DetailItem::Event(_)]));
+        assert!(matches!(
+            ui::detail::resolve_items(&app.as_ref()).as_slice(),
+            [ui::DetailItem::Event(_), ui::DetailItem::Event(_)]
+        ));
         let uncertain = context_frame(&mut app);
         let context = context_inner(&app);
         let overlay = app.layout.detail_area.unwrap();
@@ -2239,10 +2371,23 @@ mod tests {
         assert_eq!(check(&uncertain, context, "░ Branch uncertain", Color::Reset, false, None), context.y);
         let path = token(&uncertain, context, "main.rs").unwrap().0;
         assert!(path > context.y);
-        let from = check_context_branch(&uncertain, context, (&format!("{} ", time(10)), "main", " last seen"), main_fg, false);
+        let from = check_context_branch(
+            &uncertain,
+            context,
+            (&format!("{} ", time(10)), "main", " last seen"),
+            main_fg,
+            false,
+        );
         let marker = check(&uncertain, context, &format!("● {} change reported", time(15)), Color::Reset, false, None);
-        let to = check_context_branch(&uncertain, context, (&format!("{} ", time(20)), "feature", " first seen"), feature_fg, false);
-        let captured = check(&uncertain, context, &format!("{} file contents read", time(25)), Color::Reset, false, None);
+        let to = check_context_branch(
+            &uncertain,
+            context,
+            (&format!("{} ", time(20)), "feature", " first seen"),
+            feature_fg,
+            false,
+        );
+        let captured =
+            check(&uncertain, context, &format!("{} file contents read", time(25)), Color::Reset, false, None);
         assert!(path < from && from < marker && marker < to && to < captured);
         check(&uncertain, context, "No reliable baseline", Color::Reset, false, None);
         let from = check(&uncertain, body, "Branch switch", Color::Reset, false, None);
@@ -2287,9 +2432,8 @@ mod tests {
 
         let heads = &mut app.model.context_history.contexts;
         let feature = heads[&id(2).unwrap()].head.clone();
-        heads.get_mut(&id(2).unwrap()).unwrap().head = HeadState::Symbolic {
-            full_ref: "refs/heads/main".into(), commit: Oid::parse(&"a".repeat(40)),
-        };
+        heads.get_mut(&id(2).unwrap()).unwrap().head =
+            HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: Oid::parse(&"a".repeat(40)) };
         app.model.revision += 1;
         app.rebuild();
         let same_ref = context_frame(&mut app);
@@ -2314,8 +2458,10 @@ mod tests {
         app.handle_key(key(KeyCode::Enter));
         app.ui.detail_selected = 0;
         let wrapped = context_frame(&mut app);
-        let glyphs: Vec<_> = (body.y..body.bottom()).flat_map(|y| (body.x..body.right()).map(move |x| (x, y)))
-            .filter(|&pos| wrapped[pos].symbol() == "界").collect();
+        let glyphs: Vec<_> = (body.y..body.bottom())
+            .flat_map(|y| (body.x..body.right()).map(move |x| (x, y)))
+            .filter(|&pos| wrapped[pos].symbol() == "界")
+            .collect();
         assert_eq!(glyphs.len(), 40);
         assert_ne!(glyphs.first().unwrap().1, glyphs.last().unwrap().1);
         for pos in glyphs {
@@ -2337,7 +2483,8 @@ mod tests {
         check_context_branch(&coverage, rail, ("observed ", "main", " · unborn HEAD"), main_fg, false);
         let overlay = app.layout.detail_area.unwrap();
         let coverage_body = ui::detail::text_area(overlay);
-        let coverage_list = Rect::new(overlay.x + 1, coverage_body.y, coverage_body.x - overlay.x - 2, coverage_body.height);
+        let coverage_list =
+            Rect::new(overlay.x + 1, coverage_body.y, coverage_body.x - overlay.x - 2, coverage_body.height);
         let y = token(&coverage, coverage_list, "main · unborn HEAD").unwrap().0;
         let coverage_list = Rect::new(coverage_list.x, y, coverage_list.width, 1);
         check(&coverage, coverage_list, "main", main_fg, true, Some(SELECTED_BG));
@@ -2385,7 +2532,11 @@ mod tests {
         let side = app.model.roots[0].path.parent().unwrap().join("side");
         add_linked_checkout(&app.model.roots[0].path, &side);
         std::fs::write(side.join("main.rs"), "x\n").unwrap();
-        app.model.roots.push(antty::model::ProjectRoot { label: "side".into(), path: side.clone(), aliases: Vec::new() });
+        app.model.roots.push(antty::model::ProjectRoot {
+            label: "side".into(),
+            path: side.clone(),
+            aliases: Vec::new(),
+        });
         app.linked_worktrees = crate::linked_worktrees(&app.model);
         antty::disk::list_now(&mut app.model);
         let primary_id = ContextId { observer: uuid::Uuid::from_u128(7), sequence: 1 };
@@ -2425,10 +2576,17 @@ mod tests {
         app.toggle_files_view();
         for (event, prefix, suffix) in observations {
             let Scope::Project(root) = app.model.events[event].scope else { unreachable!() };
-            let node = app.tree.nodes.iter().position(|node| matches!(&node.key,
-                NodeKey::File { owner: tree::FileOwner::Checkout(checkout), rel, .. }
-                    if checkout.0 == app.model.roots[root].path && rel == std::path::Path::new("main.rs")
-            )).unwrap();
+            let node = app
+                .tree
+                .nodes
+                .iter()
+                .position(|node| {
+                    matches!(&node.key,
+                        NodeKey::File { owner: tree::FileOwner::Checkout(checkout), rel, .. }
+                            if checkout.0 == app.model.roots[root].path && rel == std::path::Path::new("main.rs")
+                    )
+                })
+                .unwrap();
             app.reveal(Row::Node(node));
             let separate = context_frame(&mut app);
             let rail = context_inner(&app);
@@ -2462,7 +2620,11 @@ mod tests {
     }
 
     fn node_events(app: &App, rel: &str) -> Vec<usize> {
-        let node = app.tree.nodes.iter().find(|n| matches!(&n.key, NodeKey::File { rel: r, .. } if r == std::path::Path::new(rel)));
+        let node = app
+            .tree
+            .nodes
+            .iter()
+            .find(|n| matches!(&n.key, NodeKey::File { rel: r, .. } if r == std::path::Path::new(rel)));
         node.map(|n| n.events.clone()).unwrap_or_default()
     }
 
@@ -2474,8 +2636,8 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 24)).unwrap();
         app.update_layout(terminal.size().unwrap().into());
         terminal.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
-        let status: String = terminal.backend().buffer().content().rchunks(200).next().unwrap()
-            .iter().map(|c| c.symbol()).collect();
+        let status: String =
+            terminal.backend().buffer().content().rchunks(200).next().unwrap().iter().map(|c| c.symbol()).collect();
         assert!(status.contains("checkout evidence for repo: x · index not saved: y"), "{status}");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
@@ -2501,10 +2663,7 @@ mod tests {
         let (mut app, base) = context_app("scope");
         assert!(!command(&mut app, "scope ref feature"));
         let checkout = CheckoutId(app.model.roots[0].path.clone());
-        assert_eq!(
-            app.spec.activity,
-            ActivityScope::ObservedRef { checkout, full_ref: "refs/heads/feature".into() }
-        );
+        assert_eq!(app.spec.activity, ActivityScope::ObservedRef { checkout, full_ref: "refs/heads/feature".into() });
         assert_eq!(node_events(&app, "feat.rs"), vec![1]);
         assert!(node_events(&app, "main.rs").is_empty(), "the path stays in the working shape without its activity");
         select_file(&mut app, "main.rs");
@@ -2566,9 +2725,10 @@ mod tests {
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('q')));
         command(&mut app, "history at yesterday");
-        assert_eq!(app.ui.flash.as_deref(), Some(
-            "usage: :history [off | at <RFC3339>], e.g. :history at 2026-01-01T10:14:00Z",
-        ));
+        assert_eq!(
+            app.ui.flash.as_deref(),
+            Some("usage: :history [off | at <RFC3339>], e.g. :history at 2026-01-01T10:14:00Z",)
+        );
         assert_eq!(app.spec.history.as_ref().unwrap().at, ts(5));
         command(&mut app, "history off");
         assert!(app.spec.is_default());
@@ -2591,8 +2751,12 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         app.git_tx = Some(tx);
         let tree = |rel: &str, commit| {
-            let entry = TreeEntry { rel: rel.into(), kind: antty::context::PathKind::Regular, mode: 0o100644,
-                content: ContentRef::GitBlob { repo: base.clone(), oid: oid('c') } };
+            let entry = TreeEntry {
+                rel: rel.into(),
+                kind: antty::context::PathKind::Regular,
+                mode: 0o100644,
+                content: ContentRef::GitBlob { repo: base.clone(), oid: oid('c') },
+            };
             Ok(GitAnswer::Tree { label: "x".into(), commit, tree: oid('d'), entries: std::sync::Arc::new(vec![entry]) })
         };
         let request = |rx: &std::sync::mpsc::Receiver<GitRequest>| match rx.try_recv().unwrap() {
@@ -2641,14 +2805,30 @@ mod tests {
         app.git_tx = Some(tx);
         select_file(&mut app, "main.rs");
         history_at(&mut app, 5);
-        let GitRequest::LoadHistoricalTree { request_id, .. } = rx.try_recv().unwrap() else { panic!("tree request expected") };
-        assert!(!matches!(app.selected_row(), Some(Row::Node(i)) if app.tree.nodes[i].name == "main.rs"), "nothing to select yet");
-        let entry = TreeEntry { rel: "main.rs".into(), kind: antty::context::PathKind::Regular, mode: 0o100644,
-            content: ContentRef::GitBlob { repo: base.clone(), oid: oid.clone() } };
-        let tree = GitAnswer::Tree { label: "a".into(), commit: oid.clone(), tree: oid.clone(), entries: std::sync::Arc::new(vec![entry]) };
+        let GitRequest::LoadHistoricalTree { request_id, .. } = rx.try_recv().unwrap() else {
+            panic!("tree request expected")
+        };
+        assert!(
+            !matches!(app.selected_row(), Some(Row::Node(i)) if app.tree.nodes[i].name == "main.rs"),
+            "nothing to select yet"
+        );
+        let entry = TreeEntry {
+            rel: "main.rs".into(),
+            kind: antty::context::PathKind::Regular,
+            mode: 0o100644,
+            content: ContentRef::GitBlob { repo: base.clone(), oid: oid.clone() },
+        };
+        let tree = GitAnswer::Tree {
+            label: "a".into(),
+            commit: oid.clone(),
+            tree: oid.clone(),
+            entries: std::sync::Arc::new(vec![entry]),
+        };
         assert!(app.handle_git_result(request_id, Ok(tree)));
-        assert!(matches!(app.selected_row(), Some(Row::Node(i)) if app.tree.nodes[i].name == "main.rs"),
-            "the selection returns once the requested tree is shown");
+        assert!(
+            matches!(app.selected_row(), Some(Row::Node(i)) if app.tree.nodes[i].name == "main.rs"),
+            "the selection returns once the requested tree is shown"
+        );
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -2658,8 +2838,10 @@ mod tests {
         let (mut app, base) = context_app("history-moves");
         let source = app.model.events[0].clone();
         let moved = |to: &str, start: i64| FileEvent {
-            start: ts(start), end: ts(start + 1),
-            detail: EventDetail::Moved { to: antty::moves::FileTarget::project(0, to) }, ..source.clone()
+            start: ts(start),
+            end: ts(start + 1),
+            detail: EventDetail::Moved { to: antty::moves::FileTarget::project(0, to) },
+            ..source.clone()
         };
         app.model.push_event(moved("renamed.rs", 5));
         app.rebuild();
@@ -2684,20 +2866,35 @@ mod tests {
         let (mut app, base) = context_app("history-capture");
         // Notified at 3, its bytes read at 6.
         app.model.push_event(FileEvent {
-            who: Model::YOU, rel: "main.rs".into(), scope: Scope::Project(0), kind: TouchKind::Write,
-            source: TouchSource::Watcher, start: ts(3), end: ts(3), tool_call_id: None,
+            who: Model::YOU,
+            rel: "main.rs".into(),
+            scope: Scope::Project(0),
+            kind: TouchKind::Write,
+            source: TouchSource::Watcher,
+            start: ts(3),
+            end: ts(3),
+            tool_call_id: None,
             detail: EventDetail::Fs { change: antty::model::FsChange::Modified, diff: None },
             context: EventContext::Observed(ContextId { observer: uuid::Uuid::from_u128(7), sequence: 1 }),
             time_evidence: TimeEvidence::Recorded,
-            content: Some(ContentFacts { before: Some(ContentState::Text("x\n".into())), after: ContentState::Text("late-bytes\n".into()) }),
+            content: Some(ContentFacts {
+                before: Some(ContentState::Text("x\n".into())),
+                after: ContentState::Text("late-bytes\n".into()),
+            }),
             observation: Some(ObservationEvidence {
-                observer: uuid::Uuid::from_u128(9), seq: 1, received_at: ts(3), captured_at: Some(ts(6)),
+                observer: uuid::Uuid::from_u128(9),
+                seq: 1,
+                received_at: ts(3),
+                captured_at: Some(ts(6)),
                 attribution: AttributionEvidence::Unattributed,
             }),
-            rename: None, unavailable_author: None,
+            rename: None,
+            unavailable_author: None,
         });
         app.rebuild();
-        let content = |app: &App| ui::content::lines(app.ui.content.as_ref().unwrap()).iter().map(|l| l.to_string()).collect::<String>();
+        let content = |app: &App| {
+            ui::content::lines(app.ui.content.as_ref().unwrap()).iter().map(|l| l.to_string()).collect::<String>()
+        };
         history_at(&mut app, 4);
         select_file(&mut app, "main.rs");
         app.handle_key(key(KeyCode::Char('e')));
@@ -2756,9 +2953,18 @@ mod tests {
             _ => panic!("historical tree request expected"),
         };
         let tree = |rel: &str, c| {
-            let entry = TreeEntry { rel: rel.into(), kind: antty::context::PathKind::Regular, mode: 0o100644,
-                content: ContentRef::GitBlob { repo: base.clone(), oid: oid('c') } };
-            Ok(GitAnswer::Tree { label: "x".into(), commit: oid(c), tree: oid('d'), entries: std::sync::Arc::new(vec![entry]) })
+            let entry = TreeEntry {
+                rel: rel.into(),
+                kind: antty::context::PathKind::Regular,
+                mode: 0o100644,
+                content: ContentRef::GitBlob { repo: base.clone(), oid: oid('c') },
+            };
+            Ok(GitAnswer::Tree {
+                label: "x".into(),
+                commit: oid(c),
+                tree: oid('d'),
+                entries: std::sync::Arc::new(vec![entry]),
+            })
         };
         history_at(&mut app, 5);
         assert!(app.handle_git_result(request(&rx), tree("repo-only.rs", 'a')));
@@ -2847,8 +3053,18 @@ mod tests {
         let tree = |label: &str| {
             let oid = antty::context::Oid::parse(&"a".repeat(40)).unwrap();
             let blob = ContentRef::GitBlob { repo: base.clone(), oid: oid.clone() };
-            let entry = TreeEntry { rel: "main.rs".into(), kind: antty::context::PathKind::Regular, mode: 0o100644, content: blob };
-            GitAnswer::Tree { label: label.into(), commit: oid.clone(), tree: oid, entries: std::sync::Arc::new(vec![entry]) }
+            let entry = TreeEntry {
+                rel: "main.rs".into(),
+                kind: antty::context::PathKind::Regular,
+                mode: 0o100644,
+                content: blob,
+            };
+            GitAnswer::Tree {
+                label: label.into(),
+                commit: oid.clone(),
+                tree: oid,
+                entries: std::sync::Arc::new(vec![entry]),
+            }
         };
         command(&mut app, "tree ref main");
         command(&mut app, "tree ref feature");
@@ -2936,18 +3152,28 @@ mod tests {
         let checkout = CheckoutId(app.model.roots[0].path.clone());
         let oid = antty::context::Oid::parse(&"a".repeat(40)).unwrap();
         let endpoint = |label: &str| ComparisonEndpoint::Commit {
-            checkout: checkout.clone(), label: label.into(), commit: oid.clone(), tree: oid.clone(),
+            checkout: checkout.clone(),
+            label: label.into(),
+            commit: oid.clone(),
+            tree: oid.clone(),
         };
         let entry = |rel: &str| TreeEntry {
-            rel: rel.into(), kind: antty::context::PathKind::Regular, mode: 0o100644,
+            rel: rel.into(),
+            kind: antty::context::PathKind::Regular,
+            mode: 0o100644,
             content: ContentRef::GitBlob { repo: base.clone(), oid: oid.clone() },
         };
         let result = CompareResult {
-            a: endpoint("main"), b: endpoint("feature"), unchanged: 0,
+            a: endpoint("main"),
+            b: endpoint("feature"),
+            unchanged: 0,
             relations: vec![PathRelation {
-                a: Some(entry("main.rs")), b: Some(entry("feat.rs")), changes: vec![DriftKind::RenameCandidate { similarity: 100 }],
+                a: Some(entry("main.rs")),
+                b: Some(entry("feat.rs")),
+                changes: vec![DriftKind::RenameCandidate { similarity: 100 }],
             }],
-            captures: [None, None], trees: [None, None],
+            captures: [None, None],
+            trees: [None, None],
         };
         select_file(&mut app, "shared.rs");
         let Some(Row::Node(i)) = app.selected_row() else { panic!("file selection expected") };
@@ -2956,13 +3182,17 @@ mod tests {
         // selected file and the cursor are what must survive the Compare round trip.
         let initial = (app.tree.nodes[i].key.clone(), app.view.cursor);
         command(&mut app, "compare main feature");
-        let GitRequest::Compare { request_id, .. } = rx.try_recv().unwrap() else { panic!("comparison request expected") };
+        let GitRequest::Compare { request_id, .. } = rx.try_recv().unwrap() else {
+            panic!("comparison request expected")
+        };
         assert!(app.handle_git_result(request_id, Ok(GitAnswer::Comparison(std::sync::Arc::new(result)))));
         let shown = screen(&app);
         assert!(shown.contains("main.rs → feat.rs") && shown.contains("q back"), "{shown}");
         assert!(!shown.contains("RECORDED ACTIVITY"), "secondary column omitted at 80 columns");
         app.handle_key(key(KeyCode::Enter));
-        let GitRequest::InspectPair { request_id: pair_id, .. } = rx.try_recv().unwrap() else { panic!("pair request expected") };
+        let GitRequest::InspectPair { request_id: pair_id, .. } = rx.try_recv().unwrap() else {
+            panic!("pair request expected")
+        };
         app.handle_key(key(KeyCode::Char('a')));
         assert_eq!(app.ui.mode, Mode::CompareDetail, "pair actions wait for content");
         app.handle_key(key(KeyCode::Char('q')));
@@ -2980,7 +3210,9 @@ mod tests {
         shifted.rel = "main.rs".into();
         app.model.push_event(shifted);
         app.rebuild();
-        let Some(ui::DetailItem::Event(i)) = ui::detail::selected_item(&app.as_ref()) else { panic!("rebound activity expected") };
+        let Some(ui::DetailItem::Event(i)) = ui::detail::selected_item(&app.as_ref()) else {
+            panic!("rebound activity expected")
+        };
         assert_eq!(app.model.events[i].rel, std::path::Path::new("main.rs"));
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('q')));
@@ -2999,7 +3231,10 @@ mod tests {
         for (path, source) in sources {
             let target = antty::moves::FileTarget::project(0, path);
             app.model.push_event(FileEvent {
-                start: source.start, end: source.end, detail: EventDetail::Moved { to: target }, ..from.clone()
+                start: source.start,
+                end: source.end,
+                detail: EventDetail::Moved { to: target },
+                ..from.clone()
             });
         }
         app.rebuild();
@@ -3013,7 +3248,10 @@ mod tests {
         assert_eq!(end.as_path(), std::path::Path::new("feat.rs"));
         let shown = screen(&app);
         assert!(shown.contains("Recorded history on this chain"));
-        assert!(shown.contains("repo:main.rs ─recorded move→ repo:feat.rs"), "the breadcrumb keeps the followed evidence: {shown}");
+        assert!(
+            shown.contains("repo:main.rs ─recorded move→ repo:feat.rs"),
+            "the breadcrumb keeps the followed evidence: {shown}"
+        );
         app.handle_key(key(KeyCode::Backspace));
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
@@ -3051,7 +3289,10 @@ mod tests {
         select_file(&mut app, "main.rs");
         command(&mut app, "followmoves");
         let shown = screen(&app);
-        assert!(shown.contains("fs  author uncertain  repo/main.rs") || shown.contains("fs  author uncertain  main.rs"), "{shown}");
+        assert!(
+            shown.contains("fs  author uncertain  repo/main.rs") || shown.contains("fs  author uncertain  main.rs"),
+            "{shown}"
+        );
         assert!(!shown.contains("fs  you"), "a transition-uncertain observation never reads as your edit: {shown}");
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Enter));
@@ -3128,11 +3369,21 @@ mod tests {
 
     fn review_write(app: &mut App, rel: &str, start: i64, call: &str, diff: &str) {
         app.model.push_event(FileEvent {
-            who: Model::YOU, rel: rel.into(), scope: Scope::Project(0), kind: TouchKind::Write,
-            source: TouchSource::Tool("edit".into()), start: ts(start), end: ts(start + 1),
-            tool_call_id: Some(call.into()), detail: EventDetail::Diff(diff.into()),
-            context: EventContext::Unknown, time_evidence: TimeEvidence::Recorded, content: None,
-            observation: None, rename: None, unavailable_author: None,
+            who: Model::YOU,
+            rel: rel.into(),
+            scope: Scope::Project(0),
+            kind: TouchKind::Write,
+            source: TouchSource::Tool("edit".into()),
+            start: ts(start),
+            end: ts(start + 1),
+            tool_call_id: Some(call.into()),
+            detail: EventDetail::Diff(diff.into()),
+            context: EventContext::Unknown,
+            time_evidence: TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
         });
     }
 
@@ -3164,16 +3415,29 @@ mod tests {
         assert_eq!((app.ui.mode, review_page(&app)), (Mode::FileReview, "actions"), "one checkout: no choice to make");
         let shown = screen(&app);
         let strip = format!("Recorded  {}", ui::history::hms(ts(2)));
-        for text in ["Compare file · main.rs", "FILES › repo", strip.as_str(), "Recorded changes · 1 other record · 0 reads",
-            "Uncommitted changes · HEAD → work now", "What changed this exact path in history from HEAD?", "Enter open · q back to FILES · 1/2/3 answer · ? help"] {
+        for text in [
+            "Compare file · main.rs",
+            "FILES › repo",
+            strip.as_str(),
+            "Recorded changes · 1 other record · 0 reads",
+            "Uncommitted changes · HEAD → work now",
+            "What changed this exact path in history from HEAD?",
+            "Enter open · q back to FILES · 1/2/3 answer · ? help",
+        ] {
             assert!(shown.contains(text), "{text}: {shown}");
         }
         assert!(!shown.contains("Zoom (+/-)"), "timeline hints don't advertise keys the review owns: {shown}");
-        assert!(shown.contains(" 1 Recorded · 1 change ") && shown.contains(" 2 Disk vs HEAD · not read "), "the answer line reads nothing: {shown}");
+        assert!(
+            shown.contains(" 1 Recorded · 1 change ") && shown.contains(" 2 Disk vs HEAD · not read "),
+            "the answer line reads nothing: {shown}"
+        );
         app.handle_key(key(KeyCode::Enter));
         let shown = screen_at(&app, 140);
         let named = format!("▲ {} write", ui::history::hms(ts(2)));
-        assert!(shown.contains("FILES › repo › Recorded changes") && shown.contains(&named), "the legend names the selected change: {shown}");
+        assert!(
+            shown.contains("FILES › repo › Recorded changes") && shown.contains(&named),
+            "the legend names the selected change: {shown}"
+        );
         assert!(shown.contains("│> "), "a text gutter marks the selected row without colour: {shown}");
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('q')));
@@ -3191,8 +3455,11 @@ mod tests {
 
         select_file(&mut app, "dir");
         assert!(!screen(&app).contains("Compare file (d)"));
-        let rows = [app.ui.selected, app.rows.iter().position(|r| *r == Row::Section("files")).unwrap(),
-            app.rows.iter().position(|r| matches!(r, Row::Participant(..))).unwrap()];
+        let rows = [
+            app.ui.selected,
+            app.rows.iter().position(|r| *r == Row::Section("files")).unwrap(),
+            app.rows.iter().position(|r| matches!(r, Row::Participant(..))).unwrap(),
+        ];
         for row in rows {
             app.ui.selected = row;
             app.handle_key(key(KeyCode::Char('d')));
@@ -3222,7 +3489,11 @@ mod tests {
             app.handle_key(key(KeyCode::Char('d')));
             assert_eq!(review_page(&app), "checkouts");
             let shown = screen_at(&app, 250);
-            assert!(shown.contains("FILES › choose checkout") && shown.contains("Choose a checkout for main.rs · its HEAD is shown after choosing"), "{shown}");
+            assert!(
+                shown.contains("FILES › choose checkout")
+                    && shown.contains("Choose a checkout for main.rs · its HEAD is shown after choosing"),
+                "{shown}"
+            );
             for root in [first, second] {
                 assert!(shown.contains("· on disk") && shown.contains(&root.display().to_string()), "{shown}");
             }
@@ -3231,13 +3502,20 @@ mod tests {
             let review = app.ui.file_review.as_ref().unwrap();
             assert_eq!(review.target.as_ref().map(|t| t.root), Some(1), "the chosen checkout, not the target");
             let label = app.model.roots[1].label.clone();
-            assert!(screen_at(&app, 250).contains(&format!("FILES › {label} ")), "breadcrumb names the chosen checkout");
+            assert!(
+                screen_at(&app, 250).contains(&format!("FILES › {label} ")),
+                "breadcrumb names the chosen checkout"
+            );
             assert_eq!(app.target, 0, "choosing a checkout never retargets the app");
             app.handle_key(key(KeyCode::Char('q')));
             assert_eq!(review_page(&app), "checkouts", "back to the choice");
             let shown = screen_at(&app, 250);
-            assert!(shown.contains("FILES › choose checkout") && !shown.contains(&format!("checkout {label} ·")) && !shown.contains("Recorded  "),
-                "nothing chosen: no checkout header or strip remains: {shown}");
+            assert!(
+                shown.contains("FILES › choose checkout")
+                    && !shown.contains(&format!("checkout {label} ·"))
+                    && !shown.contains("Recorded  "),
+                "nothing chosen: no checkout header or strip remains: {shown}"
+            );
             app.handle_key(key(KeyCode::Esc));
             assert_eq!((app.ui.selected, app.view.cursor, app.spec.clone(), app.target), before);
         }
@@ -3283,7 +3561,10 @@ mod tests {
         app.rebuild();
         assert_eq!(app.ui.flash.as_deref(), Some(ui::file_review::SELECTION_CHANGED));
         let shown = screen(&app);
-        assert!(shown.contains("j/k select · q back") && !shown.contains("│> ") && !shown.contains("Enter open patch"), "nothing looks selected: {shown}");
+        assert!(
+            shown.contains("j/k select · q back") && !shown.contains("│> ") && !shown.contains("Enter open patch"),
+            "nothing looks selected: {shown}"
+        );
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(review_page(&app), "recorded");
         assert_eq!(app.ui.flash.as_deref(), Some(ui::file_review::SELECTION_CHANGED));
@@ -3305,32 +3586,57 @@ mod tests {
         app.rebuild();
         select_file(&mut app, "main.rs");
         app.handle_key(key(KeyCode::Char('d')));
-        let strip_line = |app: &App| screen_at(app, 140).lines().find(|l| l.contains("Recorded  ") || l.contains("Frozen  ")).map(str::to_owned).expect("strip");
+        let strip_line = |app: &App| {
+            screen_at(app, 140)
+                .lines()
+                .find(|l| l.contains("Recorded  ") || l.contains("Frozen  "))
+                .map(str::to_owned)
+                .expect("strip")
+        };
         // Writes complete a second after they start; context_app's own edit completes at ts(2).
         let (start, end) = (ui::history::hms(ts(2)), ui::history::hms(ts(201)));
         let plot = |line: &str| line[line.find(&start).unwrap() + start.len()..line.find(&end).unwrap()].to_owned();
         let menu = strip_line(&app);
         let shown = screen_at(&app, 140);
-        assert!(plot(&menu).contains('+') && shown.contains("+ several"), "two calls completing together share a cell: {shown}");
-        assert!(shown.contains("Recorded changes · 3 tool calls · 1 other record · 0 reads"), "a call is one change however many records it left: {shown}");
+        assert!(
+            plot(&menu).contains('+') && shown.contains("+ several"),
+            "two calls completing together share a cell: {shown}"
+        );
+        assert!(
+            shown.contains("Recorded changes · 3 tool calls · 1 other record · 0 reads"),
+            "a call is one change however many records it left: {shown}"
+        );
         app.handle_key(key(KeyCode::Enter));
         let newest = strip_line(&app);
         let column = |line: &str| line[..line.find(&end).unwrap()].chars().count();
         assert_eq!(column(&newest), column(&menu), "the plot keeps its width from page to page");
-        assert!(plot(&newest).contains('▲') && !plot(&newest).contains('+'), "the marked event wins its shared cell: {newest}");
+        assert!(
+            plot(&newest).contains('▲') && !plot(&newest).contains('+'),
+            "the marked event wins its shared cell: {newest}"
+        );
         // edit-b left two records: its row opens a page of them, not a patch.
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(review_page(&app), "call");
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("› edit-b (2 records)") && shown.contains("· call edit-b") && shown.contains("Enter open record") && shown.contains("q back to recorded changes"), "{shown}");
+        assert!(
+            shown.contains("› edit-b (2 records)")
+                && shown.contains("· call edit-b")
+                && shown.contains("Enter open record")
+                && shown.contains("q back to recorded changes"),
+            "{shown}"
+        );
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(review_page(&app), "patch", "a record of the call opens its own patch");
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('j')));
         let oldest = plot(&strip_line(&app));
-        assert_eq!((oldest.matches('▲').count(), oldest.matches('+').count()), (1, 1), "one marked edit; the shared cell stays counted: {oldest}");
+        assert_eq!(
+            (oldest.matches('▲').count(), oldest.matches('+').count()),
+            (1, 1),
+            "one marked edit; the shared cell stays counted: {oldest}"
+        );
 
         // An opened patch keeps its scale; later arrivals are counted, not drawn.
         app.handle_key(key(KeyCode::Enter));
@@ -3342,7 +3648,10 @@ mod tests {
         review_write(&mut app, "main.rs", 149, "edit-late", "@@ -1 +1 @@\n-c\n+e\n");
         app.rebuild();
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("│2 new records since opened · ▲") && strip_line(&app) == opened, "the count leads the frozen strip's legend: {shown}");
+        assert!(
+            shown.contains("│2 new records since opened · ▲") && strip_line(&app) == opened,
+            "the count leads the frozen strip's legend: {shown}"
+        );
         // Records disappear (a compaction, a narrower scope): the open patch's strip, marker
         // included, stays as it opened.
         app.model.clear_participant_data(Model::YOU);
@@ -3384,12 +3693,18 @@ mod tests {
         let text = Arc::new(ContentState::Text("x\n".into()));
         let pair = FilePair {
             rel: "main.rs".into(),
-            endpoints: [FileEndpoint::Head(HeadState::Detached(Oid::parse(&"a".repeat(40)).unwrap())), FileEndpoint::Work { captured_at: ts(9) }],
+            endpoints: [
+                FileEndpoint::Head(HeadState::Detached(Oid::parse(&"a".repeat(40)).unwrap())),
+                FileEndpoint::Work { captured_at: ts(9) },
+            ],
             entries: [None, None],
             status: FileStatus::Identical,
             content: PairContent { sides: [text.clone(), text], patch: None, patch_note: "" },
         };
-        assert!(app.handle_git_result(request_id, Ok(GitAnswer::FilePair(Arc::new(pair)))), "a parked answer takes its reply");
+        assert!(
+            app.handle_git_result(request_id, Ok(GitAnswer::FilePair(Arc::new(pair)))),
+            "a parked answer takes its reply"
+        );
         let shown = screen_at(&app, 140);
         assert!(shown.contains("[1 Recorded › ") && shown.contains(" 2 Disk vs HEAD · same "), "{shown}");
         app.handle_key(key(KeyCode::Char('2')));
@@ -3418,7 +3733,10 @@ mod tests {
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(review_page(&app), "patch");
         let shown = screen(&app);
-        assert!(shown.contains("x›") && !shown.contains("TAIL"), "a cut line ends in ›, never passing for its whole: {shown}");
+        assert!(
+            shown.contains("x›") && !shown.contains("TAIL"),
+            "a cut line ends in ›, never passing for its whole: {shown}"
+        );
         app.handle_key(key(KeyCode::Char('w')));
         let shown = screen(&app);
         assert!(shown.contains("TAIL") && !shown.contains("x›"), "w wraps the line instead: {shown}");
@@ -3434,16 +3752,25 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         app.git_tx = Some(tx);
         app.model.push_event(FileEvent {
-            kind: TouchKind::Read, source: TouchSource::Tool("read".into()), start: ts(5), end: ts(5),
+            kind: TouchKind::Read,
+            source: TouchSource::Tool("read".into()),
+            start: ts(5),
+            end: ts(5),
             ..app.model.events[0].clone()
         });
-        app.model.action_filter = Some(ActionFilter { actions: [Action::Read].into(), fs_during: Default::default(), scripts_only: false });
+        app.model.action_filter =
+            Some(ActionFilter { actions: [Action::Read].into(), fs_during: Default::default(), scripts_only: false });
         app.rebuild();
         select_file(&mut app, "main.rs");
         app.handle_key(key(KeyCode::Char('d')));
-        let GitRequest::FileHead { .. } = rx.try_recv().unwrap() else { panic!("HEAD is read once when the checkout is chosen") };
+        let GitRequest::FileHead { .. } = rx.try_recv().unwrap() else {
+            panic!("HEAD is read once when the checkout is chosen")
+        };
         let shown = screen(&app);
-        assert!(shown.contains("Read only in this scope · no recorded edit") && shown.contains("filter:read"), "the filter that scopes the review stays visible: {shown}");
+        assert!(
+            shown.contains("Read only in this scope · no recorded edit") && shown.contains("filter:read"),
+            "the filter that scopes the review stays visible: {shown}"
+        );
         assert!(!shown.contains("unavailable"), "{shown}");
         app.handle_key(key(KeyCode::Enter));
         let shown = screen_at(&app, 140);
@@ -3451,8 +3778,13 @@ mod tests {
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
-        let GitRequest::InspectFile { checkout, rel, source, .. } = rx.try_recv().unwrap() else { panic!("file pair request expected") };
-        assert_eq!((checkout.0, rel, source), (app.model.roots[0].path.clone(), "main.rs".into(), FilePairSource::HeadWork));
+        let GitRequest::InspectFile { checkout, rel, source, .. } = rx.try_recv().unwrap() else {
+            panic!("file pair request expected")
+        };
+        assert_eq!(
+            (checkout.0, rel, source),
+            (app.model.roots[0].path.clone(), "main.rs".into(), FilePairSource::HeadWork)
+        );
         assert!(screen(&app).contains("Reading this path"));
         assert!(rx.try_recv().is_err(), "one request, nothing on redraw");
         drop(app);
@@ -3464,17 +3796,31 @@ mod tests {
         use antty::context::{AttributionEvidence, ContentFacts, ContentState, ObservationEvidence};
         let (mut app, base) = context_app("file-review-baseline");
         let window = (3, 0, AttributionEvidence::WindowMatched);
-        for (seq, at, attribution) in [(1, 100, AttributionEvidence::Unattributed), (2, 200, AttributionEvidence::TransitionUncertain), window] {
+        for (seq, at, attribution) in
+            [(1, 100, AttributionEvidence::Unattributed), (2, 200, AttributionEvidence::TransitionUncertain), window]
+        {
             app.model.push_event(FileEvent {
-                who: Model::YOU, rel: "main.rs".into(), scope: Scope::Project(0), kind: TouchKind::Write,
-                source: TouchSource::Watcher, start: ts(at), end: ts(at), tool_call_id: None,
+                who: Model::YOU,
+                rel: "main.rs".into(),
+                scope: Scope::Project(0),
+                kind: TouchKind::Write,
+                source: TouchSource::Watcher,
+                start: ts(at),
+                end: ts(at),
+                tool_call_id: None,
                 detail: EventDetail::Fs { change: antty::model::FsChange::Modified, diff: None },
-                context: EventContext::Unknown, time_evidence: TimeEvidence::Recorded,
+                context: EventContext::Unknown,
+                time_evidence: TimeEvidence::Recorded,
                 content: Some(ContentFacts { before: None, after: ContentState::Text("watched\n".into()) }),
                 observation: Some(ObservationEvidence {
-                    observer: uuid::Uuid::from_u128(9), seq, received_at: ts(at), captured_at: Some(ts(at)), attribution,
+                    observer: uuid::Uuid::from_u128(9),
+                    seq,
+                    received_at: ts(at),
+                    captured_at: Some(ts(at)),
+                    attribution,
                 }),
-                rename: None, unavailable_author: None,
+                rename: None,
+                unavailable_author: None,
             });
         }
         app.rebuild();
@@ -3482,12 +3828,29 @@ mod tests {
         app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Enter));
         let shown = screen(&app);
-        assert!(shown.contains("fs modified  author uncertain (checkout was switching)") && shown.contains("fs modified  unattributed watcher change"), "{shown}");
-        assert_eq!(shown.matches("fs modified  you").count(), 1, "only the window-matched receipt names an author: {shown}");
+        assert!(
+            shown.contains("fs modified  author uncertain (checkout was switching)")
+                && shown.contains("fs modified  unattributed watcher change"),
+            "{shown}"
+        );
+        assert_eq!(
+            shown.matches("fs modified  you").count(),
+            1,
+            "only the window-matched receipt names an author: {shown}"
+        );
         let wide = screen_at(&app, 140);
-        assert!(wide.contains("○ author unknown") && wide.contains("░ checkout switching") && !wide.contains("r read") && !wide.contains("+ several"),
-            "the legend explains the strip's own glyphs, and only those: {wide}");
-        assert!(screen_at(&app, 140).contains("fs modified  you · matched by tool-call window"), "{}", screen_at(&app, 140));
+        assert!(
+            wide.contains("○ author unknown")
+                && wide.contains("░ checkout switching")
+                && !wide.contains("r read")
+                && !wide.contains("+ several"),
+            "the legend explains the strip's own glyphs, and only those: {wide}"
+        );
+        assert!(
+            screen_at(&app, 140).contains("fs modified  you · matched by tool-call window"),
+            "{}",
+            screen_at(&app, 140)
+        );
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
         let shown = screen(&app);
@@ -3506,17 +3869,30 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         app.git_tx = Some(tx);
         app.model.push_event(FileEvent {
-            who: Model::YOU, rel: "main.rs".into(), scope: Scope::Project(0), kind: TouchKind::Write,
-            source: TouchSource::Watcher, start: ts(3), end: ts(3), tool_call_id: None,
+            who: Model::YOU,
+            rel: "main.rs".into(),
+            scope: Scope::Project(0),
+            kind: TouchKind::Write,
+            source: TouchSource::Watcher,
+            start: ts(3),
+            end: ts(3),
+            tool_call_id: None,
             detail: EventDetail::Fs { change: antty::model::FsChange::Modified, diff: None },
             context: EventContext::Observed(ContextId { observer: uuid::Uuid::from_u128(7), sequence: 1 }),
             time_evidence: TimeEvidence::Recorded,
-            content: Some(ContentFacts { before: Some(ContentState::Text("x\n".into())), after: ContentState::Text("late-bytes\n".into()) }),
+            content: Some(ContentFacts {
+                before: Some(ContentState::Text("x\n".into())),
+                after: ContentState::Text("late-bytes\n".into()),
+            }),
             observation: Some(ObservationEvidence {
-                observer: uuid::Uuid::from_u128(9), seq: 1, received_at: ts(3), captured_at: Some(ts(6)),
+                observer: uuid::Uuid::from_u128(9),
+                seq: 1,
+                received_at: ts(3),
+                captured_at: Some(ts(6)),
                 attribution: AttributionEvidence::Unattributed,
             }),
-            rename: None, unavailable_author: None,
+            rename: None,
+            unavailable_author: None,
         });
         app.rebuild();
         history_at(&mut app, 4);
@@ -3524,10 +3900,18 @@ mod tests {
         let before = (app.ui.selected, app.view.cursor);
         app.handle_key(key(KeyCode::Char('d')));
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("FILES › repo › What to compare") && shown.contains("checkout repo · history at ") && shown.contains("recorded unborn HEAD main"), "{shown}");
+        assert!(
+            shown.contains("FILES › repo › What to compare")
+                && shown.contains("checkout repo · history at ")
+                && shown.contains("recorded unborn HEAD main"),
+            "{shown}"
+        );
         assert!(shown.contains("Uncommitted changes · HEAD → work now — unavailable"), "{shown}");
         assert!(shown.contains("history shows a past instant; the live disk is not evidence for it"), "{shown}");
-        assert!(shown.contains("Commits affecting this path — unavailable") && shown.contains("No commits yet"), "recorded unborn HEAD: {shown}");
+        assert!(
+            shown.contains("Commits affecting this path — unavailable") && shown.contains("No commits yet"),
+            "recorded unborn HEAD: {shown}"
+        );
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(review_page(&app), "actions");
@@ -3585,10 +3969,21 @@ mod tests {
         assert_eq!(app.ui.mode, Mode::Help, "a reply never closes Help");
         app.handle_key(key(KeyCode::Esc));
         assert_eq!(review_page(&app), "pair");
-        assert!(screen_at(&app, 140).contains(ui::file_review::HEAD_WORK_SCOPE), "the result says what it compares: {}", screen_at(&app, 140));
+        assert!(
+            screen_at(&app, 140).contains(ui::file_review::HEAD_WORK_SCOPE),
+            "the result says what it compares: {}",
+            screen_at(&app, 140)
+        );
         let shown = screen(&app);
-        assert!(shown.contains("No difference from HEAD in the file read at") && shown.contains("A detached HEAD @ aaaaaaa"), "{shown}");
-        assert!(!shown.contains("h/l side") && !shown.contains("> A") && !shown.contains("> B"), "one text, no side to switch: {shown}");
+        assert!(
+            shown.contains("No difference from HEAD in the file read at")
+                && shown.contains("A detached HEAD @ aaaaaaa"),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("h/l side") && !shown.contains("> A") && !shown.contains("> B"),
+            "one text, no side to switch: {shown}"
+        );
         let side = |app: &App| match app.ui.file_review.as_ref().and_then(|r| r.pages.last()) {
             Some(ui::file_review::Page::Pair(pair)) => pair.cursor.side,
             _ => panic!("pair"),
@@ -3596,12 +3991,17 @@ mod tests {
         let before = side(&app);
         app.handle_key(key(KeyCode::Char(if before == 0 { 'l' } else { 'h' })));
         assert_eq!(side(&app), before, "h/l have no other text to move to");
-        assert!(shown.contains("checkout repo · detached HEAD @ aaaaaaa · moved since opened"), "a later HEAD read updates the header: {shown}");
+        assert!(
+            shown.contains("checkout repo · detached HEAD @ aaaaaaa · moved since opened"),
+            "a later HEAD read updates the header: {shown}"
+        );
         app.handle_key(key(KeyCode::Char('q')));
 
         // Present on disk but excluded from the capture: never `absent`, and one text to read.
         app.handle_key(key(KeyCode::Enter));
-        let GitRequest::InspectFile { request_id: excluded, .. } = rx.try_recv().unwrap() else { panic!("pair request") };
+        let GitRequest::InspectFile { request_id: excluded, .. } = rx.try_recv().unwrap() else {
+            panic!("pair request")
+        };
         let none = Arc::new(ContentState::Absent);
         let pair = FilePair {
             rel: "main.rs".into(),
@@ -3619,31 +4019,56 @@ mod tests {
 
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
-        let GitRequest::FileHistory { request_id, anchor: None, skip: 0, .. } = rx.try_recv().unwrap() else { panic!("history from live HEAD") };
-        let commit = |c: char, subject: &str| FileCommit { oid: oid(c), subject: subject.into(), committed: None, branches: Vec::new() };
+        let GitRequest::FileHistory { request_id, anchor: None, skip: 0, .. } = rx.try_recv().unwrap() else {
+            panic!("history from live HEAD")
+        };
+        let commit = |c: char, subject: &str| FileCommit {
+            oid: oid(c),
+            subject: subject.into(),
+            committed: None,
+            branches: Vec::new(),
+        };
         let page = FileHistory {
-            anchor: Some(oid('a')), head: Some(HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: Some(oid('a')) }),
-            commits: vec![commit('a', "merge"), commit('b', "edit")], has_more: true, next_skip: 51,
+            anchor: Some(oid('a')),
+            head: Some(HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: Some(oid('a')) }),
+            commits: vec![commit('a', "merge"), commit('b', "edit")],
+            has_more: true,
+            next_skip: 51,
         };
         assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileHistory(Arc::new(page)))));
         let shown = screen(&app);
-        assert!(shown.contains("Git history · reachable from HEAD main @ aaaaaaa") && shown.contains("More commits"), "{shown}");
+        assert!(
+            shown.contains("Git history · reachable from HEAD main @ aaaaaaa") && shown.contains("More commits"),
+            "{shown}"
+        );
         app.handle_key(key(KeyCode::End));
         app.handle_key(key(KeyCode::Enter));
-        let GitRequest::FileHistory { request_id, anchor, skip: 51, .. } = rx.try_recv().unwrap() else { panic!("next page") };
+        let GitRequest::FileHistory { request_id, anchor, skip: 51, .. } = rx.try_recv().unwrap() else {
+            panic!("next page")
+        };
         assert_eq!(anchor, Some(oid('a')), "later pages reuse the first anchor");
-        let page = FileHistory { anchor: Some(oid('a')), head: None, commits: vec![commit('c', "root")], has_more: false, next_skip: 52 };
+        let page = FileHistory {
+            anchor: Some(oid('a')),
+            head: None,
+            commits: vec![commit('c', "root")],
+            has_more: false,
+            next_skip: 52,
+        };
         assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileHistory(Arc::new(page)))));
         assert!(screen(&app).contains("ccccccc  root") && !screen(&app).contains("More commits"));
         app.handle_key(key(KeyCode::Home));
         app.handle_key(key(KeyCode::Enter));
-        let GitRequest::FileParents { request_id, commit: asked, .. } = rx.try_recv().unwrap() else { panic!("parents") };
+        let GitRequest::FileParents { request_id, commit: asked, .. } = rx.try_recv().unwrap() else {
+            panic!("parents")
+        };
         assert_eq!(asked, oid('a'));
         assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileParents(vec![oid('d'), oid('e')]))));
         assert_eq!(review_page(&app), "parents");
         assert!(screen(&app).contains("parent 2  eeeeeeee"));
         app.handle_key(key(KeyCode::Enter));
-        let GitRequest::InspectFile { source, .. } = rx.try_recv().unwrap() else { panic!("pair against the first parent") };
+        let GitRequest::InspectFile { source, .. } = rx.try_recv().unwrap() else {
+            panic!("pair against the first parent")
+        };
         assert_eq!(source, FilePairSource::Commit { commit: oid('a'), parent: Some(oid('d')) });
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('q')));
@@ -3655,7 +4080,10 @@ mod tests {
         let GitRequest::InspectFile { request_id, source, .. } = rx.try_recv().unwrap() else { panic!("root pair") };
         assert_eq!(source, FilePairSource::Commit { commit: oid('c'), parent: None });
         let shown = screen(&app);
-        assert!(shown.contains("Subject: root") && !shown.contains("in history from"), "the subject stays; the anchor the header already names does not repeat: {shown}");
+        assert!(
+            shown.contains("Subject: root") && !shown.contains("in history from"),
+            "the subject stays; the anchor the header already names does not repeat: {shown}"
+        );
         for _ in 0..4 {
             app.handle_key(key(KeyCode::Char('q')));
         }
@@ -3679,26 +4107,50 @@ mod tests {
         let GitRequest::FileHistory { request_id, .. } = rx.try_recv().unwrap() else { panic!("history request") };
         assert!(app.handle_git_result(request_id, Err("object store unavailable".into())));
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("Git history unavailable: object store unavailable") && shown.contains("Enter try again · q back to what to compare"), "{shown}");
+        assert!(
+            shown.contains("Git history unavailable: object store unavailable")
+                && shown.contains("Enter try again · q back to what to compare"),
+            "{shown}"
+        );
         app.handle_key(key(KeyCode::Enter));
-        let GitRequest::FileHistory { request_id, anchor: None, skip: 0, .. } = rx.try_recv().unwrap() else { panic!("the same page again") };
+        let GitRequest::FileHistory { request_id, anchor: None, skip: 0, .. } = rx.try_recv().unwrap() else {
+            panic!("the same page again")
+        };
         let oid = antty::context::Oid::parse(&"c".repeat(40)).unwrap();
         // A scanned page can hold no change to the path and still have more to scan.
-        let empty = FileHistory { anchor: Some(oid.clone()), head: None, has_more: true, next_skip: 50, commits: Vec::new() };
+        let empty =
+            FileHistory { anchor: Some(oid.clone()), head: None, has_more: true, next_skip: 50, commits: Vec::new() };
         assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileHistory(std::sync::Arc::new(empty)))));
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("No change to this exact path in the commits scanned so far") && shown.contains("> More commits")
-            && shown.contains("Enter load more commits"), "{shown}");
+        assert!(
+            shown.contains("No change to this exact path in the commits scanned so far")
+                && shown.contains("> More commits")
+                && shown.contains("Enter load more commits"),
+            "{shown}"
+        );
         app.handle_key(key(KeyCode::Enter));
-        let GitRequest::FileHistory { request_id, skip: 50, .. } = rx.try_recv().unwrap() else { panic!("the next page") };
+        let GitRequest::FileHistory { request_id, skip: 50, .. } = rx.try_recv().unwrap() else {
+            panic!("the next page")
+        };
         let at = antty::model::Ts::from_timestamp(1_767_225_600, 0).unwrap();
         let page = FileHistory {
-            anchor: Some(oid.clone()), head: None, has_more: false, next_skip: 51,
-            commits: vec![FileCommit { oid: oid.clone(), subject: "edit".into(), committed: Some(at), branches: Vec::new() }],
+            anchor: Some(oid.clone()),
+            head: None,
+            has_more: false,
+            next_skip: 51,
+            commits: vec![FileCommit {
+                oid: oid.clone(),
+                subject: "edit".into(),
+                committed: Some(at),
+                branches: Vec::new(),
+            }],
         };
         assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileHistory(std::sync::Arc::new(page)))));
         let date = at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M UTC%:z").to_string();
-        assert!(screen_at(&app, 140).contains(&format!("ccccccc  {date}  edit")) && screen_at(&app, 140).contains("Enter open change"));
+        assert!(
+            screen_at(&app, 140).contains(&format!("ccccccc  {date}  edit"))
+                && screen_at(&app, 140).contains("Enter open change")
+        );
         app.handle_key(key(KeyCode::Enter));
         assert!(matches!(rx.try_recv().unwrap(), GitRequest::FileParents { .. }));
         assert!(screen_at(&app, 140).contains(&format!("ccccccc  {date}  edit  · reading parents…")));
@@ -3709,7 +4161,8 @@ mod tests {
     #[test]
     fn file_review_branch_names_and_cells_keep_lane_colours() {
         let (mut app, base) = context_app("file-review-colours");
-        app.model.events[0].context = EventContext::Observed(ContextId { observer: uuid::Uuid::from_u128(7), sequence: 1 });
+        app.model.events[0].context =
+            EventContext::Observed(ContextId { observer: uuid::Uuid::from_u128(7), sequence: 1 });
         app.rebuild();
         app.ui.sidebar = ui::Sidebar::Off;
         select_file(&mut app, "main.rs");
@@ -3723,7 +4176,10 @@ mod tests {
         let buffer = context_frame(&mut app);
         let area = Rect::new(0, 0, 150, 32);
         let (_, cells) = token(&buffer, area, "on branch main").unwrap_or_else(|| panic!("{}", buffer_text(&buffer)));
-        assert!(cells[..10].iter().all(|c| c.fg != lane) && cells[10..].iter().all(|c| c.fg == lane), "the branch name, and only it, takes its lane colour");
+        assert!(
+            cells[..10].iter().all(|c| c.fg != lane) && cells[10..].iter().all(|c| c.fg == lane),
+            "the branch name, and only it, takes its lane colour"
+        );
         let (_, strip) = token(&buffer, area, "▲").unwrap();
         assert_eq!(strip[0].fg, lane, "the selected cell keeps its branch's colour");
         drop(app);
@@ -3744,9 +4200,14 @@ mod tests {
         let GitRequest::InspectFile { request_id, .. } = rx.try_recv().unwrap() else { panic!("pair request") };
         assert!(app.handle_git_result(request_id, Err("Checkout changed during capture; retry".into())));
         let shown = screen(&app);
-        assert!(shown.contains("Enter tries again") && shown.contains("q back to what to compare · Enter try again"), "{shown}");
+        assert!(
+            shown.contains("Enter tries again") && shown.contains("q back to what to compare · Enter try again"),
+            "{shown}"
+        );
         app.handle_key(key(KeyCode::Enter));
-        let GitRequest::InspectFile { source, .. } = rx.try_recv().unwrap() else { panic!("the same comparison again") };
+        let GitRequest::InspectFile { source, .. } = rx.try_recv().unwrap() else {
+            panic!("the same comparison again")
+        };
         assert_eq!((source, review_page(&app)), (FilePairSource::HeadWork, "pair"));
         assert!(screen(&app).contains("Reading this path"));
         drop(app);
@@ -3761,18 +4222,27 @@ mod tests {
         app.git_tx = Some(tx);
         let oid = antty::context::Oid::parse(&"b".repeat(40)).unwrap();
         app.spec.source = TreeSource::Pinned {
-            checkout: CheckoutId(app.model.roots[0].path.clone()), commit: oid.clone(), tree: oid.clone(), label: "main".into(),
+            checkout: CheckoutId(app.model.roots[0].path.clone()),
+            commit: oid.clone(),
+            tree: oid.clone(),
+            label: "main".into(),
         };
         app.pinned = Some(std::sync::Arc::new(vec![TreeEntry {
-            rel: "main.rs".into(), kind: antty::context::PathKind::Regular, mode: 0o100644,
+            rel: "main.rs".into(),
+            kind: antty::context::PathKind::Regular,
+            mode: 0o100644,
             content: ContentRef::GitBlob { repo: base.clone(), oid: oid.clone() },
         }]));
         app.rebuild();
         select_file(&mut app, "main.rs");
         app.handle_key(key(KeyCode::Char('d')));
         let shown = screen(&app);
-        assert!(shown.contains("FILES › repo › What to compare") && shown.contains("checkout repo · pinned tree main @ bbbbbbb")
-            && shown.contains("What changed this exact path in history from main @ bbbbbbb?"), "{shown}");
+        assert!(
+            shown.contains("FILES › repo › What to compare")
+                && shown.contains("checkout repo · pinned tree main @ bbbbbbb")
+                && shown.contains("What changed this exact path in history from main @ bbbbbbb?"),
+            "{shown}"
+        );
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use antty::attrib::Attributor;
 use antty::context::{
     AttributionEvidence, CheckoutContext, CheckoutId, CheckoutTransition, ContentFacts, ContentState, ContextId,
-    EventContext, HeadState, ObservationBatch, ObservationEvidence, Oid, PathKind, PathPresence, PathSample,
-    SampleId, TransitionReason,
+    EventContext, HeadState, ObservationBatch, ObservationEvidence, Oid, PathKind, PathPresence, PathSample, SampleId,
+    TransitionReason,
 };
 use antty::context_log::{self, Journal, WatchRecord};
 use antty::git::{self, Observer, ObserverCommand};
@@ -98,7 +98,11 @@ impl Probe {
     fn until(&mut self, what: &str, done: impl Fn(&[ObservationBatch]) -> bool) {
         let deadline = Instant::now() + MILESTONE;
         while !done(&self.batches) {
-            assert!(Instant::now() < deadline, "milestone not observed within 30s: {what}; notices: {:?}", self.notices);
+            assert!(
+                Instant::now() < deadline,
+                "milestone not observed within 30s: {what}; notices: {:?}",
+                self.notices
+            );
             self.pump(Duration::from_millis(50));
         }
     }
@@ -171,8 +175,11 @@ fn phase1_switch_and_return_records_three_intervals_and_replays_them() {
     // Switching `repo` is invisible to the linked checkout.
     assert_eq!(contexts_in_order(&probe.batches, &side).len(), 1);
     assert!(
-        probe.batches.iter().flat_map(|b| &b.transitions).all(|t| t.checkout.0 != side
-            || t.reason == TransitionReason::RecordingStarted),
+        probe
+            .batches
+            .iter()
+            .flat_map(|b| &b.transitions)
+            .all(|t| t.checkout.0 != side || t.reason == TransitionReason::RecordingStarted),
         "side checkout has no transition from repo's switches"
     );
 
@@ -180,14 +187,17 @@ fn phase1_switch_and_return_records_three_intervals_and_replays_them() {
     let replay = context_log::load(&state, &[repo.clone(), side.clone()]);
     assert!(replay.notices.is_empty(), "clean journal replays without notices: {:?}", replay.notices);
     let replayed = contexts_in_order(&replay.batches, &repo);
-    assert_eq!(replayed.iter().map(|(id, _)| *id).collect::<Vec<_>>(), order.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+    assert_eq!(
+        replayed.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        order.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    );
 }
 
 #[test]
 fn phase1_stat_only_refresh_and_packed_refs_keep_the_interval() {
     let tmp = TempDir::new("stat");
     let repo = repo_with_branches(&tmp.0);
-    let mut probe = Probe::spawn(&[repo.clone()], &tmp.0.join("state"));
+    let mut probe = Probe::spawn(std::slice::from_ref(&repo), &tmp.0.join("state"));
     probe.until("initial main context", |b| !context_for(b, &repo, on_branch("main")).is_empty());
 
     let file = std::fs::File::options().write(true).open(repo.join("a.txt")).unwrap();
@@ -214,8 +224,9 @@ fn phase1_unborn_rename_and_detached_heads_are_distinct_evidence() {
     let repo = tmp.0.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q"]);
-    let mut probe = Probe::spawn(&[repo.clone()], &tmp.0.join("state"));
-    let unborn = |h: &HeadState| matches!(h, HeadState::Symbolic { full_ref, commit: None } if full_ref == "refs/heads/main");
+    let mut probe = Probe::spawn(std::slice::from_ref(&repo), &tmp.0.join("state"));
+    let unborn =
+        |h: &HeadState| matches!(h, HeadState::Symbolic { full_ref, commit: None } if full_ref == "refs/heads/main");
     probe.until("verified unborn main", |b| !context_for(b, &repo, unborn).is_empty());
 
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
@@ -235,7 +246,7 @@ fn phase1_quit_before_classification_persists_the_change_once() {
     let tmp = TempDir::new("quit");
     let repo = repo_with_branches(&tmp.0);
     let state = tmp.0.join("state");
-    let mut probe = Probe::spawn(&[repo.clone()], &state);
+    let mut probe = Probe::spawn(std::slice::from_ref(&repo), &state);
     probe.until("initial main context", |b| !context_for(b, &repo, on_branch("main")).is_empty());
 
     std::fs::write(repo.join("note.txt"), "hello\n").unwrap();
@@ -277,7 +288,7 @@ fn phase1_quit_before_classification_persists_the_change_once() {
     apply(&mut model, &mut attributor, std::mem::take(&mut probe.batches));
     let records = attributor.finish(&mut model);
     for record in records {
-        probe.observer.commands.send(ObserverCommand::PersistWatch(record)).unwrap();
+        probe.observer.commands.send(ObserverCommand::PersistWatch(Box::new(record))).unwrap();
     }
     for (checkout, evidence) in attributor.take_discarded() {
         probe.observer.commands.send(ObserverCommand::DiscardWatch { checkout, evidence }).unwrap();
@@ -303,7 +314,7 @@ fn phase1_truncated_journal_tail_keeps_complete_evidence() {
     let tmp = TempDir::new("truncated");
     let repo = repo_with_branches(&tmp.0);
     let state = tmp.0.join("state");
-    let mut probe = Probe::spawn(&[repo.clone()], &state);
+    let mut probe = Probe::spawn(std::slice::from_ref(&repo), &state);
     probe.until("initial main context", |b| !context_for(b, &repo, on_branch("main")).is_empty());
     let live = contexts_in_order(&probe.batches, &repo);
     probe.finish().unwrap();
@@ -333,8 +344,8 @@ fn phase1_replay_cache_reuses_unchanged_runs() {
     });
     probe.finish().unwrap();
 
-    let journal = walk_files(&state.join("contexts")).into_iter()
-        .find(|p| p.extension().is_some_and(|e| e == "jsonl")).unwrap();
+    let journal =
+        walk_files(&state.join("contexts")).into_iter().find(|p| p.extension().is_some_and(|e| e == "jsonl")).unwrap();
     let stem = journal.parent().unwrap().file_name().unwrap().to_str().unwrap();
     let cache = state.join("index").join(format!("journal-{stem}.bin"));
     let original = std::fs::read(&journal).unwrap();
@@ -354,9 +365,13 @@ fn phase1_replay_cache_reuses_unchanged_runs() {
     truncated.extend_from_slice(br#"{"kind":"gap","seq":99"#);
     std::fs::write(&journal, truncated).unwrap();
     let replay = context_log::load(&state, roots);
-    assert!(replay.notices.iter().any(|notice| {
-        notice.starts_with("checkout evidence for repo: truncated final checkout journal line; reliable until ")
-    }), "{:?}", replay.notices);
+    assert!(
+        replay.notices.iter().any(|notice| {
+            notice.starts_with("checkout evidence for repo: truncated final checkout journal line; reliable until ")
+        }),
+        "{:?}",
+        replay.notices
+    );
     // Both a warm hit and a rebuild from authoritative JSONL preserve the damage notice.
     assert_eq!(context_log::load(&state, roots).notices, replay.notices);
     std::fs::write(cache, b"not a replay cache").unwrap();
@@ -430,7 +445,8 @@ const FIXTURE_OBSERVER: uuid::Uuid = uuid::Uuid::from_u128(0xa177_0000_0000_4000
 #[test]
 #[ignore = "manual handoff fixture generator; requires ANTTY_HANDOFF_DIR"]
 fn handoff_fixture() {
-    let dir = PathBuf::from(std::env::var_os("ANTTY_HANDOFF_DIR").expect("set ANTTY_HANDOFF_DIR to an empty directory"));
+    let dir =
+        PathBuf::from(std::env::var_os("ANTTY_HANDOFF_DIR").expect("set ANTTY_HANDOFF_DIR to an empty directory"));
     let dir = dir.canonicalize().expect("ANTTY_HANDOFF_DIR must exist");
     assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "refusing to write into a nonempty directory");
     write_handoff_fixture(&dir);
@@ -502,13 +518,27 @@ fn write_handoff_fixture(dir: &Path) -> serde_json::Value {
     let mut journal = Journal::open(&state, &repo_id, FIXTURE_OBSERVER, utc("10:00:00")).unwrap();
     let mut first = ObservationBatch::new(repo_id.clone(), 1);
     first.contexts.push(context(main, &repo_id, symbolic("main", &a), "10:00:00", "10:20:00"));
-    first.transitions.push(transition(&repo_id, None, main, "10:00:00", "10:00:00", TransitionReason::RecordingStarted));
+    first.transitions.push(transition(
+        &repo_id,
+        None,
+        main,
+        "10:00:00",
+        "10:00:00",
+        TransitionReason::RecordingStarted,
+    ));
     first.samples.push(sample(10, &repo_id, "src/auth.rs", utc("10:00:00"), main, "main-baseline\n"));
     first.watermark = Some(utc("10:20:00"));
     journal.batch(&first).unwrap();
     let mut second = ObservationBatch::new(repo_id.clone(), 2);
     second.contexts.push(context(feature, &repo_id, symbolic("feat/auth", &b), "10:21:00", "10:40:00"));
-    second.transitions.push(transition(&repo_id, Some(main), feature, "10:20:00", "10:21:00", TransitionReason::HeadChanged));
+    second.transitions.push(transition(
+        &repo_id,
+        Some(main),
+        feature,
+        "10:20:00",
+        "10:21:00",
+        TransitionReason::HeadChanged,
+    ));
     second.samples.push(sample(11, &repo_id, "packages/auth/index.rs", utc("10:21:00"), feature, "feature-baseline\n"));
     second.watermark = Some(utc("10:40:00"));
     journal.batch(&second).unwrap();
@@ -562,7 +592,14 @@ fn write_handoff_fixture(dir: &Path) -> serde_json::Value {
     let mut side_journal = Journal::open(&state, &side_id, FIXTURE_OBSERVER, utc("10:00:00")).unwrap();
     let mut side_batch = ObservationBatch::new(side_id.clone(), 1);
     side_batch.contexts.push(context(side_ctx, &side_id, symbolic("side", &a), "10:00:00", "10:40:00"));
-    side_batch.transitions.push(transition(&side_id, None, side_ctx, "10:00:00", "10:00:00", TransitionReason::RecordingStarted));
+    side_batch.transitions.push(transition(
+        &side_id,
+        None,
+        side_ctx,
+        "10:00:00",
+        "10:00:00",
+        TransitionReason::RecordingStarted,
+    ));
     side_batch.samples.push(sample(12, &side_id, "side.md", utc("10:00:00"), side_ctx, "side-baseline\n"));
     side_batch.watermark = Some(utc("10:40:00"));
     side_journal.batch(&side_batch).unwrap();
@@ -589,10 +626,34 @@ fn write_handoff_fixture(dir: &Path) -> serde_json::Value {
             "toolName": tool, "details": {}, "isError": false, "timestamp": ms(end)}}));
     };
     let abs = |root: &Path, rel: &str| root.join(rel).to_string_lossy().into_owned();
-    call("w-main", "write", serde_json::json!({"path": abs(&repo, "src/auth.rs"), "content": "main-edited\n"}), "10:13:59", "10:14:00");
-    call("w-side", "write", serde_json::json!({"path": abs(&side, "side.md"), "content": "side-edited\n"}), "10:15:00", "10:15:01");
-    call("mv-auth", "edit", serde_json::json!({"input": format!("[{}#0000]\nMV {}\n", abs(&repo, "src/auth.rs"), abs(&repo, "packages/auth/index.rs"))}), "10:26:00", "10:26:01");
-    call("w-feature", "write", serde_json::json!({"path": abs(&repo, "packages/auth/index.rs"), "content": "feature-edited\n"}), "10:26:59", "10:27:00");
+    call(
+        "w-main",
+        "write",
+        serde_json::json!({"path": abs(&repo, "src/auth.rs"), "content": "main-edited\n"}),
+        "10:13:59",
+        "10:14:00",
+    );
+    call(
+        "w-side",
+        "write",
+        serde_json::json!({"path": abs(&side, "side.md"), "content": "side-edited\n"}),
+        "10:15:00",
+        "10:15:01",
+    );
+    call(
+        "mv-auth",
+        "edit",
+        serde_json::json!({"input": format!("[{}#0000]\nMV {}\n", abs(&repo, "src/auth.rs"), abs(&repo, "packages/auth/index.rs"))}),
+        "10:26:00",
+        "10:26:01",
+    );
+    call(
+        "w-feature",
+        "write",
+        serde_json::json!({"path": abs(&repo, "packages/auth/index.rs"), "content": "feature-edited\n"}),
+        "10:26:59",
+        "10:27:00",
+    );
     let session = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
     std::fs::write(dir.join("omp/project/session.jsonl"), session).unwrap();
 
@@ -670,12 +731,16 @@ fn load_fixture(dir: &Path) -> (Model, Vec<PathBuf>) {
         model.install_observation(batch);
     }
     let session = dir.join("omp/project/session.jsonl");
-    let records: Vec<serde_json::Value> = std::fs::read_to_string(&session)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    antty::sessions::apply_records(&mut model, antty::sessions::Harness::Omp, &dir.join("omp/project"), &session, &records, 30);
+    let records: Vec<serde_json::Value> =
+        std::fs::read_to_string(&session).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    antty::sessions::apply_records(
+        &mut model,
+        antty::sessions::Harness::Omp,
+        &dir.join("omp/project"),
+        &session,
+        &records,
+        30,
+    );
     antty::sessions::flush_dirty_spans(&mut model, 30);
     assert!(antty::attrib::replay(&mut model, &dir.join("state")).is_none());
     for record in replay.records {
@@ -783,7 +848,9 @@ fn phase2_pinned_tree_queries_are_typed_bounded_and_read_only() {
     let queries = git::spawn_queries(tx);
     let checkout = CheckoutId(repo.clone());
     let resolve = |id, revision: &str| {
-        queries.send(GitRequest::ResolveTree { request_id: id, checkout: checkout.clone(), revision: revision.into() }).unwrap();
+        queries
+            .send(GitRequest::ResolveTree { request_id: id, checkout: checkout.clone(), revision: revision.into() })
+            .unwrap();
         git_reply(&rx, id)
     };
     let Ok(GitAnswer::Tree { entries: main, commit, .. }) = resolve(1, "main") else { panic!("main resolves") };
@@ -818,7 +885,12 @@ fn phase2_pinned_tree_queries_are_typed_bounded_and_read_only() {
     assert_eq!(repo_state(&repo), before, "queries leave HEAD, refs, index and objects untouched");
 }
 
-fn query(queries: &std::sync::mpsc::Sender<git::GitRequest>, rx: &Receiver<Msg>, request: git::GitRequest, id: u64) -> Result<git::GitAnswer, String> {
+fn query(
+    queries: &std::sync::mpsc::Sender<git::GitRequest>,
+    rx: &Receiver<Msg>,
+    request: git::GitRequest,
+    id: u64,
+) -> Result<git::GitAnswer, String> {
     queries.send(request).unwrap();
     git_reply(rx, id)
 }
@@ -838,11 +910,18 @@ fn phase3_pins_commit_drift_and_recorded_activity_without_writing() {
     let (tx, rx) = mpsc::sync_channel(8);
     let worker = git::spawn_queries(tx);
     let compare = |id| {
-        query(&worker, &rx, GitRequest::Compare {
-            request_id: id, checkout: checkout.clone(),
-            endpoints: [EndpointSpec::Ref("main".into()), EndpointSpec::Ref("feat/auth".into())],
-            nested: Vec::new(), watch: None,
-        }, id)
+        query(
+            &worker,
+            &rx,
+            GitRequest::Compare {
+                request_id: id,
+                checkout: checkout.clone(),
+                endpoints: [EndpointSpec::Ref("main".into()), EndpointSpec::Ref("feat/auth".into())],
+                nested: Vec::new(),
+                watch: None,
+            },
+            id,
+        )
     };
     let before = repo_state(repo);
     let working = std::fs::read(repo.join("src/auth.rs")).unwrap();
@@ -858,15 +937,22 @@ fn phase3_pins_commit_drift_and_recorded_activity_without_writing() {
         MoveProvenance::Git { a, b, similarity: 100 } if *a == base && *b == feature));
     let projection = antty::projection::ActivityProjection::unrestricted(&model);
     let events = compare::relation_events(&model, &projection, 0, renamed);
-    let classes: Vec<_> = events.iter().map(|&i| compare::classify(&model, &result, renamed, &model.events[i])).collect();
+    let classes: Vec<_> =
+        events.iter().map(|&i| compare::classify(&model, &result, renamed, &model.events[i])).collect();
     let count = |class| classes.iter().filter(|c| **c == class).count();
     // Authored from the schedule: A = the 10:14 main write; B = the 10:26 edit and move plus the
     // 10:27 feature write; other = the legacy 09:30 row and the uncertain 10:20:30 watcher row.
     assert_eq!((count(ActivityClass::A), count(ActivityClass::B), count(ActivityClass::Other)), (1, 3, 2));
     let sub = repo.join("src");
-    let GitAnswer::Tree { entries, .. } = query(&worker, &rx, GitRequest::ResolveTree {
-        request_id: 2, checkout: CheckoutId(sub), revision: "main".into(),
-    }, 2).unwrap() else { panic!("subdirectory tree expected") };
+    let GitAnswer::Tree { entries, .. } = query(
+        &worker,
+        &rx,
+        GitRequest::ResolveTree { request_id: 2, checkout: CheckoutId(sub), revision: "main".into() },
+        2,
+    )
+    .unwrap() else {
+        panic!("subdirectory tree expected")
+    };
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].rel, Path::new("auth.rs"), "tree cache key includes the root's repository prefix");
     let GitAnswer::Comparison(hit) = compare(3).unwrap() else { panic!("comparison expected") };
@@ -877,12 +963,20 @@ fn phase3_pins_commit_drift_and_recorded_activity_without_writing() {
     let GitAnswer::Comparison(refreshed) = compare(4).unwrap() else { panic!("comparison expected") };
     assert!(refreshed.relations.is_empty());
     assert!(matches!(&result.b, ComparisonEndpoint::Commit { commit, .. } if *commit == feature));
-    let GitAnswer::Pair(pair) = query(&worker, &rx, GitRequest::InspectPair {
-        request_id: 5, comparison: result.clone(), row: find("config"),
-    }, 5).unwrap() else { panic!("pair expected") };
+    let GitAnswer::Pair(pair) = query(
+        &worker,
+        &rx,
+        GitRequest::InspectPair { request_id: 5, comparison: result.clone(), row: find("config") },
+        5,
+    )
+    .unwrap() else {
+        panic!("pair expected")
+    };
     assert_eq!(*pair.sides[0], ContentState::Text("mode = main\n".into()));
-    assert!(matches!(result.entries(1).iter().find(|e| e.rel == Path::new("config/settings.toml")).unwrap().content,
-        ContentRef::GitBlob { .. }));
+    assert!(matches!(
+        result.entries(1).iter().find(|e| e.rel == Path::new("config/settings.toml")).unwrap().content,
+        ContentRef::GitBlob { .. }
+    ));
 }
 
 #[test]
@@ -908,31 +1002,60 @@ fn phase3_capture_uses_disk_and_retains_immutable_bytes_under_no_watch() {
     let (tx, rx) = mpsc::sync_channel(8);
     let worker = git::spawn_queries(tx);
     let compare = |id, a| {
-        query(&worker, &rx, GitRequest::Compare {
-            request_id: id, checkout: checkout.clone(), endpoints: [EndpointSpec::Ref(a), EndpointSpec::Work],
-            nested: vec![repo.join("nested")], watch: None,
-        }, id)
+        query(
+            &worker,
+            &rx,
+            GitRequest::Compare {
+                request_id: id,
+                checkout: checkout.clone(),
+                endpoints: [EndpointSpec::Ref(a), EndpointSpec::Work],
+                nested: vec![repo.join("nested")],
+                watch: None,
+            },
+            id,
+        )
     };
     let GitAnswer::Comparison(result) = compare(1, "main".into()).unwrap() else { panic!("comparison expected") };
     assert!(matches!(result.b, ComparisonEndpoint::Capture { context: EventContext::Unknown, .. }));
     let find = |rel: &str| result.relations.iter().position(|row| row.path() == Path::new(rel)).unwrap();
-    assert_eq!(result.relations[find("config")].changes, [DriftKind::OnlyA], "tracked deletion is not restored from the index");
-    assert_eq!(result.relations[find("Cargo.toml")].changes, [DriftKind::Content], "tracked paths obey disk, not ignore rules");
+    assert_eq!(
+        result.relations[find("config")].changes,
+        [DriftKind::OnlyA],
+        "tracked deletion is not restored from the index"
+    );
+    assert_eq!(
+        result.relations[find("Cargo.toml")].changes,
+        [DriftKind::Content],
+        "tracked paths obey disk, not ignore rules"
+    );
     let capture = result.captures[1].as_ref().unwrap();
     assert!(!capture.entries.iter().any(|e| e.rel.starts_with("nested") || e.rel.starts_with("ignored")));
-    assert!(matches!(result.relations[find("large")].b.as_ref().unwrap().content, ContentRef::Unavailable(ContentUnavailable::TooLarge)));
+    assert!(matches!(
+        result.relations[find("large")].b.as_ref().unwrap().content,
+        ContentRef::Unavailable(ContentUnavailable::TooLarge)
+    ));
     assert_eq!(capture.omitted, 1);
     let inspect = |id, rel| {
-        let GitAnswer::Pair(result) = query(&worker, &rx, GitRequest::InspectPair {
-            request_id: id, comparison: result.clone(), row: find(rel),
-        }, id).unwrap() else { panic!("pair expected") };
+        let GitAnswer::Pair(result) = query(
+            &worker,
+            &rx,
+            GitRequest::InspectPair { request_id: id, comparison: result.clone(), row: find(rel) },
+            id,
+        )
+        .unwrap() else {
+            panic!("pair expected")
+        };
         result
     };
     let _ = inspect(2, "capture-note.txt");
     let binary = inspect(3, "binary");
     assert_eq!(*binary.sides[1], ContentState::Unavailable(ContentUnavailable::Binary));
     let symlink = inspect(4, "link");
-    assert_eq!(*symlink.sides[1], ContentState::Text("outside\\n".into()), "symlink targets are escaped, never followed");
+    assert_eq!(
+        *symlink.sides[1],
+        ContentState::Text("outside\\n".into()),
+        "symlink targets are escaped, never followed"
+    );
     assert_eq!(repo_state(&repo), before);
     assert_eq!(std::fs::read_to_string(repo.join("capture-note.txt")).unwrap(), "captured-v1\n");
     std::fs::write(repo.join("capture-note.txt"), "captured-v2\n").unwrap();
@@ -954,9 +1077,20 @@ fn phase3_capture_stops_after_the_aggregate_cap_in_raw_path_order() {
     }
     let (tx, rx) = mpsc::sync_channel(8);
     let worker = git::spawn_queries(tx);
-    let GitAnswer::Capture(capture) = query(&worker, &rx, GitRequest::CaptureWorktree {
-        request_id: 1, checkout: CheckoutId(tmp.0.clone()), nested: Vec::new(), watch: None,
-    }, 1).unwrap() else { panic!("capture expected") };
+    let GitAnswer::Capture(capture) = query(
+        &worker,
+        &rx,
+        GitRequest::CaptureWorktree {
+            request_id: 1,
+            checkout: CheckoutId(tmp.0.clone()),
+            nested: Vec::new(),
+            watch: None,
+        },
+        1,
+    )
+    .unwrap() else {
+        panic!("capture expected")
+    };
     assert_eq!(capture.bytes.values().map(|bytes| bytes.len()).sum::<usize>(), 64 << 20);
     assert_eq!(capture.omitted, 1);
     assert_eq!(capture.entries.last().unwrap().rel, Path::new("64.bin"));
@@ -976,9 +1110,14 @@ fn phase3_never_fetches_a_missing_promisor_blob_or_uses_replacements() {
     let (tx, rx) = mpsc::sync_channel(8);
     let worker = git::spawn_queries(tx);
     let checkout = CheckoutId(repo.clone());
-    let revision = |id, name: &str| query(&worker, &rx, GitRequest::ResolveTree {
-        request_id: id, checkout: checkout.clone(), revision: name.into(),
-    }, id);
+    let revision = |id, name: &str| {
+        query(
+            &worker,
+            &rx,
+            GitRequest::ResolveTree { request_id: id, checkout: checkout.clone(), revision: name.into() },
+            id,
+        )
+    };
     let GitAnswer::Tree { tree, entries, .. } = revision(1, "main").unwrap() else { panic!("tree expected") };
     let expected = git(&repo, &["--no-replace-objects", "rev-parse", "main^{tree}"]);
     assert_eq!(tree.as_str(), expected.trim());
@@ -996,15 +1135,28 @@ fn phase3_never_fetches_a_missing_promisor_blob_or_uses_replacements() {
     git(&repo, &["config", "remote.origin.promisor", "true"]);
     git(&repo, &["config", "extensions.partialClone", "origin"]);
     let before = repo_state(&repo);
-    let GitAnswer::Comparison(result) = query(&worker, &rx, GitRequest::Compare {
-        request_id: 3, checkout, endpoints: [EndpointSpec::Ref("main".into()), EndpointSpec::Work],
-        nested: Vec::new(), watch: None,
-    }, 3).unwrap() else { panic!("comparison expected") };
+    let GitAnswer::Comparison(result) = query(
+        &worker,
+        &rx,
+        GitRequest::Compare {
+            request_id: 3,
+            checkout,
+            endpoints: [EndpointSpec::Ref("main".into()), EndpointSpec::Work],
+            nested: Vec::new(),
+            watch: None,
+        },
+        3,
+    )
+    .unwrap() else {
+        panic!("comparison expected")
+    };
     let row = result.relations.iter().position(|row| row.path() == file.rel).unwrap();
     assert!(result.relations[row].changes.contains(&DriftKind::UnknownContent));
-    let GitAnswer::Pair(pair) = query(&worker, &rx, GitRequest::InspectPair {
-        request_id: 4, comparison: result, row,
-    }, 4).unwrap() else { panic!("pair expected") };
+    let GitAnswer::Pair(pair) =
+        query(&worker, &rx, GitRequest::InspectPair { request_id: 4, comparison: result, row }, 4).unwrap()
+    else {
+        panic!("pair expected")
+    };
     assert_eq!(*pair.sides[0], ContentState::Unavailable(ContentUnavailable::Unreadable));
     assert!(pair.patch.is_none());
     assert!(!marker.exists(), "no subprocess attempted a promisor fetch");
@@ -1017,16 +1169,33 @@ fn phase3_inherited_git_selectors_cannot_redirect_a_query() {
     if let Some(repo) = std::env::var_os("ANTTY_SELECTOR_TEST_REPO") {
         let (tx, rx) = mpsc::sync_channel(8);
         let worker = git::spawn_queries(tx);
-        let reply = query(&worker, &rx, GitRequest::ResolveTree {
-            request_id: 1, checkout: CheckoutId(PathBuf::from(&repo)), revision: "main".into(),
-        }, 1).unwrap();
+        let reply = query(
+            &worker,
+            &rx,
+            GitRequest::ResolveTree {
+                request_id: 1,
+                checkout: CheckoutId(PathBuf::from(&repo)),
+                revision: "main".into(),
+            },
+            1,
+        )
+        .unwrap();
         let GitAnswer::Tree { entries, .. } = reply else { panic!("tree expected") };
         assert!(entries.iter().any(|e| e.rel == Path::new("a.txt")));
         assert!(!entries.iter().any(|e| e.rel == Path::new("wrong.txt")));
         // An inherited global pathspec mode would make `--literal-pathspecs` fail outright.
-        let history = match query(&worker, &rx, GitRequest::FileHistory {
-            request_id: 2, checkout: CheckoutId(PathBuf::from(&repo)), rel: "a.txt".into(), anchor: None, skip: 0,
-        }, 2) {
+        let history = match query(
+            &worker,
+            &rx,
+            GitRequest::FileHistory {
+                request_id: 2,
+                checkout: CheckoutId(PathBuf::from(&repo)),
+                rel: "a.txt".into(),
+                anchor: None,
+                skip: 0,
+            },
+            2,
+        ) {
             Ok(GitAnswer::FileHistory(page)) => page,
             other => panic!("file history expected: {:?}", other.err()),
         };
@@ -1044,11 +1213,17 @@ fn phase3_inherited_git_selectors_cannot_redirect_a_query() {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "phase3_inherited_git_selectors_cannot_redirect_a_query", "--nocapture"])
         .env("ANTTY_SELECTOR_TEST_REPO", &repo)
-        .env("GIT_DIR", wrong.join(".git")).env("GIT_WORK_TREE", &wrong)
-        .env("GIT_INDEX_FILE", wrong.join(".git/index")).env("GIT_OBJECT_DIRECTORY", wrong.join(".git/objects"))
-        .env("GIT_CONFIG_COUNT", "1").env("GIT_CONFIG_KEY_0", "not-a-config-key")
-        .env("GIT_CONFIG_VALUE_0", "must be ignored").env("GIT_GLOB_PATHSPECS", "1").env("GIT_ICASE_PATHSPECS", "1")
-        .output().unwrap();
+        .env("GIT_DIR", wrong.join(".git"))
+        .env("GIT_WORK_TREE", &wrong)
+        .env("GIT_INDEX_FILE", wrong.join(".git/index"))
+        .env("GIT_OBJECT_DIRECTORY", wrong.join(".git/objects"))
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "not-a-config-key")
+        .env("GIT_CONFIG_VALUE_0", "must be ignored")
+        .env("GIT_GLOB_PATHSPECS", "1")
+        .env("GIT_ICASE_PATHSPECS", "1")
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
 }
@@ -1065,9 +1240,12 @@ fn phase3_cross_root_tool_link_matches_cold_load_after_cache_root_reorder() {
     let (old, new) = (old.to_str().unwrap(), new.to_str().unwrap());
     std::fs::write(session, records.replace(&format!("MV {old}"), &format!("MV {new}"))).unwrap();
     let (cold, roots) = load_fixture(&tmp.0);
-    let link = |model: &Model| recorded_links(model).into_iter().find(|l| {
-        matches!(&l.provenance, MoveProvenance::Tool { call_id, .. } if call_id == "mv-auth")
-    }).unwrap();
+    let link = |model: &Model| {
+        recorded_links(model)
+            .into_iter()
+            .find(|l| matches!(&l.provenance, MoveProvenance::Tool { call_id, .. } if call_id == "mv-auth"))
+            .unwrap()
+    };
     let absolute = |model: &Model, link: antty::moves::MoveLink| {
         let absolute = |target: antty::moves::FileTarget| {
             let antty::model::Scope::Project(i) = target.scope else { panic!("move must stay checkout-relative") };
@@ -1089,9 +1267,19 @@ fn phase3_cross_root_tool_link_matches_cold_load_after_cache_root_reorder() {
 // Phase 3.4: the recorded state at an instant
 // ---------------------------------------------------------------------------
 
-fn history_tree(worker: &std::sync::mpsc::Sender<git::GitRequest>, rx: &Receiver<Msg>, repo: &Path, commit: Oid, id: u64)
-    -> Result<std::sync::Arc<Vec<git::TreeEntry>>, String> {
-    match query(worker, rx, git::GitRequest::LoadHistoricalTree { request_id: id, checkout: CheckoutId(repo.to_path_buf()), commit }, id)? {
+fn history_tree(
+    worker: &std::sync::mpsc::Sender<git::GitRequest>,
+    rx: &Receiver<Msg>,
+    repo: &Path,
+    commit: Oid,
+    id: u64,
+) -> Result<std::sync::Arc<Vec<git::TreeEntry>>, String> {
+    match query(
+        worker,
+        rx,
+        git::GitRequest::LoadHistoricalTree { request_id: id, checkout: CheckoutId(repo.to_path_buf()), commit },
+        id,
+    )? {
         git::GitAnswer::Tree { entries, .. } => Ok(entries),
         _ => Err("tree expected".into()),
     }
@@ -1113,7 +1301,8 @@ fn phase4_fixture_projects_the_recorded_head_and_overlay_at_each_instant() {
     let worker = git::spawn_queries(tx);
     let before = repo_state(&repo);
     let at = |hms: &str| utc(hms);
-    let entry = |p: &history::HistoricalProjection, rel: &str| p.entries.iter().find(|e| e.rel == Path::new(rel)).cloned();
+    let entry =
+        |p: &history::HistoricalProjection, rel: &str| p.entries.iter().find(|e| e.rel == Path::new(rel)).cloned();
 
     assert_eq!(history::base_need(&model, &checkout, at("10:14:00")).1, BaseNeed::Commit(a.clone()));
     let main_tree = history_tree(&worker, &rx, &repo, a.clone(), 1).unwrap();
@@ -1122,23 +1311,34 @@ fn phase4_fixture_projects_the_recorded_head_and_overlay_at_each_instant() {
     assert_eq!(entry(&main, "src/auth.rs").unwrap().content, ContentRef::RecordedText("main-edited\n".into()));
     assert!(entry(&main, "packages/auth/index.rs").is_none(), "nothing from the later feature interval");
     let before_edit = history::project(&model, &checkout, at("10:13:59"), Some(&main_tree));
-    assert!(matches!(entry(&before_edit, "src/auth.rs").unwrap().content, ContentRef::Observed { .. }),
-        "an unfinished write is not revealed; the baseline sample holds");
-    assert_eq!(history::recorded_content(&model, &entry(&before_edit, "src/auth.rs").unwrap()),
-        Some(ContentState::Text("main-baseline\n".into())));
+    assert!(
+        matches!(entry(&before_edit, "src/auth.rs").unwrap().content, ContentRef::Observed { .. }),
+        "an unfinished write is not revealed; the baseline sample holds"
+    );
+    assert_eq!(
+        history::recorded_content(&model, &entry(&before_edit, "src/auth.rs").unwrap()),
+        Some(ContentState::Text("main-baseline\n".into()))
+    );
 
     assert_eq!(history::base_need(&model, &checkout, at("10:30:00")).1, BaseNeed::Commit(b.clone()));
     let feature_tree = history_tree(&worker, &rx, &repo, b.clone(), 2).unwrap();
     let before_move = history::project(&model, &checkout, at("10:22:00"), Some(&feature_tree));
-    assert!(matches!(entry(&before_move, "packages/auth/index.rs").unwrap().content, ContentRef::Observed { .. }),
-        "the 10:21 baseline sample holds until the move");
+    assert!(
+        matches!(entry(&before_move, "packages/auth/index.rs").unwrap().content, ContentRef::Observed { .. }),
+        "the 10:21 baseline sample holds until the move"
+    );
     let mid = history::project(&model, &checkout, at("10:26:30"), Some(&feature_tree));
-    assert_eq!(entry(&mid, "packages/auth/index.rs").unwrap().content,
+    assert_eq!(
+        entry(&mid, "packages/auth/index.rs").unwrap().content,
         ContentRef::Unavailable(antty::context::ContentUnavailable::NotCaptured),
-        "moved bytes from an unread source are unknown, not the earlier sample");
+        "moved bytes from an unread source are unknown, not the earlier sample"
+    );
     assert!(entry(&mid, "src/auth.rs").is_none(), "the move's edit and move apply in order");
     let feature = history::project(&model, &checkout, at("10:30:00"), Some(&feature_tree));
-    assert_eq!(entry(&feature, "packages/auth/index.rs").unwrap().content, ContentRef::RecordedText("feature-edited\n".into()));
+    assert_eq!(
+        entry(&feature, "packages/auth/index.rs").unwrap().content,
+        ContentRef::RecordedText("feature-edited\n".into())
+    );
     assert!(entry(&feature, "notes/scratch.md").is_some(), "dirty-only file present at 10:30");
     assert_eq!(entry(&feature, "config").unwrap().kind, PathKind::Directory, "committed typed shape kept");
     let later = history::project(&model, &checkout, at("10:36:00"), Some(&feature_tree));
@@ -1147,24 +1347,40 @@ fn phase4_fixture_projects_the_recorded_head_and_overlay_at_each_instant() {
     let transition = history::project(&model, &checkout, at("10:20:30"), None);
     assert_eq!(history::base_need(&model, &checkout, at("10:20:30")).1, BaseNeed::Unavailable);
     assert_eq!(transition.committed, BaseCoverage::Unavailable);
-    assert_eq!(transition.entries.iter().map(|e| e.rel.to_str().unwrap()).collect::<Vec<_>>(), ["src/auth.rs"],
-        "only paths evidenced inside the transition");
-    assert_eq!(entry(&transition, "src/auth.rs").unwrap().content,
+    assert_eq!(
+        transition.entries.iter().map(|e| e.rel.to_str().unwrap()).collect::<Vec<_>>(),
+        ["src/auth.rs"],
+        "only paths evidenced inside the transition"
+    );
+    assert_eq!(
+        entry(&transition, "src/auth.rs").unwrap().content,
         ContentRef::Unavailable(antty::context::ContentUnavailable::NotCaptured),
-        "the watcher read its bytes at 10:21:04, after the instant");
+        "the watcher read its bytes at 10:21:04, after the instant"
+    );
     let unobserved = history::project(&model, &checkout, at("10:45:00"), None);
-    assert!(unobserved.entries.is_empty() && unobserved.overlay == OverlayCoverage::Unknown, "no fallback to today's disk");
+    assert!(
+        unobserved.entries.is_empty() && unobserved.overlay == OverlayCoverage::Unknown,
+        "no fallback to today's disk"
+    );
     let early = history::project(&model, &checkout, at("09:45:00"), None);
     assert!(early.entries.is_empty());
 
     // A later live write changes neither historical content nor historical activity.
-    let mut late = model.events.iter().find(|e| e.rel == Path::new("src/auth.rs") && e.end == at("10:14:00")).unwrap().clone();
-    (late.start, late.end, late.detail) = (at("10:50:00"), at("10:50:01"), antty::model::EventDetail::Written { content: "live\n".into() });
+    let mut late =
+        model.events.iter().find(|e| e.rel == Path::new("src/auth.rs") && e.end == at("10:14:00")).unwrap().clone();
+    (late.start, late.end, late.detail) =
+        (at("10:50:00"), at("10:50:01"), antty::model::EventDetail::Written { content: "live\n".into() });
     late.content = None;
     model.push_event(late);
     let again = history::project(&model, &checkout, at("10:14:00"), Some(&main_tree));
     assert_eq!(again.entries, main.entries);
-    let cut = antty::projection::ActivityProjection::build(&model, &antty::projection::ActivityScope::All, Some(&checkout), Some(at("10:14:00")), 30);
+    let cut = antty::projection::ActivityProjection::build(
+        &model,
+        &antty::projection::ActivityScope::All,
+        Some(&checkout),
+        Some(at("10:14:00")),
+        30,
+    );
     assert!(cut.visible_events(&model).all(|(_, e)| e.end <= at("10:14:00")));
 
     let missing = Oid::parse(&"f".repeat(40)).unwrap();
@@ -1190,11 +1406,15 @@ fn phase4_nonchronological_commit_dates_never_choose_the_tree() {
     let checkout = CheckoutId(repo.clone());
     let mut model = Model::new(vec![repo.clone()]);
     let mut batch = ObservationBatch::new(checkout.clone(), 1);
-    for (sequence, commit, first_at, last_at) in [(1, &first, "10:00:00", "10:10:00"), (2, &second, "10:20:00", "10:30:00")] {
+    for (sequence, commit, first_at, last_at) in
+        [(1, &first, "10:00:00", "10:10:00"), (2, &second, "10:20:00", "10:30:00")]
+    {
         batch.contexts.push(CheckoutContext {
-            id: ContextId { observer: FIXTURE_OBSERVER, sequence }, checkout: checkout.clone(),
+            id: ContextId { observer: FIXTURE_OBSERVER, sequence },
+            checkout: checkout.clone(),
             head: HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: Some(commit.clone()) },
-            first_observed: utc(first_at), last_observed: utc(last_at),
+            first_observed: utc(first_at),
+            last_observed: utc(last_at),
         });
     }
     model.install_observation(&batch);
@@ -1208,10 +1428,20 @@ fn phase4_nonchronological_commit_dates_never_choose_the_tree() {
 // ---------------------------------------------------------------------------
 
 fn file_pair(
-    worker: &std::sync::mpsc::Sender<git::GitRequest>, rx: &Receiver<Msg>, root: &Path, rel: &str, source: git::FilePairSource, id: u64,
+    worker: &std::sync::mpsc::Sender<git::GitRequest>,
+    rx: &Receiver<Msg>,
+    root: &Path,
+    rel: &str,
+    source: git::FilePairSource,
+    id: u64,
 ) -> Result<std::sync::Arc<git::FilePair>, String> {
     let request = git::GitRequest::InspectFile {
-        request_id: id, checkout: CheckoutId(root.to_path_buf()), rel: rel.into(), source, nested: Vec::new(), watch: None,
+        request_id: id,
+        checkout: CheckoutId(root.to_path_buf()),
+        rel: rel.into(),
+        source,
+        nested: Vec::new(),
+        watch: None,
     };
     match query(worker, rx, request, id)? {
         git::GitAnswer::FilePair(pair) => Ok(pair),
@@ -1220,9 +1450,21 @@ fn file_pair(
 }
 
 fn file_history(
-    worker: &std::sync::mpsc::Sender<git::GitRequest>, rx: &Receiver<Msg>, root: &Path, rel: &str, anchor: Option<Oid>, skip: usize, id: u64,
+    worker: &std::sync::mpsc::Sender<git::GitRequest>,
+    rx: &Receiver<Msg>,
+    root: &Path,
+    rel: &str,
+    anchor: Option<Oid>,
+    skip: usize,
+    id: u64,
 ) -> std::sync::Arc<git::FileHistory> {
-    let request = git::GitRequest::FileHistory { request_id: id, checkout: CheckoutId(root.to_path_buf()), rel: rel.into(), anchor, skip };
+    let request = git::GitRequest::FileHistory {
+        request_id: id,
+        checkout: CheckoutId(root.to_path_buf()),
+        rel: rel.into(),
+        anchor,
+        skip,
+    };
     match query(worker, rx, request, id) {
         Ok(git::GitAnswer::FileHistory(page)) => page,
         other => panic!("history page expected: {:?}", other.err()),
@@ -1246,9 +1488,18 @@ fn file_review_head_work_pairs_are_typed_bounded_and_read_only() {
     let repo = tmp.0.join("repo");
     std::fs::create_dir_all(repo.join("real")).unwrap();
     git(&repo, &["init", "-q"]);
-    for (rel, body) in [("dirty.txt", "one\n"), ("same.txt", "same\n"), (".gitignore", "*.log\n"), ("tool.sh", "#!/bin/sh\n"),
-        ("cfg", "file\n"), ("real/inner.txt", "inner\n"), ("big.txt", "small\n"), ("a*b?.txt", "glob-1\n"),
-        ("axbz.txt", "sibling\n"), ("deleted.txt", "gone soon\n")] {
+    for (rel, body) in [
+        ("dirty.txt", "one\n"),
+        ("same.txt", "same\n"),
+        (".gitignore", "*.log\n"),
+        ("tool.sh", "#!/bin/sh\n"),
+        ("cfg", "file\n"),
+        ("real/inner.txt", "inner\n"),
+        ("big.txt", "small\n"),
+        ("a*b?.txt", "glob-1\n"),
+        ("axbz.txt", "sibling\n"),
+        ("deleted.txt", "gone soon\n"),
+    ] {
         std::fs::write(repo.join(rel), body).unwrap();
     }
     std::fs::write(repo.join("bin.dat"), [0u8, 1, 2]).unwrap();
@@ -1283,13 +1534,20 @@ fn file_review_head_work_pairs_are_typed_bounded_and_read_only() {
     };
     let dirty = pair("dirty.txt");
     assert_eq!(dirty.status, FileStatus::Changed(vec![DriftKind::Content]));
-    assert_eq!(dirty.endpoints[0], git::FileEndpoint::Head(HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: Some(head) }));
+    assert_eq!(
+        dirty.endpoints[0],
+        git::FileEndpoint::Head(HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: Some(head) })
+    );
     assert!(dirty.content.patch.as_deref().is_some_and(|p| p.contains("-one\n+two\n")));
     assert_eq!(pair("same.txt").status, FileStatus::Identical);
     let new = pair("new.txt");
     assert_eq!((new.status.clone(), text(&new.content.sides[1])), (FileStatus::Added, Some("untracked\n")));
     let ignored = pair("ignored.log");
-    assert_eq!(ignored.status, FileStatus::OutsideCapture("ignored or excluded"), "present but ignored is not a deletion");
+    assert_eq!(
+        ignored.status,
+        FileStatus::OutsideCapture("ignored or excluded"),
+        "present but ignored is not a deletion"
+    );
     assert_eq!(*ignored.content.sides[1], ContentState::Unavailable(ContentUnavailable::NotCaptured));
     let binary = pair("bin.dat");
     assert_eq!(binary.status, FileStatus::Changed(vec![DriftKind::Content]), "raw bytes decide, not a text hunk");
@@ -1301,7 +1559,11 @@ fn file_review_head_work_pairs_are_typed_bounded_and_read_only() {
     assert_eq!(replaced.entries[1].as_ref().map(|e| e.kind), Some(PathKind::Directory));
     let link = pair("link");
     assert_eq!(link.status, FileStatus::Changed(vec![DriftKind::Content]));
-    assert_eq!([text(&link.content.sides[0]), text(&link.content.sides[1])], [Some("same.txt"), Some("dirty.txt")], "targets, never followed");
+    assert_eq!(
+        [text(&link.content.sides[0]), text(&link.content.sides[1])],
+        [Some("same.txt"), Some("dirty.txt")],
+        "targets, never followed"
+    );
     assert_eq!(pair("real/inner.txt").status, FileStatus::Deleted, "no path through a symlinked ancestor");
     let big = pair("big.txt");
     assert_eq!(big.status, FileStatus::Changed(vec![DriftKind::UnknownContent]));
@@ -1312,7 +1574,10 @@ fn file_review_head_work_pairs_are_typed_bounded_and_read_only() {
     assert_eq!(pair("deleted.txt").status, FileStatus::Deleted);
 
     std::fs::write(repo.join("dirty.txt"), "three\n").unwrap();
-    assert!(dirty.content.patch.as_deref().is_some_and(|p| p.contains("+two\n") && !p.contains("three")), "the pair is immutable");
+    assert!(
+        dirty.content.patch.as_deref().is_some_and(|p| p.contains("+two\n") && !p.contains("three")),
+        "the pair is immutable"
+    );
     assert_eq!(repo_state(&repo), before, "queries leave HEAD, refs, index and objects untouched");
 }
 
@@ -1330,7 +1595,10 @@ fn file_review_unborn_detached_non_git_and_missing_objects() {
     git(&unborn, &["init", "-q"]);
     std::fs::write(unborn.join("x.txt"), "first\n").unwrap();
     let pair = file_pair(&worker, &rx, &unborn, "x.txt", HeadWork, 1).unwrap();
-    assert_eq!(pair.endpoints[0], git::FileEndpoint::Head(HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: None }));
+    assert_eq!(
+        pair.endpoints[0],
+        git::FileEndpoint::Head(HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: None })
+    );
     assert_eq!(pair.status, FileStatus::Added, "a verified unborn HEAD is an empty baseline");
     let history = file_history(&worker, &rx, &unborn, "x.txt", None, 0, 2);
     assert_eq!((history.anchor.clone(), history.commits.len()), (None, 0));
@@ -1420,24 +1688,39 @@ fn file_review_history_is_exact_path_from_one_anchor_with_actual_parents() {
     let tips = |oid: &Oid| page.commits.iter().find(|c| c.oid == *oid).unwrap().branches.clone();
     assert_eq!((tips(&m2), tips(&merge)), (vec!["m2".to_string()], Vec::new()), "local branch tips pointing there now");
 
-    let parents = match query(&worker, &rx, git::GitRequest::FileParents { request_id: 2, checkout: CheckoutId(repo.clone()), commit: merge.clone() }, 2) {
+    let parents = match query(
+        &worker,
+        &rx,
+        git::GitRequest::FileParents { request_id: 2, checkout: CheckoutId(repo.clone()), commit: merge.clone() },
+        2,
+    ) {
         Ok(git::GitAnswer::FileParents(parents)) => parents,
         _ => panic!("parents expected"),
     };
     assert_eq!(parents, vec![fifth.clone(), m2.clone()], "header order");
-    let first = file_pair(&worker, &rx, &repo, "f.txt", Commit { commit: merge.clone(), parent: Some(fifth) }, 3).unwrap();
+    let first =
+        file_pair(&worker, &rx, &repo, "f.txt", Commit { commit: merge.clone(), parent: Some(fifth) }, 3).unwrap();
     let other = file_pair(&worker, &rx, &repo, "f.txt", Commit { commit: merge.clone(), parent: Some(m2) }, 4).unwrap();
     assert_eq!([text(&first.content.sides[0]), text(&other.content.sides[0])], [Some("5\n"), Some("m2\n")]);
     assert_eq!(text(&first.content.sides[1]), Some("merged\n"));
     let added = file_pair(&worker, &rx, &repo, "f.txt", Commit { commit: root.clone(), parent: None }, 5).unwrap();
     assert_eq!((added.status.clone(), added.endpoints[0].clone()), (FileStatus::Added, git::FileEndpoint::BeforeRoot));
     assert!(added.content.patch.as_deref().is_some_and(|p| p.contains("+1\n")));
-    assert!(file_pair(&worker, &rx, &repo, "f.txt", Commit { commit: second, parent: None }, 6).is_err(), "only a verified root has no parent");
-    let deleted = file_pair(&worker, &rx, &repo, "d/x", Commit { commit: typed.clone(), parent: Some(below.clone()) }, 7).unwrap();
+    assert!(
+        file_pair(&worker, &rx, &repo, "f.txt", Commit { commit: second, parent: None }, 6).is_err(),
+        "only a verified root has no parent"
+    );
+    let deleted =
+        file_pair(&worker, &rx, &repo, "d/x", Commit { commit: typed.clone(), parent: Some(below.clone()) }, 7)
+            .unwrap();
     assert_eq!(deleted.status, FileStatus::Deleted);
 
     let d = file_history(&worker, &rx, &repo, "d", None, 0, 8);
-    assert_eq!(d.commits.iter().map(|c| c.oid.clone()).collect::<Vec<_>>(), vec![typed], "descendant-only commits are not file changes");
+    assert_eq!(
+        d.commits.iter().map(|c| c.oid.clone()).collect::<Vec<_>>(),
+        vec![typed],
+        "descendant-only commits are not file changes"
+    );
     let star = file_history(&worker, &rx, &repo, "a*b.txt", None, 0, 9);
     assert_eq!(star.commits.iter().map(|c| c.oid.clone()).collect::<Vec<_>>(), vec![glob], "the path is literal");
     let sub = file_history(&worker, &rx, &repo.join("sub"), "s.txt", None, 0, 10);
@@ -1477,11 +1760,24 @@ fn file_review_history_pages_from_a_fixed_anchor_and_shallow_parents_are_unavail
     let shallow = tmp.0.join("shallow");
     git(&tmp.0, &["clone", "-q", "--depth", "1", &format!("file://{}", repo.display()), shallow.to_str().unwrap()]);
     let head = oid(&shallow, "HEAD");
-    let parents = match query(&worker, &rx, git::GitRequest::FileParents { request_id: 3, checkout: CheckoutId(shallow.clone()), commit: head.clone() }, 3) {
+    let parents = match query(
+        &worker,
+        &rx,
+        git::GitRequest::FileParents { request_id: 3, checkout: CheckoutId(shallow.clone()), commit: head.clone() },
+        3,
+    ) {
         Ok(git::GitAnswer::FileParents(parents)) => parents,
         _ => panic!("parents expected"),
     };
     assert_eq!(parents.len(), 1, "the header names a parent the clone does not have");
-    let err = file_pair(&worker, &rx, &shallow, "p.txt", git::FilePairSource::Commit { commit: head, parent: Some(parents[0].clone()) }, 4).unwrap_err();
+    let err = file_pair(
+        &worker,
+        &rx,
+        &shallow,
+        "p.txt",
+        git::FilePairSource::Commit { commit: head, parent: Some(parents[0].clone()) },
+        4,
+    )
+    .unwrap_err();
     assert!(err.contains("unavailable"), "a missing parent is not a root: {err}");
 }

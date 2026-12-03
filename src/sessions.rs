@@ -7,9 +7,9 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use crate::context::ObservationBatch;
 use crate::footprint;
 use crate::model::{Model, ParticipantId, ParticipantKind, Session};
-use crate::context::ObservationBatch;
 
 /// Which agent harness wrote a session log, and so which on-disk format to read it with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

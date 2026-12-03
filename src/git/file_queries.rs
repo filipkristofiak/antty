@@ -2,7 +2,9 @@
 //! against one of its actual parents, and the commits reachable from one anchor that change it.
 //! Every path argument is a literal pathspec after `--`; nothing here writes to the repository.
 
-use super::compare_queries::{EntryStamp, comparison_blobs, entry_content, outside_capture, read_bytes, valid_relative};
+use super::compare_queries::{
+    EntryStamp, comparison_blobs, entry_content, outside_capture, read_bytes, valid_relative,
+};
 use super::*;
 use crate::compare::{self, FileStatus, PairContent, PathRelation, Side};
 
@@ -26,7 +28,9 @@ pub enum FilePairSource {
 pub enum FileEndpoint {
     /// HEAD as probed when the capture began (unborn: an empty baseline).
     Head(HeadState),
-    Work { captured_at: Ts },
+    Work {
+        captured_at: Ts,
+    },
     Commit(Oid),
     /// Nothing exists before a root commit.
     BeforeRoot,
@@ -69,14 +73,23 @@ fn path_git(root: &Path, args: &[&str], path: &Path) -> Result<Vec<u8>, String> 
     let mut all = Vec::with_capacity(args.len() + 1);
     all.push("--literal-pathspecs");
     all.extend_from_slice(args);
-    let out = git_command(root, &all).arg("--").arg(path.as_os_str()).output()
+    let out = git_command(root, &all)
+        .arg("--")
+        .arg(path.as_os_str())
+        .output()
         .map_err(|err| format!("Git {} unavailable: {err}", args[0]))?;
     if out.status.success() { Ok(out.stdout) } else { Err(git_error(args[0], &out)) }
 }
 
 /// The exact entry at `rel` in `commit`, from a path-limited listing. `Ok(None)` is verified
 /// absence; a missing object or failed lookup is an error.
-fn commit_entry(root: &Path, prefix: &Path, repo: &Path, commit: &Oid, rel: &Path) -> Result<Option<TreeEntry>, String> {
+fn commit_entry(
+    root: &Path,
+    prefix: &Path,
+    repo: &Path,
+    commit: &Oid,
+    rel: &Path,
+) -> Result<Option<TreeEntry>, String> {
     let listing = path_git(root, &["ls-tree", "-z", "--full-tree", commit.as_str()], &prefix.join(rel))?;
     Ok(parse_ls_tree(&listing, prefix, repo)?.into_iter().find(|entry| entry.rel == rel))
 }
@@ -115,7 +128,12 @@ fn path_state(root: &Path, rel: &Path, gitlinks: &HashSet<&Path>) -> Result<Path
         let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(PathState { parents, leaf: None }),
-            Err(err) => return Err(format!("Working tree unavailable at {}: {err}", crate::tree::display_name(rel.as_os_str()))),
+            Err(err) => {
+                return Err(format!(
+                    "Working tree unavailable at {}: {err}",
+                    crate::tree::display_name(rel.as_os_str())
+                ));
+            }
         };
         if i + 1 == parts.len() {
             return Ok(PathState { parents, leaf: Some(EntryStamp::read(&path, rel, &meta, gitlinks.contains(rel))?) });
@@ -140,7 +158,11 @@ fn listed(root: &Path, state: &GitState, rel: &Path) -> Result<bool, String> {
 /// A bounded capture of just `rel`, bracketed by HEAD/index, the path's metadata and the
 /// observer's receipts. Returns the opening probe (HEAD for side A) with the capture.
 fn capture_file(
-    checkout: &CheckoutId, rel: &Path, nested: &[PathBuf], watch: Option<&CaptureWatch>, during: impl FnOnce(),
+    checkout: &CheckoutId,
+    rel: &Path,
+    nested: &[PathBuf],
+    watch: Option<&CaptureWatch>,
+    during: impl FnOnce(),
 ) -> Result<(GitState, WorkingCapture, Option<&'static str>), String> {
     let root = &checkout.0;
     if !valid_relative(rel) {
@@ -168,10 +190,13 @@ fn capture_file(
     if let (None, Some(entry)) = (outside, &state.leaf) {
         let content = match entry.kind {
             PathKind::Directory => ContentRef::Unavailable(ContentUnavailable::NotRegular),
-            PathKind::Gitlink => entry.gitlink.clone().map_or_else(|| {
-                omitted += 1;
-                ContentRef::Unavailable(ContentUnavailable::NotCaptured)
-            }, ContentRef::Gitlink),
+            PathKind::Gitlink => entry.gitlink.clone().map_or_else(
+                || {
+                    omitted += 1;
+                    ContentRef::Unavailable(ContentUnavailable::NotCaptured)
+                },
+                ContentRef::Gitlink,
+            ),
             PathKind::Regular | PathKind::Symlink => {
                 let read = if entry.size > snapshot::MAX_SNAPSHOT_BYTES {
                     Err(ContentUnavailable::TooLarge)
@@ -193,23 +218,36 @@ fn capture_file(
         entries.push(TreeEntry { rel: rel.to_path_buf(), kind: entry.kind, mode: entry.mode, content });
     }
     let after = GitState::probe(root).map_err(|_| FILE_CHANGED)?;
-    if before != after || state != path_state(root, rel, &gitlinks).map_err(|_| FILE_CHANGED)? || watch_before != stamp() {
+    if before != after
+        || state != path_state(root, rel, &gitlinks).map_err(|_| FILE_CHANGED)?
+        || watch_before != stamp()
+    {
         return Err(FILE_CHANGED.into());
     }
-    let capture = WorkingCapture { id, checkout: checkout.clone(), started_at, finished_at: Utc::now(), entries, bytes, omitted };
+    let capture =
+        WorkingCapture { id, checkout: checkout.clone(), started_at, finished_at: Utc::now(), entries, bytes, omitted };
     Ok((before, capture, outside))
 }
 
 pub(super) fn inspect_file(
-    cache: &mut QueryCache, checkout: &CheckoutId, rel: &Path, source: FilePairSource, nested: &[PathBuf],
+    cache: &mut QueryCache,
+    checkout: &CheckoutId,
+    rel: &Path,
+    source: FilePairSource,
+    nested: &[PathBuf],
     watch: Option<&CaptureWatch>,
 ) -> Result<FilePair, String> {
     inspect(cache, checkout, rel, source, nested, watch, || {})
 }
 
 fn inspect(
-    cache: &mut QueryCache, checkout: &CheckoutId, rel: &Path, source: FilePairSource, nested: &[PathBuf],
-    watch: Option<&CaptureWatch>, during: impl FnOnce(),
+    cache: &mut QueryCache,
+    checkout: &CheckoutId,
+    rel: &Path,
+    source: FilePairSource,
+    nested: &[PathBuf],
+    watch: Option<&CaptureWatch>,
+    during: impl FnOnce(),
 ) -> Result<FilePair, String> {
     let root = &checkout.0;
     match source {
@@ -226,7 +264,8 @@ fn inspect(
                 HeadState::NonGit => return Err(NOT_GIT.into()),
             };
             let work = capture.entries.first().cloned();
-            let endpoints = [FileEndpoint::Head(state.head.clone()), FileEndpoint::Work { captured_at: capture.finished_at }];
+            let endpoints =
+                [FileEndpoint::Head(state.head.clone()), FileEndpoint::Work { captured_at: capture.finished_at }];
             pair(cache, root, rel, endpoints, [head, work], Some(&capture), outside)
         }
         FilePairSource::Commit { commit, parent } => {
@@ -245,15 +284,21 @@ fn inspect(
                 })?,
                 None => None,
             };
-            let endpoints = [parent.map_or(FileEndpoint::BeforeRoot, FileEndpoint::Commit), FileEndpoint::Commit(commit)];
+            let endpoints =
+                [parent.map_or(FileEndpoint::BeforeRoot, FileEndpoint::Commit), FileEndpoint::Commit(commit)];
             pair(cache, root, rel, endpoints, [before, after], None, None)
         }
     }
 }
 
 fn pair(
-    cache: &mut QueryCache, root: &Path, rel: &Path, endpoints: [FileEndpoint; 2], entries: [Option<TreeEntry>; 2],
-    capture: Option<&WorkingCapture>, outside: Option<&'static str>,
+    cache: &mut QueryCache,
+    root: &Path,
+    rel: &Path,
+    endpoints: [FileEndpoint; 2],
+    entries: [Option<TreeEntry>; 2],
+    capture: Option<&WorkingCapture>,
+    outside: Option<&'static str>,
 ) -> Result<FilePair, String> {
     let a = Side { entries: entries[0].as_slice(), capture: None };
     let b = Side { entries: entries[1].as_slice(), capture };
@@ -274,21 +319,50 @@ fn pair(
 }
 
 /// `count` path-history records from `skip`, reachable from `anchor` only, in topological order.
-fn history_records(root: &Path, rel: &Path, anchor: &Oid, skip: usize, count: usize) -> Result<Vec<FileCommit>, String> {
+fn history_records(
+    root: &Path,
+    rel: &Path,
+    anchor: &Oid,
+    skip: usize,
+    count: usize,
+) -> Result<Vec<FileCommit>, String> {
     let (skip, count) = (format!("--skip={skip}"), format!("--max-count={count}"));
-    let raw = path_git(root, &[
-        "log", "-z", "--no-color", "--no-show-signature", "--no-follow", "--clear-decorations",
-        "--decorate-refs=refs/heads/", "--format=%H%x00%ct%x00%s%x00%D", "--full-history", "--show-pulls", "--topo-order",
-        &skip, &count, "--end-of-options", anchor.as_str(),
-    ], rel)?;
+    let raw = path_git(
+        root,
+        &[
+            "log",
+            "-z",
+            "--no-color",
+            "--no-show-signature",
+            "--no-follow",
+            "--clear-decorations",
+            "--decorate-refs=refs/heads/",
+            "--format=%H%x00%ct%x00%s%x00%D",
+            "--full-history",
+            "--show-pulls",
+            "--topo-order",
+            &skip,
+            &count,
+            "--end-of-options",
+            anchor.as_str(),
+        ],
+        rel,
+    )?;
     let mut fields = raw.split(|b| *b == 0);
     let mut records = Vec::new();
     while let Some(oid) = fields.next().filter(|f| !f.is_empty()) {
         let oid = std::str::from_utf8(oid).ok().and_then(Oid::parse).ok_or("malformed Git history record")?;
-        let (Some(time), Some(subject), Some(refs)) = (fields.next(), fields.next(), fields.next()) else { return Err("malformed Git history record".into()) };
-        let committed = std::str::from_utf8(time).ok().and_then(|t| t.parse().ok()).and_then(|secs| Ts::from_timestamp(secs, 0));
-        let branches = String::from_utf8_lossy(refs).split(", ").filter(|r| !r.is_empty())
-            .map(|r| r.strip_prefix("HEAD -> ").unwrap_or(r).to_owned()).filter(|r| r != "HEAD").collect();
+        let (Some(time), Some(subject), Some(refs)) = (fields.next(), fields.next(), fields.next()) else {
+            return Err("malformed Git history record".into());
+        };
+        let committed =
+            std::str::from_utf8(time).ok().and_then(|t| t.parse().ok()).and_then(|secs| Ts::from_timestamp(secs, 0));
+        let branches = String::from_utf8_lossy(refs)
+            .split(", ")
+            .filter(|r| !r.is_empty())
+            .map(|r| r.strip_prefix("HEAD -> ").unwrap_or(r).to_owned())
+            .filter(|r| r != "HEAD")
+            .collect();
         records.push(FileCommit { oid, subject: String::from_utf8_lossy(subject).into_owned(), committed, branches });
     }
     Ok(records)
@@ -304,10 +378,15 @@ pub fn checkout_head(root: &Path) -> Result<HeadState, String> {
 /// Changes only below a directory at that path (on both sides) are not file changes; an
 /// unreadable side keeps the commit, since it cannot be shown to be descendant-only.
 fn changes_entry(
-    root: &Path, prefix: &Path, repo: &Path, rel: &Path, commit: &Oid,
+    root: &Path,
+    prefix: &Path,
+    repo: &Path,
+    rel: &Path,
+    commit: &Oid,
     entries: &mut HashMap<Oid, Result<Option<TreeEntry>, String>>,
 ) -> Result<bool, String> {
-    let mut entry = |oid: &Oid| entries.entry(oid.clone()).or_insert_with(|| commit_entry(root, prefix, repo, oid, rel)).clone();
+    let mut entry =
+        |oid: &Oid| entries.entry(oid.clone()).or_insert_with(|| commit_entry(root, prefix, repo, oid, rel)).clone();
     let Ok(own) = entry(commit) else { return Ok(true) };
     let file = |e: &Option<TreeEntry>| e.as_ref().is_some_and(|e| e.kind != PathKind::Directory);
     let parents = commit_parents(root, commit)?;
@@ -389,10 +468,25 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) {
-        let out = Command::new("git").current_dir(dir)
-            .args(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main",
-                "-c", "user.name=antty", "-c", "user.email=antty@example.invalid"])
-            .args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "user.name=antty",
+                "-c",
+                "user.email=antty@example.invalid",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 

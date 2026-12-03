@@ -10,7 +10,9 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use serde_json::Value;
 
 use crate::context::{ContentFacts, ContentState, TimeEvidence};
-use crate::model::{EventDetail, Model, ParticipantId, ParticipantKind, Pending, Prompt, Scope, Session, TouchKind, TouchSource, Ts};
+use crate::model::{
+    EventDetail, Model, ParticipantId, ParticipantKind, Pending, Prompt, Scope, Session, TouchKind, TouchSource, Ts,
+};
 use crate::parse::{
     TranscriptOp, entry_time, full_text, interval_evidence, locate, locating_cwd, mcp_label, push_mcp_event,
     push_raw_interval, recorded_cwd, remember_entry, split_mcp_name, timestamp, write_detail,
@@ -365,9 +367,9 @@ fn ingest_tool_result(
     };
     let original = tur_str("originalFile");
     let before = || {
-        original.map(|text| full_text(Some(text))).or_else(|| {
-            (tur_str("type") == Some("create")).then_some(ContentState::Absent)
-        })
+        original
+            .map(|text| full_text(Some(text)))
+            .or_else(|| (tur_str("type") == Some("create")).then_some(ContentState::Absent))
     };
     let write = |rel, scope, tool, after| {
         let diff = patch_text(tur.and_then(|t| t.get("structuredPatch")));
@@ -534,7 +536,10 @@ mod tests {
         }
         assert_eq!(
             e.content,
-            Some(ContentFacts { before: Some(ContentState::Text("old\n".into())), after: ContentState::Text("new\n".into()) })
+            Some(ContentFacts {
+                before: Some(ContentState::Text("old\n".into())),
+                after: ContentState::Text("new\n".into())
+            })
         );
 
         assert_eq!(model.tool_windows.len(), 1);

@@ -53,12 +53,15 @@ pub fn visible_activity(model: &Model, projection: &crate::projection::ActivityP
                 .map(|s| (s.start.timestamp().min(s.end.timestamp()), s.start.timestamp().max(s.end.timestamp()))),
         );
         activity.extend(
-            model.prompts.iter().enumerate().filter(|(i, p)| projection.prompt(*i) && model.session_visible(p.session)).map(
-                |(_, p)| {
+            model
+                .prompts
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| projection.prompt(*i) && model.session_visible(p.session))
+                .map(|(_, p)| {
                     let at = p.at.timestamp();
                     (at, at)
-                },
-            ),
+                }),
         );
     }
     activity.sort_unstable();

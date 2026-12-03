@@ -17,7 +17,9 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap};
 
-use super::compare::{PairCursor, PairText, ellipsis, kind, path_name, render_text, safe, selection, text_len, variant_title};
+use super::compare::{
+    PairCursor, PairText, ellipsis, kind, path_name, render_text, safe, selection, text_len, variant_title,
+};
 use super::{AppRef, Mode};
 
 pub const NOT_A_FILE: &str = "Select a file under FILES to compare";
@@ -63,9 +65,16 @@ impl ObsKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewSource {
     Working,
-    Pinned { label: String, commit: Oid },
+    Pinned {
+        label: String,
+        commit: Oid,
+    },
     /// `:history`: the instant, the commit it needs and the context recorded there.
-    Historical { at: Ts, head: BaseNeed, context: EventContext },
+    Historical {
+        at: Ts,
+        head: BaseNeed,
+        context: EventContext,
+    },
 }
 
 /// The working checkout's live HEAD, read once when the checkout is chosen.
@@ -107,7 +116,14 @@ pub struct Recorded {
 }
 
 impl Recorded {
-    pub fn collect(model: &Model, projection: &ActivityProjection, tree: &Tree, origin: &NodeKey, root: usize, rel: &std::path::Path) -> Self {
+    pub fn collect(
+        model: &Model,
+        projection: &ActivityProjection,
+        tree: &Tree,
+        origin: &NodeKey,
+        root: usize,
+        rel: &std::path::Path,
+    ) -> Self {
         let mut recorded = Self { revision: model.revision, ..Self::default() };
         let Some(leaf) = tree.find_by_key(origin) else { return recorded };
         for &i in &tree.nodes[leaf].events {
@@ -274,15 +290,31 @@ fn pair_text(pair: &FilePair) -> PairText<'_> {
 }
 
 pub enum Page {
-    Checkouts { choices: Vec<CheckoutChoice>, selected: usize },
-    Actions { selected: usize },
+    Checkouts {
+        choices: Vec<CheckoutChoice>,
+        selected: usize,
+    },
+    Actions {
+        selected: usize,
+    },
     /// Groups of recorded writes; `selected` is the chosen group's lead record.
-    Recorded { cursor: usize, selected: Option<ObsKey> },
+    Recorded {
+        cursor: usize,
+        selected: Option<ObsKey>,
+    },
     /// The records one tool call left on the path, found again by the group's `lead`.
-    Call { lead: ObsKey, cursor: usize, selected: Option<ObsKey> },
-    Patch(RecordedPatch),
+    Call {
+        lead: ObsKey,
+        cursor: usize,
+        selected: Option<ObsKey>,
+    },
+    Patch(Box<RecordedPatch>),
     Commits(CommitList),
-    Parents { commit: FileCommit, parents: Vec<Oid>, selected: usize },
+    Parents {
+        commit: FileCommit,
+        parents: Vec<Oid>,
+        selected: usize,
+    },
     Pair(PairPage),
 }
 
@@ -355,8 +387,12 @@ fn short(oid: &Oid) -> &str {
 /// `HEAD main @ fd8da43`, or what stands in for it.
 fn head_label(head: &HeadState) -> String {
     match head {
-        HeadState::Symbolic { full_ref, commit: Some(c) } => format!("HEAD {} @ {}", super::history::display_ref(full_ref), short(c)),
-        HeadState::Symbolic { full_ref, commit: None } => format!("unborn HEAD {}", super::history::display_ref(full_ref)),
+        HeadState::Symbolic { full_ref, commit: Some(c) } => {
+            format!("HEAD {} @ {}", super::history::display_ref(full_ref), short(c))
+        }
+        HeadState::Symbolic { full_ref, commit: None } => {
+            format!("unborn HEAD {}", super::history::display_ref(full_ref))
+        }
         HeadState::Detached(c) => format!("detached HEAD @ {}", short(c)),
         HeadState::NonGit => "not a Git checkout".into(),
     }
@@ -383,7 +419,9 @@ fn facts(app: &AppRef, review: &FileReview) -> Option<String> {
         ReviewSource::Pinned { label, commit } => format!("pinned tree {} @ {}", safe(label), short(commit)),
         ReviewSource::Historical { at, context, .. } => {
             let head = match context {
-                EventContext::Observed(id) => app.model.context_history.contexts.get(id).map(|c| format!("recorded {}", head_label(&c.head))),
+                EventContext::Observed(id) => {
+                    app.model.context_history.contexts.get(id).map(|c| format!("recorded {}", head_label(&c.head)))
+                }
                 _ => None,
             };
             format!("history at {} · {}", date_time(*at), head.as_deref().unwrap_or("no recorded HEAD"))
@@ -406,7 +444,11 @@ fn view_label(app: &AppRef) -> String {
     let model = app.model;
     let sessions = match model.session_filter.len() {
         0 => "all sessions".to_owned(),
-        1 => model.session_filter.iter().next().and_then(|&s| model.sessions.get(s))
+        1 => model
+            .session_filter
+            .iter()
+            .next()
+            .and_then(|&s| model.sessions.get(s))
             .filter(|s| !s.title.is_empty())
             .map_or_else(|| "1 session".to_owned(), |s| format!("session {}", safe(&s.title))),
         n => format!("{n} of {} sessions", model.sessions.len()),
@@ -432,7 +474,9 @@ fn history_anchor(source: &ReviewSource) -> Result<String, &'static str> {
     match source {
         ReviewSource::Working => Ok("HEAD".into()),
         ReviewSource::Pinned { label, commit } => Ok(format!("{} @ {}", safe(label), short(commit))),
-        ReviewSource::Historical { head: BaseNeed::Commit(commit), .. } => Ok(format!("recorded HEAD @ {}", short(commit))),
+        ReviewSource::Historical { head: BaseNeed::Commit(commit), .. } => {
+            Ok(format!("recorded HEAD @ {}", short(commit)))
+        }
         ReviewSource::Historical { head: BaseNeed::Unborn, .. } => Err("No commits yet"),
         ReviewSource::Historical { head: BaseNeed::Unavailable, .. } => Err("No recorded HEAD at this instant"),
     }
@@ -441,13 +485,24 @@ fn history_anchor(source: &ReviewSource) -> Result<String, &'static str> {
 /// The recorded writes in units that mean what they say: a tool call is one change however
 /// many records it left; a watcher receipt is not an edit by anyone in particular.
 fn write_summary(recorded: &Recorded) -> Vec<String> {
-    [(recorded.calls, "tool call", "tool calls"), (recorded.watcher, "watcher change", "watcher changes"), (recorded.other, "other record", "other records")]
-        .into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many })).collect()
+    [
+        (recorded.calls, "tool call", "tool calls"),
+        (recorded.watcher, "watcher change", "watcher changes"),
+        (recorded.other, "other record", "other records"),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many }))
+    .collect()
 }
 
 fn recorded_summary(recorded: &Recorded) -> String {
     if recorded.writes.is_empty() {
-        return if recorded.reads.is_empty() { "No recorded activity in this scope".into() } else { "Read only in this scope · no recorded edit".into() };
+        return if recorded.reads.is_empty() {
+            "No recorded activity in this scope".into()
+        } else {
+            "Read only in this scope · no recorded edit".into()
+        };
     }
     let mut parts = write_summary(recorded);
     let reads = recorded.reads.len();
@@ -479,11 +534,21 @@ enum Attribution {
 /// window names no author, even when grouped under `you`, and says why.
 fn author(model: &Model, e: &FileEvent) -> (String, Attribution) {
     match (e.observation.as_ref().map(|o| o.attribution), &e.source) {
-        (Some(AttributionEvidence::WindowMatched), _) => (safe(&model.participants[e.who.0].label), Attribution::Window),
-        (Some(AttributionEvidence::TransitionUncertain), _) => ("author uncertain (checkout was switching)".into(), Attribution::None),
-        (Some(AttributionEvidence::PossibleDuplicate), _) => ("author uncertain (possible duplicate)".into(), Attribution::None),
-        (Some(AttributionEvidence::AuthorUnavailable), _) => ("author unavailable (log missing)".into(), Attribution::None),
-        (Some(AttributionEvidence::Unattributed) | None, TouchSource::Watcher) => ("unattributed watcher change".into(), Attribution::None),
+        (Some(AttributionEvidence::WindowMatched), _) => {
+            (safe(&model.participants[e.who.0].label), Attribution::Window)
+        }
+        (Some(AttributionEvidence::TransitionUncertain), _) => {
+            ("author uncertain (checkout was switching)".into(), Attribution::None)
+        }
+        (Some(AttributionEvidence::PossibleDuplicate), _) => {
+            ("author uncertain (possible duplicate)".into(), Attribution::None)
+        }
+        (Some(AttributionEvidence::AuthorUnavailable), _) => {
+            ("author unavailable (log missing)".into(), Attribution::None)
+        }
+        (Some(AttributionEvidence::Unattributed) | None, TouchSource::Watcher) => {
+            ("unattributed watcher change".into(), Attribution::None)
+        }
         _ => (safe(super::detail::author_label(model, e)), Attribution::Direct),
     }
 }
@@ -596,8 +661,17 @@ pub fn event_parts(app: &AppRef, i: usize) -> EventParts {
         .map(antty::sessions::Harness::label);
     let local = e.end.with_timezone(&chrono::Local);
     EventParts {
-        time, action, day: local.format("%Y-%m-%d").to_string(), zone: local.format("UTC%:z").to_string(),
-        author, attribution, harness, session: session_title(app.model, e), call: e.tool_call_id.as_deref().map(safe), branch, intent,
+        time,
+        action,
+        day: local.format("%Y-%m-%d").to_string(),
+        zone: local.format("UTC%:z").to_string(),
+        author,
+        attribution,
+        harness,
+        session: session_title(app.model, e),
+        call: e.tool_call_id.as_deref().map(safe),
+        branch,
+        intent,
     }
 }
 
@@ -605,10 +679,14 @@ pub fn event_parts(app: &AppRef, i: usize) -> EventParts {
 /// observation, or the transcript's tool call and log file.
 fn identity(key: &ObsKey) -> String {
     match key {
-        ObsKey::Observation { observer, seq } => format!("watcher observation {} #{seq}", &observer.simple().to_string()[..8]),
+        ObsKey::Observation { observer, seq } => {
+            format!("watcher observation {} #{seq}", &observer.simple().to_string()[..8])
+        }
         ObsKey::Transcript { log, call, .. } => {
             let call = call.as_ref().map_or_else(|| "no tool call id".to_owned(), |c| format!("tool call {}", safe(c)));
-            let log = log.as_ref().map_or_else(|| "log unknown".to_owned(), |l| format!("log {}", safe(&l.display().to_string())));
+            let log = log
+                .as_ref()
+                .map_or_else(|| "log unknown".to_owned(), |l| format!("log {}", safe(&l.display().to_string())));
             format!("{call} · {log}")
         }
     }
@@ -620,7 +698,9 @@ fn identity(key: &ObsKey) -> String {
 fn group_list_row(app: &AppRef, recorded: &Recorded, group: &[usize], dated: bool, width: usize) -> ListRow {
     use unicode_width::UnicodeWidthStr;
     let parts = event_parts(app, recorded.writes[group[0]]);
-    let action = if group.len() == 1 { parts.action.clone() } else {
+    let action = if group.len() == 1 {
+        parts.action.clone()
+    } else {
         let mut kinds: Vec<String> = Vec::new();
         for &pos in group {
             let kind = super::detail::event_kind_label(&app.model.events[recorded.writes[pos]]).into_owned();
@@ -634,7 +714,11 @@ fn group_list_row(app: &AppRef, recorded: &Recorded, group: &[usize], dated: boo
     let what = format!("{day}{}  {action}", parts.time);
     let who = parts.who();
     let whole = format!("{what}  {who}");
-    if whole.width() <= width { ListRow::line(whole) } else { ListRow { text: what, note: Some(who), enabled: true, plain: false } }
+    if whole.width() <= width {
+        ListRow::line(whole)
+    } else {
+        ListRow { text: what, note: Some(who), enabled: true, plain: false }
+    }
 }
 
 /// The write a call page's `lead` names, and its group.
@@ -669,7 +753,9 @@ fn page_crumb(review: &FileReview, page: &Page) -> Option<String> {
         Page::Checkouts { .. } | Page::Actions { .. } => return None,
         Page::Recorded { .. } => "Recorded changes".into(),
         Page::Call { lead, .. } => match (call_group(&review.recorded, lead), lead) {
-            (Some(group), ObsKey::Transcript { call: Some(call), .. }) => format!("{} ({} records)", safe(call), group.len()),
+            (Some(group), ObsKey::Transcript { call: Some(call), .. }) => {
+                format!("{} ({} records)", safe(call), group.len())
+            }
             _ => "tool call".into(),
         },
         Page::Patch(patch) => patch.crumb.clone(),
@@ -698,7 +784,13 @@ fn answer_state(review: &FileReview, rows: &[ActionRow], lens: usize) -> String 
     }
     let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
     match (lens, pages.first()) {
-        (0, _) if review.recorded.writes.is_empty() => if review.recorded.reads.is_empty() { "none".into() } else { "reads only".into() },
+        (0, _) if review.recorded.writes.is_empty() => {
+            if review.recorded.reads.is_empty() {
+                "none".into()
+            } else {
+                "reads only".into()
+            }
+        }
         (0, _) => plural(review.recorded.groups.len(), "change"),
         (_, None) => "not read".into(),
         (_, Some(Page::Pair(pair))) => match &pair.result {
@@ -715,7 +807,9 @@ fn answer_state(review: &FileReview, rows: &[ActionRow], lens: usize) -> String 
                     FileStatus::OutsideCapture(_) => "not captured",
                 };
                 match &found.endpoints[1] {
-                    FileEndpoint::Work { captured_at } => format!("{verdict} {}", captured_at.with_timezone(&chrono::Local).format("%H:%M")),
+                    FileEndpoint::Work { captured_at } => {
+                        format!("{verdict} {}", captured_at.with_timezone(&chrono::Local).format("%H:%M"))
+                    }
                     _ => verdict.into(),
                 }
             }
@@ -737,20 +831,25 @@ fn answer_line(review: &FileReview, width: usize) -> Line<'static> {
     let rows = action_rows(review);
     let states: Vec<String> = (0..3).map(|lens| answer_state(review, &rows, lens)).collect();
     let entries = |short: bool, stated: bool| -> Vec<String> {
-        (0..3).map(|lens| {
-            let label = if short { ANSWERS[lens].1 } else { ANSWERS[lens].0 };
-            let state = &states[lens];
-            let text = match (stated || review.active == Some(lens), state.starts_with('›')) {
-                (false, _) => format!("{} {label}", lens + 1),
-                (true, true) => format!("{} {label} {state}", lens + 1),
-                (true, false) => format!("{} {label} · {state}", lens + 1),
-            };
-            if review.active == Some(lens) { format!("[{text}]") } else { format!(" {text} ") }
-        }).collect()
+        (0..3)
+            .map(|lens| {
+                let label = if short { ANSWERS[lens].1 } else { ANSWERS[lens].0 };
+                let state = &states[lens];
+                let text = match (stated || review.active == Some(lens), state.starts_with('›')) {
+                    (false, _) => format!("{} {label}", lens + 1),
+                    (true, true) => format!("{} {label} {state}", lens + 1),
+                    (true, false) => format!("{} {label} · {state}", lens + 1),
+                };
+                if review.active == Some(lens) { format!("[{text}]") } else { format!(" {text} ") }
+            })
+            .collect()
     };
     let fits = |entries: &[String]| entries.iter().map(|e| e.width()).sum::<usize>() + 2 * (entries.len() - 1) <= width;
-    let chosen = [(false, true), (true, true), (true, false)].into_iter().map(|(short, stated)| entries(short, stated))
-        .find(|candidate| fits(candidate)).unwrap_or_else(|| entries(true, false));
+    let chosen = [(false, true), (true, true), (true, false)]
+        .into_iter()
+        .map(|(short, stated)| entries(short, stated))
+        .find(|candidate| fits(candidate))
+        .unwrap_or_else(|| entries(true, false));
     let mut spans = Vec::with_capacity(5);
     for (lens, entry) in chosen.into_iter().enumerate() {
         if lens > 0 {
@@ -788,7 +887,13 @@ const SELECTED_WIDTH: usize = 22;
 const GIT_STRIP_MIN_WIDTH: usize = 113 - 2;
 /// Every glyph the strip can draw besides `▲`, in legend order. `○` and `░` keep the
 /// timeline's `?` for an unassigned branch: here the question is the author.
-const GLYPHS: [(char, &str); 5] = [('█', "edit"), ('○', "author unknown"), ('░', "checkout switching"), ('r', "read, counted only"), ('+', "several records")];
+const GLYPHS: [(char, &str); 5] = [
+    ('█', "edit"),
+    ('○', "author unknown"),
+    ('░', "checkout switching"),
+    ('r', "read, counted only"),
+    ('+', "several records"),
+];
 
 /// One recorded event as the strip draws it, independent of the model so an open patch can
 /// keep its strip exactly as it opened, lane colour included.
@@ -808,19 +913,29 @@ pub struct Mark {
 /// selected one.
 pub fn strip_marks(app: &AppRef, review: &FileReview, marked: Option<usize>) -> Vec<Mark> {
     let recorded = &review.recorded;
-    recorded.writes.iter().chain(&recorded.reads).map(|&i| {
-        let e = &app.model.events[i];
-        let glyph = match (e.kind, author(app.model, e).1) {
-            (TouchKind::Read, _) => (1, 'r'),
-            (TouchKind::Write, Attribution::None)
-                if e.observation.as_ref().is_some_and(|o| o.attribution == AttributionEvidence::TransitionUncertain) => (2, '░'),
-            (TouchKind::Write, Attribution::None) => (2, '○'),
-            (TouchKind::Write, _) => (3, '█'),
-        };
-        let change = e.tool_call_id.clone().map(|call| (e.who.0, call));
-        let hue = event_branch(app, i).map(|branch| branch_hue(app, review, &branch));
-        Mark { end: e.end, glyph, change, hue, marked: Some(i) == marked }
-    }).collect()
+    recorded
+        .writes
+        .iter()
+        .chain(&recorded.reads)
+        .map(|&i| {
+            let e = &app.model.events[i];
+            let glyph = match (e.kind, author(app.model, e).1) {
+                (TouchKind::Read, _) => (1, 'r'),
+                (TouchKind::Write, Attribution::None)
+                    if e.observation
+                        .as_ref()
+                        .is_some_and(|o| o.attribution == AttributionEvidence::TransitionUncertain) =>
+                {
+                    (2, '░')
+                }
+                (TouchKind::Write, Attribution::None) => (2, '○'),
+                (TouchKind::Write, _) => (3, '█'),
+            };
+            let change = e.tool_call_id.clone().map(|call| (e.who.0, call));
+            let hue = event_branch(app, i).map(|branch| branch_hue(app, review, &branch));
+            Mark { end: e.end, glyph, change, hue, marked: Some(i) == marked }
+        })
+        .collect()
 }
 
 /// The name of the branch an event was observed on, when that is known.
@@ -842,7 +957,11 @@ fn branch_hue(app: &AppRef, review: &FileReview, name: &str) -> Color {
 fn paint(app: &AppRef, review: &FileReview, text: &str, base: Style) -> Line<'static> {
     let mut spans = Vec::new();
     let mut rest = text;
-    while let Some((at, marker)) = ["branch ", "HEAD ", "branches: "].into_iter().filter_map(|m| rest.find(m).map(|at| (at, m))).min_by_key(|&(at, _)| at) {
+    while let Some((at, marker)) = ["branch ", "HEAD ", "branches: "]
+        .into_iter()
+        .filter_map(|m| rest.find(m).map(|at| (at, m)))
+        .min_by_key(|&(at, _)| at)
+    {
         let start = at + marker.len();
         spans.push(Span::styled(rest[..start].to_owned(), base));
         rest = &rest[start..];
@@ -850,7 +969,10 @@ fn paint(app: &AppRef, review: &FileReview, text: &str, base: Style) -> Line<'st
             let end = rest.find([' ', ',', ')']).unwrap_or(rest.len());
             let name = &rest[..end];
             let branch = !name.is_empty() && (marker != "HEAD " || rest[end..].starts_with(" @ "));
-            spans.push(Span::styled(name.to_owned(), if branch { base.fg(branch_hue(app, review, name)) } else { base }));
+            spans.push(Span::styled(
+                name.to_owned(),
+                if branch { base.fg(branch_hue(app, review, name)) } else { base },
+            ));
             rest = &rest[end..];
             match rest.strip_prefix(", ") {
                 Some(next) if marker == "branches: " => {
@@ -872,14 +994,26 @@ fn paint(app: &AppRef, review: &FileReview, text: &str, base: Style) -> Line<'st
 /// and selected event, and explains only glyphs the strip shows; the plot's width never depends
 /// on it. Glyphs carry every meaning; `faded` dims the strip, without a legend, on pages whose
 /// answer comes from Git, and drops it below `GIT_STRIP_MIN_WIDTH`.
-fn strip(marks: &[Mark], range: Option<(Ts, Ts)>, label: &str, selected: Option<String>, news: Option<String>, faded: bool, width: usize) -> Vec<Line<'static>> {
+fn strip(
+    marks: &[Mark],
+    range: Option<(Ts, Ts)>,
+    label: &str,
+    selected: Option<String>,
+    news: Option<String>,
+    faded: bool,
+    width: usize,
+) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthStr;
     let style = if faded { Style::default().fg(Color::DarkGray) } else { Style::default() };
     if faded && width < GIT_STRIP_MIN_WIDTH {
         return Vec::new();
     }
     let Some((first, last)) = range else {
-        return if faded { Vec::new() } else { vec![Line::styled(ellipsis(&format!("{label}  no recorded activity in this view"), width), style)] };
+        return if faded {
+            Vec::new()
+        } else {
+            vec![Line::styled(ellipsis(&format!("{label}  no recorded activity in this view"), width), style)]
+        };
     };
     let (from_day, to_day) = (first.with_timezone(&chrono::Local), last.with_timezone(&chrono::Local));
     let dates = if from_day.date_naive() == to_day.date_naive() {
@@ -893,8 +1027,10 @@ fn strip(marks: &[Mark], range: Option<(Ts, Ts)>, label: &str, selected: Option<
     let hm = |t: Ts| t.with_timezone(&chrono::Local).format("%H:%M").to_string();
     // Narrow: the dates ride on the plot line, so the legend line has room for every glyph.
     let tail = if inline { 3 + reserved } else { 3 + dates.width() };
-    let room = |from: &str, to: &str| width.saturating_sub(STRIP_LABEL.len() + 2 + from.width() + 1 + 1 + to.width() + tail);
-    let (from, to) = [(super::history::hms(first), super::history::hms(last)), (hm(first), hm(last))].into_iter()
+    let room =
+        |from: &str, to: &str| width.saturating_sub(STRIP_LABEL.len() + 2 + from.width() + 1 + 1 + to.width() + tail);
+    let (from, to) = [(super::history::hms(first), super::history::hms(last)), (hm(first), hm(last))]
+        .into_iter()
         .find(|(from, to)| room(from, to) >= MIN_CELLS)
         .unwrap_or_else(|| (hm(first), hm(last)));
     let cells = room(&from, &to);
@@ -902,12 +1038,17 @@ fn strip(marks: &[Mark], range: Option<(Ts, Ts)>, label: &str, selected: Option<
         return vec![Line::styled(ellipsis(&format!("{label}  {from}–{to}"), width), style)];
     }
     let span = (last - first).num_milliseconds();
-    let column = |t: Ts| if span == 0 { cells / 2 } else {
-        (((t - first).num_milliseconds() as f64 / span as f64) * (cells - 1) as f64).round() as usize
+    let column = |t: Ts| {
+        if span == 0 {
+            cells / 2
+        } else {
+            (((t - first).num_milliseconds() as f64 / span as f64) * (cells - 1) as f64).round() as usize
+        }
     };
     // Per cell: the changes there (records of one tool call are one change), the strongest
     // mark, and whether the selected one is there.
-    let mut row: Vec<(Vec<Option<(usize, &str)>>, Option<&Mark>, bool)> = vec![(Vec::new(), None, false); cells];
+    type Cell<'a> = (Vec<Option<(usize, &'a str)>>, Option<&'a Mark>, bool);
+    let mut row: Vec<Cell> = vec![(Vec::new(), None, false); cells];
     for mark in marks.iter().filter(|mark| (first..=last).contains(&mark.end)) {
         let cell = &mut row[column(mark.end).min(cells - 1)];
         let change = mark.change.as_ref().map(|(who, call)| (*who, call.as_str()));
@@ -938,8 +1079,14 @@ fn strip(marks: &[Mark], range: Option<(Ts, Ts)>, label: &str, selected: Option<
         Span::styled(glyph.to_string(), hue.map_or(style, |hue| Style::default().fg(hue)))
     }));
     // `▲` is explained only when something is selected.
-    let mut legend: Vec<String> = selected.filter(|_| shown.contains('▲')).map(|s| ellipsis(&format!("▲ {s}"), SELECTED_WIDTH)).into_iter().collect();
-    legend.extend(GLYPHS.iter().filter(|(glyph, _)| shown.contains(*glyph)).map(|(glyph, name)| format!("{glyph} {name}")));
+    let mut legend: Vec<String> = selected
+        .filter(|_| shown.contains('▲'))
+        .map(|s| ellipsis(&format!("▲ {s}"), SELECTED_WIDTH))
+        .into_iter()
+        .collect();
+    legend.extend(
+        GLYPHS.iter().filter(|(glyph, _)| shown.contains(*glyph)).map(|(glyph, name)| format!("{glyph} {name}")),
+    );
     let dim = Style::default().fg(Color::DarkGray);
     let news = news.filter(|_| !faded).map(|news| Span::styled(format!("{news} · "), Style::default()));
     if inline {
@@ -967,7 +1114,9 @@ fn strip(marks: &[Mark], range: Option<(Ts, Ts)>, label: &str, selected: Option<
 fn marked_event(review: &FileReview) -> Option<usize> {
     let recorded = &review.recorded;
     match review.pages.last()? {
-        Page::Recorded { cursor, selected: Some(_) } => recorded.groups.get(*cursor).map(|group| recorded.writes[group[0]]),
+        Page::Recorded { cursor, selected: Some(_) } => {
+            recorded.groups.get(*cursor).map(|group| recorded.writes[group[0]])
+        }
         Page::Call { selected: Some(key), .. } => recorded.find(key).map(|pos| recorded.writes[pos]),
         _ => None,
     }
@@ -995,13 +1144,18 @@ pub fn status_text(pair: &FilePair) -> String {
         FileStatus::OutsideCapture(why) => format!("present on disk but outside the capture ({why}) · not a deletion"),
         FileStatus::Changed(changes) => {
             let [a, b] = [pair.entries[0].as_ref(), pair.entries[1].as_ref()];
-            changes.iter().map(|change| match (change, a, b) {
-                (DriftKind::Content, ..) => "content changed".into(),
-                (DriftKind::Mode, Some(a), Some(b)) => format!("mode {:06o} → {:06o}", a.mode, b.mode),
-                (DriftKind::Type, Some(a), Some(b)) => format!("{} → {}", kind(a), kind(b)),
-                (DriftKind::UnknownContent, ..) => "content unknown".into(),
-                _ => String::new(),
-            }).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+            changes
+                .iter()
+                .map(|change| match (change, a, b) {
+                    (DriftKind::Content, ..) => "content changed".into(),
+                    (DriftKind::Mode, Some(a), Some(b)) => format!("mode {:06o} → {:06o}", a.mode, b.mode),
+                    (DriftKind::Type, Some(a), Some(b)) => format!("{} → {}", kind(a), kind(b)),
+                    (DriftKind::UnknownContent, ..) => "content unknown".into(),
+                    _ => String::new(),
+                })
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ")
         }
     }
 }
@@ -1009,7 +1163,9 @@ pub fn status_text(pair: &FilePair) -> String {
 /// Where the listed history starts: the HEAD the first page resolved, else the source's anchor.
 fn history_from(list: &CommitList, source: &ReviewSource) -> String {
     match (&list.anchor, &list.head) {
-        (Some(Some(oid)), Some(HeadState::Symbolic { full_ref, .. })) => format!("HEAD {} @ {}", super::history::display_ref(full_ref), short(oid)),
+        (Some(Some(oid)), Some(HeadState::Symbolic { full_ref, .. })) => {
+            format!("HEAD {} @ {}", super::history::display_ref(full_ref), short(oid))
+        }
         (Some(Some(oid)), Some(HeadState::Detached(_))) => format!("detached HEAD @ {}", short(oid)),
         _ => history_anchor(source).unwrap_or_default(),
     }
@@ -1029,9 +1185,18 @@ pub fn commit_summary(commit: &FileCommit) -> String {
 
 /// The commit's own facts, and the history it was found in when that is not the HEAD the
 /// header already names.
-pub fn commit_context(list: &CommitList, source: &ReviewSource, commit: &FileCommit, header: Option<&HeadState>) -> String {
+pub fn commit_context(
+    list: &CommitList,
+    source: &ReviewSource,
+    commit: &FileCommit,
+    header: Option<&HeadState>,
+) -> String {
     let from = history_from(list, source);
-    if header.is_some_and(|head| head_label(head) == from) { commit_summary(commit) } else { format!("{} · in history from {from}", commit_summary(commit)) }
+    if header.is_some_and(|head| head_label(head) == from) {
+        commit_summary(commit)
+    } else {
+        format!("{} · in history from {from}", commit_summary(commit))
+    }
 }
 
 /// The keys that work on this page, with `q` naming the page it returns to. Too wide for
@@ -1107,7 +1272,9 @@ fn footer(review: &FileReview, page: &Page, width: usize) -> String {
         all.push(("j/k move", false));
     }
     let text = |all: &[(&str, bool)]| format!(" {} ", all.iter().map(|(key, _)| *key).collect::<Vec<_>>().join(" · "));
-    while text(&all).width() > width && let Some(pos) = all.iter().rposition(|(_, kept)| !kept) {
+    while text(&all).width() > width
+        && let Some(pos) = all.iter().rposition(|(_, kept)| !kept)
+    {
         all.remove(pos);
     }
     text(&all)
@@ -1115,7 +1282,8 @@ fn footer(review: &FileReview, page: &Page, width: usize) -> String {
 
 fn boxed(f: &mut Frame, area: Rect, title: String, footer: &str) -> Rect {
     let room = usize::from(area.width.saturating_sub(2));
-    let block = Block::default().borders(Borders::ALL).title(ellipsis(&title, room)).title_bottom(ellipsis(footer, room));
+    let block =
+        Block::default().borders(Borders::ALL).title(ellipsis(&title, room)).title_bottom(ellipsis(footer, room));
     let inner = block.inner(area);
     f.render_widget(block, area);
     inner
@@ -1141,7 +1309,11 @@ impl ListRow {
         let mut lines = vec![paint(&ellipsis(&self.text, width), Style::default())];
         if let Some(note) = &self.note {
             let style = if self.plain { Style::default() } else { Style::default().fg(Color::DarkGray) };
-            lines.extend(antty::tui::wrap_words(note, width.saturating_sub(2).max(1)).into_iter().map(|l| paint(&format!("  {l}"), style)));
+            lines.extend(
+                antty::tui::wrap_words(note, width.saturating_sub(2).max(1))
+                    .into_iter()
+                    .map(|l| paint(&format!("  {l}"), style)),
+            );
         }
         lines
     }
@@ -1149,7 +1321,13 @@ impl ListRow {
 
 /// Rows under a `> ` gutter on the selected one, so the selection survives without colour.
 /// `None` highlights nothing.
-fn list(f: &mut Frame, area: Rect, rows: &[ListRow], selected: Option<usize>, paint: &dyn Fn(&str, Style) -> Line<'static>) {
+fn list(
+    f: &mut Frame,
+    area: Rect,
+    rows: &[ListRow],
+    selected: Option<usize>,
+    paint: &dyn Fn(&str, Style) -> Line<'static>,
+) {
     let height = usize::from(area.height);
     if height == 0 || rows.is_empty() {
         return;
@@ -1166,12 +1344,20 @@ fn list(f: &mut Frame, area: Rect, rows: &[ListRow], selected: Option<usize>, pa
         first += 1;
     }
     let dim = Style::default().fg(Color::DarkGray);
-    let items: Vec<ListItem> = rows.iter().zip(rendered).skip(first).map(|(row, lines)| {
-        let item = ListItem::new(lines);
-        if row.enabled { item } else { item.style(dim) }
-    }).collect();
+    let items: Vec<ListItem> = rows
+        .iter()
+        .zip(rendered)
+        .skip(first)
+        .map(|(row, lines)| {
+            let item = ListItem::new(lines);
+            if row.enabled { item } else { item.style(dim) }
+        })
+        .collect();
     let mut state = ListState::default().with_selected(highlighted.map(|s| s - first));
-    let list = List::new(items).highlight_style(selection()).highlight_symbol(GUTTER).highlight_spacing(HighlightSpacing::Always);
+    let list = List::new(items)
+        .highlight_style(selection())
+        .highlight_symbol(GUTTER)
+        .highlight_spacing(HighlightSpacing::Always);
     f.render_stateful_widget(list, area, &mut state);
 }
 
@@ -1183,7 +1369,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     let kind = if review.kind == PathKind::Regular { String::new() } else { format!(" [{}]", kind_name(review.kind)) };
     let title = format!(" Compare file · {}{kind} ", path_name(&review.rel));
     // Help covers the reader; its keys are Help's until it closes.
-    let footer = if app.ui.mode == Mode::Help { " Help is open · q closes it ".to_owned() } else { footer(review, page, usize::from(area.width.saturating_sub(2))) };
+    let footer = if app.ui.mode == Mode::Help {
+        " Help is open · q closes it ".to_owned()
+    } else {
+        footer(review, page, usize::from(area.width.saturating_sub(2)))
+    };
     let inner = boxed(f, area, title, &footer);
     let width = usize::from(inner.width);
     let anchored = review.target.is_some();
@@ -1191,11 +1381,27 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     let strip = match page {
         _ if !anchored => Vec::new(),
         // An open patch draws the strip it opened with.
-        Page::Patch(patch) => strip(&patch.marks, patch.range, FROZEN_LABEL, Some(patch.crumb.clone()), arrivals(app, review, patch), faded, width),
+        Page::Patch(patch) => strip(
+            &patch.marks,
+            patch.range,
+            FROZEN_LABEL,
+            Some(patch.crumb.clone()),
+            arrivals(app, review, patch),
+            faded,
+            width,
+        ),
         _ => {
             let marked = marked_event(review);
             let marks = strip_marks(app, review, marked);
-            strip(&marks, review.recorded.range(app.model), STRIP_LABEL, marked.map(|i| event_crumb(app.model, i)), None, faded, width)
+            strip(
+                &marks,
+                review.recorded.range(app.model),
+                STRIP_LABEL,
+                marked.map(|i| event_crumb(app.model, i)),
+                None,
+                faded,
+                width,
+            )
         }
     };
     let [trail, fact, activity, answers, heading, body] = Layout::vertical([
@@ -1205,7 +1411,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(0),
-    ]).areas(inner);
+    ])
+    .areas(inner);
     let paint = |text: &str, style: Style| paint(app, review, text, style);
     f.render_widget(Paragraph::new(breadcrumb(&crumbs(app, review), width)).bold(), trail);
     if let Some(facts) = facts(app, review) {
@@ -1226,42 +1433,78 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
                 format!("Choose a checkout for {} · its HEAD is shown after choosing", path_name(&review.rel))
             };
             f.render_widget(Paragraph::new(ellipsis(&ask, width)), heading);
-            let rows: Vec<_> = choices.iter().map(|choice| {
-                let evidence = if choice.evidence.is_empty() { "presence unknown".into() } else { choice.evidence.join(" · ") };
-                ListRow {
-                    text: format!("{} · {evidence}", safe(&app.model.roots[choice.root].label)),
-                    note: Some(path_name(&app.model.roots[choice.root].path)),
-                    enabled: true,
-                    plain: false,
-                }
-            }).collect();
+            let rows: Vec<_> = choices
+                .iter()
+                .map(|choice| {
+                    let evidence = if choice.evidence.is_empty() {
+                        "presence unknown".into()
+                    } else {
+                        choice.evidence.join(" · ")
+                    };
+                    ListRow {
+                        text: format!("{} · {evidence}", safe(&app.model.roots[choice.root].label)),
+                        note: Some(path_name(&app.model.roots[choice.root].path)),
+                        enabled: true,
+                        plain: false,
+                    }
+                })
+                .collect();
             list(f, body, &rows, Some(*selected), &paint);
         }
         Page::Actions { selected } => {
             // The answer line heads the menu; the list takes the heading's row too.
             let area = Rect { y: heading.y, height: heading.height + body.height, ..body };
             let view = view_label(app);
-            let rows: Vec<_> = action_rows(review).into_iter().enumerate().map(|(i, row)| match row.disabled {
-                Some(why) => ListRow { text: format!("{} {} — unavailable", i + 1, row.label), note: Some(why.to_owned()), enabled: false, plain: false },
-                // Each lens's question stays readable unselected: it is what the choice turns on.
-                None if i == 0 => ListRow { text: format!("1 {}", row.label), note: Some(format!("{} In view: {view}", row.source)), enabled: true, plain: true },
-                None => ListRow { text: format!("{} {}", i + 1, row.label), note: Some(row.source), enabled: true, plain: true },
-            }).collect();
+            let rows: Vec<_> = action_rows(review)
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| match row.disabled {
+                    Some(why) => ListRow {
+                        text: format!("{} {} — unavailable", i + 1, row.label),
+                        note: Some(why.to_owned()),
+                        enabled: false,
+                        plain: false,
+                    },
+                    // Each lens's question stays readable unselected: it is what the choice turns on.
+                    None if i == 0 => ListRow {
+                        text: format!("1 {}", row.label),
+                        note: Some(format!("{} In view: {view}", row.source)),
+                        enabled: true,
+                        plain: true,
+                    },
+                    None => ListRow {
+                        text: format!("{} {}", i + 1, row.label),
+                        note: Some(row.source),
+                        enabled: true,
+                        plain: true,
+                    },
+                })
+                .collect();
             list(f, area, &rows, Some(*selected), &paint);
         }
         Page::Recorded { cursor, selected } => {
             // The legend dates the list; each row carries its month and day when it spans days.
-            let days: std::collections::BTreeSet<String> = recorded.writes.iter()
-                .map(|&i| app.model.events[i].end.with_timezone(&chrono::Local).format("%Y-%m-%d %:z").to_string()).collect();
+            let days: std::collections::BTreeSet<String> = recorded
+                .writes
+                .iter()
+                .map(|&i| app.model.events[i].end.with_timezone(&chrono::Local).format("%Y-%m-%d %:z").to_string())
+                .collect();
             let dated = days.len() > 1;
-            f.render_widget(Paragraph::new(ellipsis(&format!("Recorded changes · {}", recorded_summary(recorded)), width)), heading);
+            f.render_widget(
+                Paragraph::new(ellipsis(&format!("Recorded changes · {}", recorded_summary(recorded)), width)),
+                heading,
+            );
             if recorded.revision != app.model.revision {
                 return message(f, "Recorded activity changed; refreshing…".into());
             }
             let view = view_label(app);
             if recorded.writes.is_empty() {
-                let open: Vec<&str> = action_rows(review).iter().skip(1).filter(|row| row.disabled.is_none())
-                    .map(|row| if row.label.starts_with("Uncommitted") { "HEAD → work now" } else { "Commits" }).collect();
+                let open: Vec<&str> = action_rows(review)
+                    .iter()
+                    .skip(1)
+                    .filter(|row| row.disabled.is_none())
+                    .map(|row| if row.label.starts_with("Uncommitted") { "HEAD → work now" } else { "Commits" })
+                    .collect();
                 let next = match open.as_slice() {
                     [] => String::new(),
                     [one] => format!(" {one} is still available under what to compare."),
@@ -1269,8 +1512,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
                 };
                 return message(f, format!("No recorded edit to inspect in view ({view}).{next}"));
             }
-            let rows: Vec<_> = recorded.groups.iter()
-                .map(|group| group_list_row(app, recorded, group, dated, width.saturating_sub(GUTTER.len()))).collect();
+            let rows: Vec<_> = recorded
+                .groups
+                .iter()
+                .map(|group| group_list_row(app, recorded, group, dated, width.saturating_sub(GUTTER.len())))
+                .collect();
             // What the counts and rows cover, so absent here never reads as never happened.
             let [scope, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
             f.render_widget(Paragraph::new(ellipsis(&format!("In view: {view}"), width)).fg(Color::DarkGray), scope);
@@ -1283,7 +1529,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             };
             let parts = event_parts(app, recorded.writes[group[0]]);
             f.render_widget(Paragraph::new(paint(&ellipsis(&parts.who(), width), Style::default())), heading);
-            let rows: Vec<_> = group.iter().map(|&pos| ListRow::line(event_parts(app, recorded.writes[pos]).what())).collect();
+            let rows: Vec<_> =
+                group.iter().map(|&pos| ListRow::line(event_parts(app, recorded.writes[pos]).what())).collect();
             let area = lost_selection(f, body, selected.is_none(), width);
             list(f, area, &rows, selected.is_some().then_some(*cursor), &paint);
         }
@@ -1292,69 +1539,128 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             let heading_text = format!("Recorded {}", patch.heading.action);
             f.render_widget(Paragraph::new(ellipsis(&heading_text, width)), heading);
             let dim = Style::default().fg(Color::DarkGray);
-            let when = format!("{} {} {} · {}", patch.heading.day, patch.heading.time, patch.heading.zone, patch.heading.provenance());
-            let mut about: Vec<Line> = antty::tui::wrap_words(&when, width.max(1)).into_iter()
-                .map(|l| paint(&l, Style::default())).collect();
-            about.extend(antty::tui::wrap_words(&identity(&patch.event), width.max(1)).into_iter().map(|l| Line::styled(l, dim)));
-            let [about_area, text_area] = Layout::vertical([Constraint::Length(about.len() as u16), Constraint::Min(0)]).areas(body);
+            let when = format!(
+                "{} {} {} · {}",
+                patch.heading.day,
+                patch.heading.time,
+                patch.heading.zone,
+                patch.heading.provenance()
+            );
+            let mut about: Vec<Line> =
+                antty::tui::wrap_words(&when, width.max(1)).into_iter().map(|l| paint(&l, Style::default())).collect();
+            about.extend(
+                antty::tui::wrap_words(&identity(&patch.event), width.max(1)).into_iter().map(|l| Line::styled(l, dim)),
+            );
+            let [about_area, text_area] =
+                Layout::vertical([Constraint::Length(about.len() as u16), Constraint::Min(0)]).areas(body);
             f.render_widget(Paragraph::new(about), about_area);
             match &patch.patch {
                 Ok(text) => {
-                    let lines: Vec<_> = text.lines().skip(patch.scroll).take(usize::from(text_area.height)).map(|line| {
-                        let style = match line.as_bytes().first() {
-                            Some(b'+') => Style::default().fg(Color::Green),
-                            Some(b'-') => Style::default().fg(Color::Red),
-                            _ => Style::default(),
-                        };
-                        Line::styled(safe(line), style)
-                    }).collect();
+                    let lines: Vec<_> = text
+                        .lines()
+                        .skip(patch.scroll)
+                        .take(usize::from(text_area.height))
+                        .map(|line| {
+                            let style = match line.as_bytes().first() {
+                                Some(b'+') => Style::default().fg(Color::Green),
+                                Some(b'-') => Style::default().fg(Color::Red),
+                                _ => Style::default(),
+                            };
+                            Line::styled(safe(line), style)
+                        })
+                        .collect();
                     f.render_widget(super::compare::reader_text(lines, text_area.width, patch.wrap), text_area);
                 }
                 Err(why) => f.render_widget(
-                    Paragraph::new(format!("No patch for this recorded change: {}", safe(why))).wrap(Wrap { trim: true }), text_area,
+                    Paragraph::new(format!("No patch for this recorded change: {}", safe(why)))
+                        .wrap(Wrap { trim: true }),
+                    text_area,
                 ),
             }
         }
         Page::Commits(list_state) => {
             let source = review.target.as_ref().map_or(&ReviewSource::Working, |t| &t.source);
-            f.render_widget(Paragraph::new(paint(&ellipsis(&commits_heading(list_state, source), width), Style::default())), heading);
+            f.render_widget(
+                Paragraph::new(paint(&ellipsis(&commits_heading(list_state, source), width), Style::default())),
+                heading,
+            );
             if let Some(error) = &list_state.error {
                 return message(f, format!("Git history unavailable: {}\n\nEnter tries again.", safe(error)));
             }
             let scanned_empty = list_state.commits.is_empty() && list_state.has_more && list_state.pending.is_none();
             if list_state.commits.is_empty() && !scanned_empty {
-                return message(f, match (&list_state.anchor, list_state.pending) {
-                    (_, Some(_)) => "Loading commits…".into(),
-                    (Some(None), _) => "No commits yet".into(),
-                    _ => "No commit reachable from this anchor changes this exact path".into(),
-                });
+                return message(
+                    f,
+                    match (&list_state.anchor, list_state.pending) {
+                        (_, Some(_)) => "Loading commits…".into(),
+                        (Some(None), _) => "No commits yet".into(),
+                        _ => "No commit reachable from this anchor changes this exact path".into(),
+                    },
+                );
             }
             let dim = Style::default().fg(Color::DarkGray);
-            let mut notes = vec![Line::styled(ellipsis("exact path only · renames not followed · branch tips are refs, not authors", width), dim)];
+            let mut notes = vec![Line::styled(
+                ellipsis("exact path only · renames not followed · branch tips are refs, not authors", width),
+                dim,
+            )];
             if scanned_empty {
                 notes.push(Line::from(ellipsis("No change to this exact path in the commits scanned so far", width)));
             }
-            let [note, rows_area] = Layout::vertical([Constraint::Length(notes.len() as u16 + 1), Constraint::Min(0)]).areas(body);
+            let [note, rows_area] =
+                Layout::vertical([Constraint::Length(notes.len() as u16 + 1), Constraint::Min(0)]).areas(body);
             f.render_widget(Paragraph::new(notes), note);
-            let mut rows: Vec<_> = list_state.commits.iter().map(|c| {
-                let date = c.committed.map(|t| format!("  {}", t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M UTC%:z"))).unwrap_or_default();
-                let reading = if list_state.opening.as_ref().is_some_and(|(_, oid)| *oid == c.oid) { "  · reading parents…" } else { "" };
-                let tips = (!c.branches.is_empty())
-                    .then(|| format!("tips of local branches: {}", c.branches.iter().map(|b| safe(b)).collect::<Vec<_>>().join(", ")));
-                ListRow { text: format!("{}{date}  {}{reading}", short(&c.oid), safe(&c.subject)), note: tips, enabled: true, plain: false }
-            }).collect();
+            let mut rows: Vec<_> = list_state
+                .commits
+                .iter()
+                .map(|c| {
+                    let date = c
+                        .committed
+                        .map(|t| format!("  {}", t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M UTC%:z")))
+                        .unwrap_or_default();
+                    let reading = if list_state.opening.as_ref().is_some_and(|(_, oid)| *oid == c.oid) {
+                        "  · reading parents…"
+                    } else {
+                        ""
+                    };
+                    let tips = (!c.branches.is_empty()).then(|| {
+                        format!(
+                            "tips of local branches: {}",
+                            c.branches.iter().map(|b| safe(b)).collect::<Vec<_>>().join(", ")
+                        )
+                    });
+                    ListRow {
+                        text: format!("{}{date}  {}{reading}", short(&c.oid), safe(&c.subject)),
+                        note: tips,
+                        enabled: true,
+                        plain: false,
+                    }
+                })
+                .collect();
             if list_state.has_more {
-                rows.push(ListRow::line(if list_state.pending.is_some() { "Loading more commits…" } else { "More commits" }.into()));
+                rows.push(ListRow::line(
+                    if list_state.pending.is_some() { "Loading more commits…" } else { "More commits" }.into(),
+                ));
             }
             list(f, rows_area, &rows, Some(list_state.selected), &paint);
         }
         Page::Parents { commit, parents, selected } => {
-            f.render_widget(Paragraph::new(ellipsis(&format!("Choose parent of {}  {}", short(&commit.oid), safe(&commit.subject)), width)), heading);
-            let rows: Vec<_> = parents.iter().enumerate()
-                .map(|(i, p)| ListRow::line(format!("parent {}  {} → {}", i + 1, p.as_str(), short(&commit.oid)))).collect();
+            f.render_widget(
+                Paragraph::new(ellipsis(
+                    &format!("Choose parent of {}  {}", short(&commit.oid), safe(&commit.subject)),
+                    width,
+                )),
+                heading,
+            );
+            let rows: Vec<_> = parents
+                .iter()
+                .enumerate()
+                .map(|(i, p)| ListRow::line(format!("parent {}  {} → {}", i + 1, p.as_str(), short(&commit.oid))))
+                .collect();
             list(f, body, &rows, Some(*selected), &paint);
         }
-        Page::Pair(pair) => render_pair(f, heading, body, area.width >= 100, pair, recorded_line(app, recorded), &paint),
+        Page::Pair(pair) => {
+            render_pair(f, heading, body, area.width >= 100, pair, recorded_line(app, recorded), &paint)
+        }
     }
 }
 
@@ -1374,7 +1680,10 @@ fn lost_selection(f: &mut Frame, body: Rect, lost: bool, width: usize) -> Rect {
         return body;
     }
     let [notice, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
-    f.render_widget(Paragraph::new(ellipsis("Selection no longer available · choose a record with j/k", width)).bold(), notice);
+    f.render_widget(
+        Paragraph::new(ellipsis("Selection no longer available · choose a record with j/k", width)).bold(),
+        notice,
+    );
     rest
 }
 
@@ -1393,7 +1702,9 @@ fn answer(pair: &FilePair, source: &FilePairSource) -> String {
                 _ => format!("{status} since HEAD in the file{at}"),
             }
         }
-        FilePairSource::Commit { commit, .. } if matches!(pair.status, FileStatus::Identical) => format!("no change to this path in commit {}", short(commit)),
+        FilePairSource::Commit { commit, .. } if matches!(pair.status, FileStatus::Identical) => {
+            format!("no change to this path in commit {}", short(commit))
+        }
         FilePairSource::Commit { commit, parent: None } => format!("{status} in root commit {}", short(commit)),
         FilePairSource::Commit { commit, .. } => format!("{status} in commit {}", short(commit)),
     };
@@ -1401,7 +1712,15 @@ fn answer(pair: &FilePair, source: &FilePairSource) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
-fn render_pair(f: &mut Frame, heading: Rect, body: Rect, wide: bool, page: &PairPage, recorded: Option<String>, paint: &dyn Fn(&str, Style) -> Line<'static>) {
+fn render_pair(
+    f: &mut Frame,
+    heading: Rect,
+    body: Rect,
+    wide: bool,
+    page: &PairPage,
+    recorded: Option<String>,
+    paint: &dyn Fn(&str, Style) -> Line<'static>,
+) {
     let pair = match &page.result {
         None => {
             f.render_widget(Paragraph::new("Reading this path…"), heading);
@@ -1432,10 +1751,16 @@ fn render_pair(f: &mut Frame, heading: Rect, body: Rect, wide: bool, page: &Pair
     };
     let width = usize::from(body.width).max(1);
     f.render_widget(Paragraph::new(ellipsis(&format!("{}{note}", answer(pair, &page.source)), width)).bold(), heading);
-    let mut headings: Vec<Line> = page.context.iter().flat_map(|context| antty::tui::wrap_words(context, width))
-        .map(|l| paint(&l, Style::default())).collect();
+    let mut headings: Vec<Line> = page
+        .context
+        .iter()
+        .flat_map(|context| antty::tui::wrap_words(context, width))
+        .map(|l| paint(&l, Style::default()))
+        .collect();
     // Recorded edits sit beside a Git answer on a line of their own: neither explains the other.
-    headings.extend(recorded.iter().flat_map(|line| antty::tui::wrap_words(line, width)).map(|l| paint(&l, Style::default())));
+    headings.extend(
+        recorded.iter().flat_map(|line| antty::tui::wrap_words(line, width)).map(|l| paint(&l, Style::default())),
+    );
     // Kind and mode only when they are part of the answer; an absent side always says so.
     let typed = matches!(&pair.status, FileStatus::Changed(changes) if changes.iter().any(|c| matches!(c, DriftKind::Mode | DriftKind::Type)));
     // `>` marks the side h/l moves to; a patch or one shown text has none.
@@ -1448,21 +1773,34 @@ fn render_pair(f: &mut Frame, heading: Rect, body: Rect, wide: bool, page: &Pair
             Some(entry) if typed => format!(": {}", variant_title(Some(entry))),
             Some(_) => String::new(),
         };
-        paint(&format!(
-            "{} {} {}{variant}",
-            if sided && page.cursor.side == i { '>' } else { ' ' },
-            if i == 0 { 'A' } else { 'B' },
-            endpoint_label(&pair.endpoints[i], i),
-        ), Style::default())
+        paint(
+            &format!(
+                "{} {} {}{variant}",
+                if sided && page.cursor.side == i { '>' } else { ' ' },
+                if i == 0 { 'A' } else { 'B' },
+                endpoint_label(&pair.endpoints[i], i),
+            ),
+            Style::default(),
+        )
     }));
     let [head, text] = Layout::vertical([Constraint::Length(headings.len() as u16), Constraint::Min(0)]).areas(body);
     f.render_widget(Paragraph::new(headings), head);
     // Sides that match say so once, with the text once; a work side never captured leaves A's.
     if one_text(pair) && !patch {
         let [label, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(text);
-        let label_text = if outside { "  A only · B was not captured, so there is nothing to compare" } else { "  A and B · identical text" };
+        let label_text = if outside {
+            "  A only · B was not captured, so there is nothing to compare"
+        } else {
+            "  A and B · identical text"
+        };
         f.render_widget(Paragraph::new(label_text).bold(), label);
-        let lines = super::compare::variant_lines(pair.entries[0].as_ref(), &pair.content.sides[0], None, page.cursor.scroll, rest.height);
+        let lines = super::compare::variant_lines(
+            pair.entries[0].as_ref(),
+            &pair.content.sides[0],
+            None,
+            page.cursor.scroll,
+            rest.height,
+        );
         f.render_widget(super::compare::reader_text(lines, rest.width, page.cursor.wrap), rest);
         return;
     }

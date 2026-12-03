@@ -43,7 +43,9 @@ fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]
     let mut lead = 0;
     let (text, mut style) = match row {
         Row::Section(section) => {
-            let no_base = app.history.and_then(|h| h.shown.as_ref())
+            let no_base = app
+                .history
+                .and_then(|h| h.shown.as_ref())
                 .is_some_and(|shown| shown.committed == antty::history::BaseCoverage::Unavailable);
             if section == "files" && no_base {
                 tail = Some((EVIDENCED_ONLY.0.into(), EVIDENCED_ONLY.1.into()));
@@ -93,15 +95,23 @@ fn row_text_and_style(app: &AppRef, row: Row, touched: &[bool], folded: &[usize]
             if node.removed {
                 style = style.fg(Color::DarkGray);
             }
-            let (mut full, mut compact) = if !node.present_in.is_empty() && node.present_in.len() < app.model.roots.len() {
+            let (mut full, mut compact) = if !node.present_in.is_empty()
+                && node.present_in.len() < app.model.roots.len()
+            {
                 let labels =
                     node.present_in.iter().map(|&i| app.model.roots[i].label.as_str()).collect::<Vec<_>>().join(",");
                 (format!(" · on disk: {labels}"), format!(" · disk: {labels}"))
             } else {
                 (String::new(), String::new())
             };
-            if app.ui.expand.show_branches && let Some(roots) = app.tree.branches.activity_roots.get(&idx) {
-                let labels = roots.iter().map(|&i| super::compare::safe(&app.model.roots[i].label)).collect::<Vec<_>>().join(",");
+            if app.ui.expand.show_branches
+                && let Some(roots) = app.tree.branches.activity_roots.get(&idx)
+            {
+                let labels = roots
+                    .iter()
+                    .map(|&i| super::compare::safe(&app.model.roots[i].label))
+                    .collect::<Vec<_>>()
+                    .join(",");
                 let work = format!(" · work: {labels}");
                 full.push_str(&work);
                 compact.push_str(&work);

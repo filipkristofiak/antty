@@ -82,24 +82,28 @@ pub fn compute(model: &Model, projection: &ActivityProjection, subject: &Subject
 
 /// Compute the all-activity stats and per-session event counts in the same admission loop.
 pub fn compute_all_with_session_events(
-    model: &Model, projection: &ActivityProjection, window: Option<(Ts, Ts)>,
+    model: &Model,
+    projection: &ActivityProjection,
+    window: Option<(Ts, Ts)>,
 ) -> (Stats, SessionEvents) {
     let mut by_session = vec![0; model.sessions.len()];
     let (mut you, mut no_session) = (0, 0);
-    let stats = compute_with_events(model, projection, &Subject::All, window, |e| {
-        match model.participants[e.who.0].session {
+    let stats =
+        compute_with_events(model, projection, &Subject::All, window, |e| match model.participants[e.who.0].session {
             Some(i) => by_session[i] += 1,
             None if e.who == Model::YOU => you += 1,
             None => no_session += 1,
-        }
-    });
+        });
     let total = you + no_session + by_session.iter().sum::<usize>();
     let active = by_session.iter().filter(|&&count| count > 0).count();
     (stats, SessionEvents { by_session, you, no_session, total, active })
 }
 
 fn compute_with_events(
-    model: &Model, projection: &ActivityProjection, subject: &Subject, window: Option<(Ts, Ts)>,
+    model: &Model,
+    projection: &ActivityProjection,
+    subject: &Subject,
+    window: Option<(Ts, Ts)>,
     on_event: impl FnMut(&FileEvent),
 ) -> Stats {
     let mut tally = Tally::default();
@@ -492,19 +496,40 @@ mod tests {
             let file = root.join(format!("{log}.jsonl"));
             let main = model.get_or_create_participant(&file, ParticipantKind::Main, log.into(), Some(i), None);
             model.sessions.push(Session {
-                file, id: log.into(), title: "Same title".into(), cwd: root.clone(),
-                start: time(0), end: None, last_seen: time(30), main,
+                file,
+                id: log.into(),
+                title: "Same title".into(),
+                cwd: root.clone(),
+                start: time(0),
+                end: None,
+                last_seen: time(30),
+                main,
             });
         }
         let first = model.sessions[0].main;
         let sub = model.get_or_create_participant(
-            &root.join("sub.jsonl"), ParticipantKind::Subagent, "sub".into(), Some(0), Some(first),
+            &root.join("sub.jsonl"),
+            ParticipantKind::Subagent,
+            "sub".into(),
+            Some(0),
+            Some(first),
         );
         let event = |who, start, end| FileEvent {
-            who, start: time(start), end: time(end), rel: "a.rs".into(), scope: Scope::Project(0),
-            kind: TouchKind::Read, source: TouchSource::Tool("read".into()), tool_call_id: None,
-            detail: EventDetail::None, context: EventContext::Observed(main_ref), time_evidence: TimeEvidence::Recorded,
-            content: None, observation: None, rename: None, unavailable_author: None,
+            who,
+            start: time(start),
+            end: time(end),
+            rel: "a.rs".into(),
+            scope: Scope::Project(0),
+            kind: TouchKind::Read,
+            source: TouchSource::Tool("read".into()),
+            tool_call_id: None,
+            detail: EventDetail::None,
+            context: EventContext::Observed(main_ref),
+            time_evidence: TimeEvidence::Recorded,
+            content: None,
+            observation: None,
+            rename: None,
+            unavailable_author: None,
         };
         model.record_tool_call(first, "read-many", "read", time(12), TimeEvidence::Recorded, None);
         for (i, count) in [7, 5, 3, 2, 1].into_iter().enumerate() {
@@ -513,11 +538,15 @@ mod tests {
                 let e = match (i, j) {
                     (0, 0) => event(first, 9, 10), // inclusive left end
                     (0, 1) => FileEvent {
-                        scope: Scope::Project(1), context: EventContext::Observed(side_ref), ..event(sub, 12, 12)
+                        scope: Scope::Project(1),
+                        context: EventContext::Observed(side_ref),
+                        ..event(sub, 12, 12)
                     },
                     (0, 2 | 3) => FileEvent { tool_call_id: Some("read-many".into()), ..event(first, 12, 12) },
                     (1, 0) => FileEvent {
-                        kind: TouchKind::Write, source: TouchSource::Tool("write".into()), ..event(who, 12, 12)
+                        kind: TouchKind::Write,
+                        source: TouchSource::Tool("write".into()),
+                        ..event(who, 12, 12)
                     },
                     (4, 0) => event(who, 19, 19),
                     _ => event(who, 12, 12),
@@ -525,16 +554,23 @@ mod tests {
                 model.events.push(e);
             }
         }
-        model.events.push(FileEvent { scope: Scope::Session(4), rel: "/tmp/test.rs".into(), ..event(Model::YOU, 13, 13) });
         model.events.push(FileEvent {
-            scope: Scope::Mcp, source: TouchSource::Tool("mcp".into()),
-            context: EventContext::Unknown, ..event(Model::YOU, 14, 14)
+            scope: Scope::Session(4),
+            rel: "/tmp/test.rs".into(),
+            ..event(Model::YOU, 13, 13)
+        });
+        model.events.push(FileEvent {
+            scope: Scope::Mcp,
+            source: TouchSource::Tool("mcp".into()),
+            context: EventContext::Unknown,
+            ..event(Model::YOU, 14, 14)
         });
         model.events.push(event(first, 8, 9)); // wholly before the window
         model.events.push(event(model.sessions[4].main, 20, 21)); // exclusive right start
         model.events.push(FileEvent { source: TouchSource::Watcher, ..event(model.sessions[5].main, 12, 12) });
         model.action_filter = Some(ActionFilter {
-            actions: HashSet::from([Action::Read, Action::Write, Action::Mcp]), ..Default::default()
+            actions: HashSet::from([Action::Read, Action::Write, Action::Mcp]),
+            ..Default::default()
         });
 
         let projection = ActivityProjection::unrestricted(&model);
@@ -543,7 +579,11 @@ mod tests {
         assert_eq!(stats, compute(&model, &Subject::All, window));
         assert_eq!(stats.calls, 1, "two event records belong to one call");
         let counts = |by_session: [usize; 6], you, total, active| SessionEvents {
-            by_session: by_session.into(), you, no_session: 0, total, active,
+            by_session: by_session.into(),
+            you,
+            no_session: 0,
+            total,
+            active,
         };
         assert_eq!(events, counts([7, 5, 3, 2, 1, 0], 2, 20, 5));
         let (_, all) = compute_all_with_session_events(&model, &projection, None);
@@ -571,7 +611,11 @@ mod tests {
 
         model.session_filter.clear();
         let loose = model.get_or_create_participant(
-            Path::new("/project/loose.jsonl"), ParticipantKind::Main, "loose".into(), None, None,
+            Path::new("/project/loose.jsonl"),
+            ParticipantKind::Main,
+            "loose".into(),
+            None,
+            None,
         );
         model.events.push(event(loose, 12, 12));
         let projection = ActivityProjection::unrestricted(&model);

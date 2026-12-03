@@ -85,10 +85,11 @@ fn session_footprint(files: &[SessionFile]) -> u64 {
 
 fn info_from(model: &Model, key: &Path, harness: Harness, cwd: &Path, disk: u64) -> SessionInfo {
     let session = model.sessions.iter().find(|s| s.file == key);
-    let activity = antty::timeline::visible_activity(model, &antty::projection::ActivityProjection::unrestricted(model))
-        .into_iter()
-        .map(|(s, e)| (DateTime::from_timestamp(s, 0).unwrap(), DateTime::from_timestamp(e, 0).unwrap()))
-        .collect();
+    let activity =
+        antty::timeline::visible_activity(model, &antty::projection::ActivityProjection::unrestricted(model))
+            .into_iter()
+            .map(|(s, e)| (DateTime::from_timestamp(s, 0).unwrap(), DateTime::from_timestamp(e, 0).unwrap()))
+            .collect();
     SessionInfo {
         harness,
         cwd: cwd.to_path_buf(),

@@ -77,7 +77,9 @@ pub fn recorded_event_moves<'a>(model: &Model, event: &'a FileEvent) -> impl Ite
         let pair = event.rename.as_ref()?;
         let evidence = event.observation.as_ref()?;
         let from_root = model.checkout_root(&pair.from.checkout)?;
-        if from != (Scope::Project(from_root), pair.from.rel.as_path()) { return None; }
+        if from != (Scope::Project(from_root), pair.from.rel.as_path()) {
+            return None;
+        }
         let to_root = model.checkout_root(&pair.to.checkout)?;
         Some(RecordedMove {
             from,
@@ -99,7 +101,9 @@ pub fn recorded_links(model: &Model) -> Vec<MoveLink> {
             let provenance = match movement.watcher {
                 Some((observer, seq)) if renames.insert((observer, seq)) => MoveProvenance::Watcher { observer, seq },
                 Some(_) => continue,
-                None => MoveProvenance::Tool { participant: e.who, call_id: e.tool_call_id.clone().unwrap_or_default() },
+                None => {
+                    MoveProvenance::Tool { participant: e.who, call_id: e.tool_call_id.clone().unwrap_or_default() }
+                }
             };
             links.push(MoveLink {
                 from: FileTarget { scope: movement.from.0, rel: movement.from.1.to_path_buf() },
@@ -270,8 +274,18 @@ mod tests {
             model.push_event(e);
         }
         // Unrelated removal and creation close in time: never paired by proximity.
-        model.push_event(event(Scope::Project(0), "c.txt", 1, EventDetail::Fs { change: FsChange::Removed, diff: None }));
-        model.push_event(event(Scope::Project(0), "d.txt", 1, EventDetail::Fs { change: FsChange::Created, diff: None }));
+        model.push_event(event(
+            Scope::Project(0),
+            "c.txt",
+            1,
+            EventDetail::Fs { change: FsChange::Removed, diff: None },
+        ));
+        model.push_event(event(
+            Scope::Project(0),
+            "d.txt",
+            1,
+            EventDetail::Fs { change: FsChange::Created, diff: None },
+        ));
         let links = recorded_links(&model);
         assert_eq!(links.len(), 1);
         assert_eq!((links[0].from.rel.to_str(), links[0].to.rel.to_str()), (Some("a.txt"), Some("b.txt")));

@@ -3303,7 +3303,7 @@ mod tests {
         app.rebuild();
         select_file(&mut app, "main.rs");
         app.handle_key(key(KeyCode::Char('d')));
-        let strip_line = |app: &App| screen_at(app, 140).lines().find(|l| l.contains("Recorded  ")).map(str::to_owned).expect("strip");
+        let strip_line = |app: &App| screen_at(app, 140).lines().find(|l| l.contains("Recorded  ") || l.contains("Frozen  ")).map(str::to_owned).expect("strip");
         // Writes complete a second after they start; context_app's own edit completes at ts(2).
         let (start, end) = (ui::history::hms(ts(2)), ui::history::hms(ts(201)));
         let plot = |line: &str| line[line.find(&start).unwrap() + start.len()..line.find(&end).unwrap()].to_owned();
@@ -3321,7 +3321,7 @@ mod tests {
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(review_page(&app), "call");
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("› edit-b (2 records)") && shown.contains("tool call edit-b · ") && shown.contains("q back to recorded changes"), "{shown}");
+        assert!(shown.contains("› edit-b (2 records)") && shown.contains("· call edit-b") && shown.contains("Enter open record") && shown.contains("q back to recorded changes"), "{shown}");
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(review_page(&app), "patch", "a record of the call opens its own patch");
         app.handle_key(key(KeyCode::Char('q')));
@@ -3334,6 +3334,7 @@ mod tests {
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(review_page(&app), "patch");
         let opened = strip_line(&app);
+        assert!(opened.contains("Frozen  "), "an open patch's strip says it no longer follows the records: {opened}");
         review_write(&mut app, "main.rs", 400, "edit-d", "@@ -1 +1 @@\n-c\n+d\n");
         // A late record whose completion falls inside the frozen range is an arrival too.
         review_write(&mut app, "main.rs", 149, "edit-late", "@@ -1 +1 @@\n-c\n+e\n");
@@ -3345,6 +3346,26 @@ mod tests {
         app.model.clear_participant_data(Model::YOU);
         app.rebuild();
         assert_eq!(strip_line(&app), opened, "a frozen strip loses nothing");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_long_patch_lines_say_they_continue_and_wrap_on_w() {
+        let (mut app, base) = context_app("file-review-wrap");
+        let long = format!("+{}TAIL", "x".repeat(120));
+        review_write(&mut app, "main.rs", 100, "edit-long", &format!("@@ -1 +1 @@\n-x\n{long}\n"));
+        app.rebuild();
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(review_page(&app), "patch");
+        let shown = screen(&app);
+        assert!(shown.contains("x›") && !shown.contains("TAIL"), "a cut line ends in ›, never passing for its whole: {shown}");
+        app.handle_key(key(KeyCode::Char('w')));
+        let shown = screen(&app);
+        assert!(shown.contains("TAIL") && !shown.contains("x›"), "w wraps the line instead: {shown}");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -3370,7 +3391,7 @@ mod tests {
         assert!(!shown.contains("unavailable"), "{shown}");
         app.handle_key(key(KeyCode::Enter));
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("No recorded edit to inspect in this view. HEAD → work now and Commits are still available under what to compare."), "{shown}");
+        assert!(shown.contains("No recorded edit to inspect in view (all sessions · filtered actions (F)). HEAD → work now and Commits are still available"), "{shown}");
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
@@ -3408,7 +3429,7 @@ mod tests {
         assert!(shown.contains("fs modified  author uncertain (checkout was switching)") && shown.contains("fs modified  unattributed watcher change"), "{shown}");
         assert_eq!(shown.matches("fs modified  you").count(), 1, "only the window-matched receipt names an author: {shown}");
         let wide = screen_at(&app, 140);
-        assert!(wide.contains("○ author unknown") && wide.contains("░ during a checkout switch") && !wide.contains("r read") && !wide.contains("+ several"),
+        assert!(wide.contains("○ author unknown") && wide.contains("░ checkout switching") && !wide.contains("r read") && !wide.contains("+ several"),
             "the legend explains the strip's own glyphs, and only those: {wide}");
         assert!(screen_at(&app, 140).contains("fs modified  you · matched by tool-call window"), "{}", screen_at(&app, 140));
         app.handle_key(key(KeyCode::Char('j')));
@@ -3510,8 +3531,15 @@ mod tests {
         assert_eq!(review_page(&app), "pair");
         assert!(screen_at(&app, 140).contains(ui::file_review::HEAD_WORK_SCOPE), "the result says what it compares: {}", screen_at(&app, 140));
         let shown = screen(&app);
-        assert!(shown.contains("HEAD → captured work · unchanged") && shown.contains("A detached HEAD @ aaaaaaa"), "{shown}");
-        assert!(!shown.contains("h/l side"), "one text, no side to switch: {shown}");
+        assert!(shown.contains("No difference from HEAD in the file read at") && shown.contains("A detached HEAD @ aaaaaaa"), "{shown}");
+        assert!(!shown.contains("h/l side") && !shown.contains("> A") && !shown.contains("> B"), "one text, no side to switch: {shown}");
+        let side = |app: &App| match app.ui.file_review.as_ref().and_then(|r| r.pages.last()) {
+            Some(ui::file_review::Page::Pair(pair)) => pair.cursor.side,
+            _ => panic!("pair"),
+        };
+        let before = side(&app);
+        app.handle_key(key(KeyCode::Char(if before == 0 { 'l' } else { 'h' })));
+        assert_eq!(side(&app), before, "h/l have no other text to move to");
         assert!(shown.contains("checkout repo · detached HEAD @ aaaaaaa · moved since opened"), "a later HEAD read updates the header: {shown}");
         app.handle_key(key(KeyCode::Char('q')));
 

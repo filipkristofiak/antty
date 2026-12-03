@@ -439,6 +439,10 @@ pub fn run(terminal: &mut ratatui::DefaultTerminal, inv: &Invocation) -> std::io
     }
 
     leave_tui()?;
+    if inv.stdin.is_some() {
+        // An earlier pager's output would stay above this one: one diff at a time.
+        crossterm::execute!(stdout(), crossterm::terminal::Clear(crossterm::terminal::ClearType::All), crossterm::cursor::MoveTo(0, 0))?;
+    }
     let result = match &inv.stdin {
         None => Command::new(&inv.program).args(&inv.args).status(),
         Some(input) => {

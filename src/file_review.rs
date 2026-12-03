@@ -361,10 +361,10 @@ impl App {
             None => crate::delta::event_patch(&self.model, e).map_err(str::to_owned),
         };
         // The strip as it stands now, marker included, travels with the patch.
-        let marks = app.ui.file_review.as_ref().map(|file| review::strip_marks(&app, &file.recorded, Some(i))).unwrap_or_default();
+        let marks = app.ui.file_review.as_ref().map(|file| review::strip_marks(&app, file, Some(i))).unwrap_or_default();
         if let Some(file) = self.ui.file_review.as_mut() {
             let (range, members) = (file.recorded.range(&self.model), file.recorded.members(&self.model));
-            file.pages.push(Page::Patch(RecordedPatch { event, crumb, heading, patch, scroll: 0, range, marks, members }));
+            file.pages.push(Page::Patch(RecordedPatch { event, crumb, heading, patch, scroll: 0, wrap: false, range, marks, members }));
         }
     }
 
@@ -490,6 +490,7 @@ impl App {
             Some(Page::Patch(patch)) => match (&patch.patch, key.code) {
                 (Ok(text), KeyCode::Char('D')) => self.launch = Some(crate::delta::invocation(text.clone())),
                 (Err(_), KeyCode::Char('D')) => self.ui.flash = Some("No recorded patch for this change".into()),
+                (Ok(_), KeyCode::Char('w')) => patch.wrap = !patch.wrap,
                 (Ok(text), _) => {
                     let last = text.lines().count().saturating_sub(1);
                     patch.scroll = navigate(key, patch.scroll, last, list_page);
@@ -560,11 +561,14 @@ impl App {
             }
             Some(Page::Pair(pair)) => {
                 let has_patch = pair.patch().is_some();
+                // Identical sides show one text: there is no other side to move to.
+                let one_text = matches!(&pair.result, Some(Ok(found)) if matches!(found.status, antty::compare::FileStatus::Identical));
                 match key.code {
                     KeyCode::Char('D') => match pair.patch() {
                         Some(patch) => self.launch = Some(crate::delta::invocation(patch.to_owned())),
                         None => self.ui.flash = Some(if pair.pending.is_some() { "Reading this path" } else { "No text patch for this pair" }.into()),
                     },
+                    KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right if one_text => {}
                     _ => {
                         let max = pair.lines().saturating_sub(1);
                         let page = compare_page(self.layout.reader_area.height, self.layout.reader_area.width, pair.cursor, has_patch);

@@ -101,15 +101,15 @@ Sleep 500ms
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '3/5  HEAD → captured work  ·  two endpoints: recorded edits can exist even when they match'`
+Type@1ms `set-option -g 'status-format[0]' '3/5  HEAD → captured work  ·  the answer first, recorded edits beside it, not instead of it'`
 Enter
 Sleep 300ms
 Show
 Type "j"
 Sleep 600ms
 Enter
-Wait+Screen@20s /HEAD → captured work · unchanged/
-Wait+Screen@20s /recorded edits can exist even when these two match/
+Wait+Screen@20s /No difference from HEAD in the file read at/
+Wait+Screen@20s /Recorded edits in view: 2 tool calls · 2 watcher changes/
 Wait+Screen@20s /not live/
 Sleep 3s
 Type "q"

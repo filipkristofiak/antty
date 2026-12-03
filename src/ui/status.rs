@@ -133,7 +133,7 @@ fn checkout_label(app: &AppRef, c: &antty::context::CheckoutId) -> String {
     app.model.checkout_root(c).map_or_else(|| c.0.display().to_string(), |i| app.model.roots[i].label.clone())
 }
 
-fn scope_label(app: &AppRef, scope: &antty::projection::ActivityScope) -> String {
+pub(super) fn scope_label(app: &AppRef, scope: &antty::projection::ActivityScope) -> String {
     use antty::projection::ActivityScope;
     match scope {
         ActivityScope::All => "all activity".into(),

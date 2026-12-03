@@ -305,10 +305,11 @@ pub(super) fn compare_page(height: u16, width: u16, cursor: PairCursor, has_patc
     if width >= 100 || cursor.patch && has_patch { text / 2 } else { text / 4 }
 }
 
-/// Side, patch/text and scrolling keys of a read-only pair reader.
+/// Side, patch/text, wrap and scrolling keys of a read-only pair reader.
 pub(super) fn pair_cursor_key(key: KeyEvent, cursor: &mut PairCursor, has_patch: bool, max: usize, page: u16) {
     match key.code {
         KeyCode::Tab if has_patch => { cursor.patch = !cursor.patch; cursor.scroll = 0; }
+        KeyCode::Char('w') => cursor.wrap = !cursor.wrap,
         KeyCode::Char('h') | KeyCode::Left => { cursor.side = 0; if !cursor.patch || !has_patch { cursor.scroll = 0; } }
         KeyCode::Char('l') | KeyCode::Right => { cursor.side = 1; if !cursor.patch || !has_patch { cursor.scroll = 0; } }
         _ => cursor.scroll = navigate(key, cursor.scroll, max, page),

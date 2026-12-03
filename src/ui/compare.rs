@@ -155,18 +155,20 @@ impl Counts {
     }
 }
 
-/// Position in a read-only pair: which side, text or patch, and the first visible line.
+/// Position in a read-only pair: which side, text or patch, the first visible line, and whether
+/// long lines wrap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairCursor {
     pub scroll: usize,
     pub side: usize,
     pub patch: bool,
+    pub wrap: bool,
 }
 
 impl PairCursor {
     /// Patch first when there is one; otherwise the side that has a variant.
     pub fn new(side: usize) -> Self {
-        Self { scroll: 0, side, patch: true }
+        Self { scroll: 0, side, patch: true, wrap: false }
     }
 }
 
@@ -524,6 +526,43 @@ pub(super) fn text_len(cursor: PairCursor, text: &PairText) -> usize {
     variant_len(text.entries[cursor.side], &text.content.sides[cursor.side], text.listings.map(|l| l[cursor.side]))
 }
 
+/// Reader text at `width`: wrapped when `wrap`; otherwise an overlong line is cut one column
+/// short and ends in a dim `›`, so text past the edge never passes for absent.
+pub(super) fn reader_text(lines: Vec<Line<'static>>, width: u16, wrap: bool) -> Paragraph<'static> {
+    if wrap {
+        return Paragraph::new(lines).wrap(Wrap { trim: false });
+    }
+    let width = usize::from(width);
+    Paragraph::new(lines.into_iter().map(|line| clip_line(line, width)).collect::<Vec<_>>())
+}
+
+fn clip_line(line: Line<'static>, width: usize) -> Line<'static> {
+    if width < 2 || line.width() <= width {
+        return line;
+    }
+    let Line { spans, style, alignment } = line;
+    let mut room = width - 1;
+    let mut kept = Vec::with_capacity(spans.len() + 1);
+    for span in spans {
+        let mut text = String::new();
+        for c in span.content.chars() {
+            let w = c.width().unwrap_or(0);
+            if w > room {
+                room = 0;
+                break;
+            }
+            room -= w;
+            text.push(c);
+        }
+        kept.push(ratatui::text::Span::styled(text, span.style));
+        if room == 0 {
+            break;
+        }
+    }
+    kept.push(ratatui::text::Span::styled("›", Style::default().fg(ratatui::style::Color::DarkGray)));
+    Line { spans: kept, style, alignment }
+}
+
 /// The patch, or both sides (the selected one scrolled), side by side when `wide`.
 pub(super) fn render_text(f: &mut Frame, area: Rect, wide: bool, cursor: PairCursor, text: &PairText) {
     if cursor.patch && let Some(patch) = &text.content.patch {
@@ -535,7 +574,7 @@ pub(super) fn render_text(f: &mut Frame, area: Rect, wide: bool, cursor: PairCur
             };
             Line::styled(safe(line), style)
         }).collect();
-        f.render_widget(Paragraph::new(lines), area);
+        f.render_widget(reader_text(lines, area.width, cursor.wrap), area);
         return;
     }
     let [left, _, right] = if wide {
@@ -548,7 +587,7 @@ pub(super) fn render_text(f: &mut Frame, area: Rect, wide: bool, cursor: PairCur
         f.render_widget(Paragraph::new(Line::from(format!("{} {}", if cursor.side == i { '>' } else { ' ' }, text.roles[i])).bold()), label);
         let scroll = if cursor.side == i { cursor.scroll } else { 0 };
         let lines = variant_lines(text.entries[i], &text.content.sides[i], text.listings.map(|l| l[i]), scroll, body.height);
-        f.render_widget(Paragraph::new(lines), body);
+        f.render_widget(reader_text(lines, body.width, cursor.wrap), body);
     }
 }
 
@@ -565,7 +604,7 @@ pub fn render_pair(f: &mut Frame, area: Rect, app: &AppRef) {
     let (Some(result), Some(row), Some(pair)) = (state.ready(), state.row(), &state.pair) else { return };
     let has_patch = pair.patch_text().is_some();
     let patch_keys = if has_patch { " · Tab text/patch · D delta" } else { "" };
-    let inner = boxed(f, area, format!(" Read-only pair · {} ", relation_name(row)), format!(" q back · h/l side · j/k scroll · a activity{patch_keys} "));
+    let inner = boxed(f, area, format!(" Read-only pair · {} ", relation_name(row)), format!(" q back · h/l side · j/k scroll · w wrap · a activity{patch_keys} "));
     let entries = [row.a.as_ref(), row.b.as_ref()];
     let headings = [0, 1].map(|i| {
         let side = if i == 0 { 'A' } else { 'B' };

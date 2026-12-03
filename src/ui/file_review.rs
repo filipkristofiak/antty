@@ -34,7 +34,7 @@ pub fn reviewable(tree: &Tree, row: Option<antty::tree::Row>) -> Option<usize> {
 pub const SELECTION_CHANGED: &str = "Recorded selection changed; use j/k to select an event";
 
 /// What HEAD → captured work answers, shown with its result: two endpoints, not the history between.
-pub const HEAD_WORK_SCOPE: &str = "HEAD against one read of this path; recorded edits can exist even when these two match";
+pub const HEAD_WORK_SCOPE: &str = "HEAD against one read of this path, not the history between";
 
 /// A recorded observation, independent of its index in the model: a watcher receipt by its
 /// observer sequence, a transcript event by its log, call, interval and action.
@@ -186,6 +186,7 @@ pub struct RecordedPatch {
     pub heading: EventParts,
     pub patch: Result<String, String>,
     pub scroll: usize,
+    pub wrap: bool,
     /// The strip as it was when the patch opened: its time range and every mark, the selected
     /// one included, so nothing on it moves or disappears while the patch is read.
     pub range: Option<(Ts, Ts)>,
@@ -351,16 +352,36 @@ fn facts(app: &AppRef, review: &FileReview) -> Option<String> {
             format!("history at {} · {}", date_time(*at), head.as_deref().unwrap_or("no recorded HEAD"))
         }
     };
-    let arrived = match review.pages.last() {
-        Some(Page::Patch(patch)) => review.recorded.members(app.model).iter().filter(|key| !patch.members.contains(key)).count(),
-        _ => 0,
-    };
-    let arrived = match arrived {
+    Some(format!("checkout {} · {state}", root_label(app, target.root)))
+}
+
+/// Records that appeared since `patch` opened: counted on its page, never drawn on its strip.
+fn arrivals(app: &AppRef, review: &FileReview, patch: &RecordedPatch) -> String {
+    match review.recorded.members(app.model).iter().filter(|key| !patch.members.contains(key)).count() {
         0 => String::new(),
         1 => " · 1 new record since opened".into(),
         n => format!(" · {n} new records since opened"),
+    }
+}
+
+/// Which recorded activity the review can see: the session, scope and action filters in force.
+fn view_label(app: &AppRef) -> String {
+    let model = app.model;
+    let sessions = match model.session_filter.len() {
+        0 => "all sessions".to_owned(),
+        1 => model.session_filter.iter().next().and_then(|&s| model.sessions.get(s))
+            .filter(|s| !s.title.is_empty())
+            .map_or_else(|| "1 session".to_owned(), |s| format!("session {}", safe(&s.title))),
+        n => format!("{n} of {} sessions", model.sessions.len()),
     };
-    Some(format!("checkout {} · {state}{arrived}", root_label(app, target.root)))
+    let mut parts = vec![sessions];
+    if !matches!(app.spec.activity, antty::projection::ActivityScope::All) {
+        parts.push(format!("scope {}", super::status::scope_label(app, &app.spec.activity)));
+    }
+    if model.action_filter.is_some() {
+        parts.push("filtered actions (F)".into());
+    }
+    parts.join(" · ")
 }
 
 fn root_label(app: &AppRef, root: usize) -> String {
@@ -380,17 +401,30 @@ fn history_anchor(source: &ReviewSource) -> Result<String, &'static str> {
     }
 }
 
+/// The recorded writes in units that mean what they say: a tool call is one change however
+/// many records it left; a watcher receipt is not an edit by anyone in particular.
+fn write_summary(recorded: &Recorded) -> Vec<String> {
+    [(recorded.calls, "tool call", "tool calls"), (recorded.watcher, "watcher change", "watcher changes"), (recorded.other, "other record", "other records")]
+        .into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many })).collect()
+}
+
 fn recorded_summary(recorded: &Recorded) -> String {
-    let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     if recorded.writes.is_empty() {
         return if recorded.reads.is_empty() { "No recorded activity in this scope".into() } else { "Read only in this scope · no recorded edit".into() };
     }
-    // Units that mean what they say: a tool call is one change however many records it left;
-    // a watcher receipt is not an edit by anyone in particular.
-    let mut parts: Vec<String> = [(recorded.calls, "tool call", "tool calls"), (recorded.watcher, "watcher change", "watcher changes"), (recorded.other, "other record", "other records")]
-        .into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| count(n, one, many)).collect();
-    parts.push(count(recorded.reads.len(), "read", "reads"));
+    let mut parts = write_summary(recorded);
+    let reads = recorded.reads.len();
+    parts.push(format!("{reads} {}", if reads == 1 { "read" } else { "reads" }));
     parts.join(" · ")
+}
+
+/// For Git answers: the recorded edits in view and the newest one, so `unchanged` is read
+/// beside them rather than instead of them.
+fn recorded_line(app: &AppRef, recorded: &Recorded) -> Option<String> {
+    let newest = *recorded.writes.first()?;
+    let branch = event_branch(app, newest).map(|b| format!(" on branch {}", safe(&b))).unwrap_or_default();
+    let at = super::history::hms(app.model.events[newest].end);
+    Some(format!("Recorded edits in view: {} · latest {at}{branch}", write_summary(recorded).join(" · ")))
 }
 
 /// How firmly a recorded event's author is established.
@@ -424,7 +458,7 @@ pub fn action_rows(review: &FileReview) -> Vec<ActionRow> {
     vec![
         ActionRow {
             label: format!("Recorded changes · {}", recorded_summary(&review.recorded)),
-            source: "What did the sessions or the watcher record for this file, in this view?".into(),
+            source: "What did the sessions or the watcher record for this file?".into(),
             disabled: None,
         },
         ActionRow {
@@ -463,6 +497,8 @@ pub struct EventParts {
     attribution: Attribution,
     harness: Option<&'static str>,
     session: Option<String>,
+    /// The tool call that recorded it, for matching against logs.
+    call: Option<String>,
     branch: Option<String>,
     intent: &'static str,
 }
@@ -472,13 +508,14 @@ impl EventParts {
         format!("{}  {}", self.time, self.action)
     }
 
-    /// List form: `agent (omp · Extract auth) · branch main`.
+    /// List form: `agent (omp · Extract auth) · call w-main · branch main`.
     fn who(&self) -> String {
         let origin: Vec<&str> = self.harness.into_iter().chain(self.session.as_deref()).collect();
         let origin = if origin.is_empty() { String::new() } else { format!(" ({})", origin.join(" · ")) };
         let window = if self.attribution == Attribution::Window { " · matched by tool-call window" } else { "" };
+        let call = self.call.as_ref().map(|c| format!(" · call {c}")).unwrap_or_default();
         let branch = self.branch.as_ref().map(|b| format!(" · branch {b}")).unwrap_or_default();
-        format!("{}{origin}{window}{branch}{}", self.author, self.intent)
+        format!("{}{origin}{window}{call}{branch}{}", self.author, self.intent)
     }
 
     /// Labelled form for a single event: `by agent · omp session Extract auth · observed on branch main`.
@@ -523,7 +560,7 @@ pub fn event_parts(app: &AppRef, i: usize) -> EventParts {
     let local = e.end.with_timezone(&chrono::Local);
     EventParts {
         time, action, day: local.format("%Y-%m-%d").to_string(), zone: local.format("UTC%:z").to_string(),
-        author, attribution, harness, session: session_title(app.model, e), branch, intent,
+        author, attribution, harness, session: session_title(app.model, e), call: e.tool_call_id.as_deref().map(safe), branch, intent,
     }
 }
 
@@ -621,19 +658,22 @@ fn breadcrumb(crumbs: &[String], width: usize) -> String {
 }
 
 const STRIP_LABEL: &str = "Recorded";
+/// Same width as `STRIP_LABEL`: an open patch's strip says it no longer follows the records.
+const FROZEN_LABEL: &str = "Frozen  ";
 /// Plot cells the legend may never squeeze out of a single-line strip.
 const INLINE_CELLS: usize = 24;
 const MIN_CELLS: usize = 12;
 /// Room the selected event's name keeps in the legend, so the plot does not move with it.
 const SELECTED_WIDTH: usize = 22;
-/// Narrower than this, pages whose answer comes from Git give the strip's row to the answer.
-const GIT_STRIP_MIN_WIDTH: usize = 113;
+/// Narrower than 113 terminal columns (the frame takes two), pages whose answer comes from Git
+/// give the strip's row to the answer.
+const GIT_STRIP_MIN_WIDTH: usize = 113 - 2;
 /// Every glyph the strip can draw besides `▲`, in legend order. `○` and `░` keep the
 /// timeline's `?` for an unassigned branch: here the question is the author.
-const GLYPHS: [(char, &str); 5] = [('█', "edit"), ('○', "author unknown"), ('░', "during a checkout switch"), ('r', "read"), ('+', "several changes")];
+const GLYPHS: [(char, &str); 5] = [('█', "edit"), ('○', "author unknown"), ('░', "checkout switching"), ('r', "read"), ('+', "several records")];
 
 /// One recorded event as the strip draws it, independent of the model so an open patch can
-/// keep its strip exactly as it opened.
+/// keep its strip exactly as it opened, lane colour included.
 #[derive(Debug, Clone)]
 pub struct Mark {
     end: Ts,
@@ -641,13 +681,15 @@ pub struct Mark {
     glyph: (u8, char),
     /// Its tool call, so a call's records count as one change.
     change: Option<(usize, String)>,
-    branch: Option<String>,
+    /// Its branch's lane colour when the marks were taken.
+    hue: Option<Color>,
     marked: bool,
 }
 
 /// The marks of this file's recorded events, `marked` (an index into the model's events) as the
 /// selected one.
-pub fn strip_marks(app: &AppRef, recorded: &Recorded, marked: Option<usize>) -> Vec<Mark> {
+pub fn strip_marks(app: &AppRef, review: &FileReview, marked: Option<usize>) -> Vec<Mark> {
+    let recorded = &review.recorded;
     recorded.writes.iter().chain(&recorded.reads).map(|&i| {
         let e = &app.model.events[i];
         let glyph = match (e.kind, author(app.model, e).1) {
@@ -658,7 +700,8 @@ pub fn strip_marks(app: &AppRef, recorded: &Recorded, marked: Option<usize>) -> 
             (TouchKind::Write, _) => (3, '█'),
         };
         let change = e.tool_call_id.clone().map(|call| (e.who.0, call));
-        Mark { end: e.end, glyph, change, branch: event_branch(app, i), marked: Some(i) == marked }
+        let hue = event_branch(app, i).map(|branch| branch_hue(app, review, &branch));
+        Mark { end: e.end, glyph, change, hue, marked: Some(i) == marked }
     }).collect()
 }
 
@@ -705,19 +748,20 @@ fn paint(app: &AppRef, review: &FileReview, text: &str, base: Style) -> Line<'st
 }
 
 /// This file's recorded activity in the reviewed checkout on its own time scale over `range`,
-/// each mark at its completion in its branch's lane colour, the selected one as `▲`. The
-/// legend names the dates, zone and the `selected` event, and explains only glyphs the strip
-/// shows; the plot's width never depends on it. Glyphs carry every meaning; `faded` dims the
-/// strip, without a legend line of its own, on pages whose answer comes from Git, and drops it
-/// below `GIT_STRIP_MIN_WIDTH`.
-fn strip(app: &AppRef, review: &FileReview, marks: &[Mark], range: Option<(Ts, Ts)>, selected: Option<String>, faded: bool, width: usize) -> Vec<Line<'static>> {
+/// each mark at its completion in its branch's lane colour, the `selected` one as `▲`. `label`
+/// says whether it follows the records (`Recorded`) or stays as a patch opened (`Frozen`). The
+/// legend names the dates, zone and selected event, and explains only glyphs the strip shows;
+/// the plot's width never depends on it. Glyphs carry every meaning; `faded` dims the strip,
+/// without a legend, on pages whose answer comes from Git, and drops it below
+/// `GIT_STRIP_MIN_WIDTH`.
+fn strip(marks: &[Mark], range: Option<(Ts, Ts)>, label: &str, selected: Option<String>, faded: bool, width: usize) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthStr;
     let style = if faded { Style::default().fg(Color::DarkGray) } else { Style::default() };
     if faded && width < GIT_STRIP_MIN_WIDTH {
         return Vec::new();
     }
     let Some((first, last)) = range else {
-        return if faded { Vec::new() } else { vec![Line::styled(ellipsis(&format!("{STRIP_LABEL}  no recorded activity in this view"), width), style)] };
+        return if faded { Vec::new() } else { vec![Line::styled(ellipsis(&format!("{label}  no recorded activity in this view"), width), style)] };
     };
     let (from_day, to_day) = (first.with_timezone(&chrono::Local), last.with_timezone(&chrono::Local));
     let dates = if from_day.date_naive() == to_day.date_naive() {
@@ -725,7 +769,6 @@ fn strip(app: &AppRef, review: &FileReview, marks: &[Mark], range: Option<(Ts, T
     } else {
         format!("{} → {}", from_day.format("%Y-%m-%d"), to_day.format("%m-%d UTC%:z"))
     };
-    let selected = ellipsis(&format!("▲ {}", selected.as_deref().unwrap_or("selected")), SELECTED_WIDTH);
     // Room for the longest legend, so the plot never resizes with what it shows.
     let reserved = dates.width() + 3 + SELECTED_WIDTH + GLYPHS.iter().map(|(_, name)| 5 + name.width()).sum::<usize>();
     let inline = width >= STRIP_LABEL.len() + 2 + 8 + 1 + INLINE_CELLS + 1 + 8 + 3 + reserved;
@@ -738,7 +781,7 @@ fn strip(app: &AppRef, review: &FileReview, marks: &[Mark], range: Option<(Ts, T
         .unwrap_or_else(|| (hm(first), hm(last)));
     let cells = room(&from, &to);
     if cells < MIN_CELLS {
-        return vec![Line::styled(ellipsis(&format!("{STRIP_LABEL}  {from}–{to}"), width), style)];
+        return vec![Line::styled(ellipsis(&format!("{label}  {from}–{to}"), width), style)];
     }
     let span = (last - first).num_milliseconds();
     let column = |t: Ts| if span == 0 { cells / 2 } else {
@@ -759,7 +802,7 @@ fn strip(app: &AppRef, review: &FileReview, marks: &[Mark], range: Option<(Ts, T
         cell.2 |= mark.marked;
     }
     let mut shown = String::new();
-    let mut spans = vec![Span::styled(format!("{STRIP_LABEL}  {from} "), style)];
+    let mut spans = vec![Span::styled(format!("{label}  {from} "), style)];
     spans.extend(row.into_iter().map(|(changes, mark, marked)| {
         let glyph = match (marked, changes.len(), mark) {
             (true, ..) => '▲',
@@ -773,19 +816,23 @@ fn strip(app: &AppRef, review: &FileReview, marks: &[Mark], range: Option<(Ts, T
         }
         // The cell takes its mark's lane colour; dimmed pages and unknown branches stay plain.
         // Never bold: terminals that brighten bold text would shift the hue to another lane's.
-        let hue = mark.filter(|_| !faded).and_then(|m| m.branch.as_deref()).map(|b| branch_hue(app, review, b));
+        let hue = mark.filter(|_| !faded).and_then(|m| m.hue);
         Span::styled(glyph.to_string(), hue.map_or(style, |hue| Style::default().fg(hue)))
     }));
-    let key: String = GLYPHS.iter().filter(|(glyph, _)| shown.contains(*glyph)).map(|(glyph, name)| format!(" · {glyph} {name}")).collect();
+    // `▲` is explained only when something is selected.
+    let mut legend: Vec<String> = selected.filter(|_| shown.contains('▲')).map(|s| ellipsis(&format!("▲ {s}"), SELECTED_WIDTH)).into_iter().collect();
+    legend.extend(GLYPHS.iter().filter(|(glyph, _)| shown.contains(*glyph)).map(|(glyph, name)| format!("{glyph} {name}")));
     if inline {
-        spans.push(Span::styled(format!(" {to}   {dates} · {selected}{key}"), style));
+        // Git pages keep the plot where Recorded pages draw it, without the legend.
+        let tail = if faded { String::new() } else { format!("   {dates} · {}", legend.join(" · ")) };
+        spans.push(Span::styled(format!(" {to}{tail}"), style));
         return vec![Line::from(spans)];
     }
     spans.push(Span::styled(format!(" {to} · {dates}"), style));
     if faded {
         return vec![Line::from(spans)];
     }
-    vec![Line::from(spans), Line::styled(ellipsis(&format!("{selected}{key}"), width), Style::default().fg(Color::DarkGray))]
+    vec![Line::from(spans), Line::styled(ellipsis(&legend.join(" · "), width), Style::default().fg(Color::DarkGray))]
 }
 
 /// The recorded event the current page points at: the highlighted write, or the opened patch.
@@ -794,7 +841,6 @@ fn marked_event(review: &FileReview) -> Option<usize> {
     match review.pages.last()? {
         Page::Recorded { cursor, selected: Some(_) } => recorded.groups.get(*cursor).map(|group| recorded.writes[group[0]]),
         Page::Call { selected: Some(key), .. } => recorded.find(key).map(|pos| recorded.writes[pos]),
-        Page::Patch(patch) => recorded.find(&patch.event).map(|pos| recorded.writes[pos]),
         _ => None,
     }
 }
@@ -860,8 +906,10 @@ pub fn commit_context(list: &CommitList, source: &ReviewSource, commit: &FileCom
     if header.is_some_and(|head| head_label(head) == from) { commit_summary(commit) } else { format!("{} · in history from {from}", commit_summary(commit)) }
 }
 
-/// The keys that work on this page, with `q` naming the page it returns to.
-fn footer(review: &FileReview, page: &Page, wide: bool) -> String {
+/// The keys that work on this page, with `q` naming the page it returns to. Too wide for
+/// `width`, it gives up the least needed keys first; `q` and `?` always stay.
+fn footer(review: &FileReview, page: &Page, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
     let back = match review.pages.len().checked_sub(2).map(|i| &review.pages[i]) {
         None => "FILES",
         Some(Page::Checkouts { .. }) => "checkouts",
@@ -878,47 +926,58 @@ fn footer(review: &FileReview, page: &Page, wide: bool) -> String {
         Page::Recorded { .. } if review.recorded.writes.is_empty() => vec![],
         Page::Recorded { selected: None, .. } | Page::Call { selected: None, .. } => vec!["j/k select"],
         Page::Recorded { .. } => vec!["Enter inspect"],
-        Page::Call { .. } => vec!["Enter open patch"],
+        // A record may have no patch; opening it says why.
+        Page::Call { .. } => vec!["Enter open record"],
         Page::Commits(list) if list.error.is_some() => vec!["Enter try again"],
         Page::Commits(list) if list.pending.is_some() || list.opening.is_some() || list.rows() == 0 => vec![],
         Page::Commits(list) if list.selected >= list.commits.len() => vec!["Enter load more commits"],
         Page::Commits(_) => vec!["Enter open change"],
         Page::Parents { .. } => vec!["Enter compare"],
-        Page::Patch(patch) if patch.patch.is_ok() => vec!["j/k scroll", "D delta"],
+        Page::Patch(patch) if patch.patch.is_ok() => vec!["j/k scroll", "w wrap", "D delta"],
         Page::Patch(_) => vec![],
         Page::Pair(pair) if matches!(pair.result, Some(Err(_))) => vec!["Enter try again"],
         Page::Pair(pair) if pair.result.is_none() => vec![],
         Page::Pair(pair) => {
             let patch = pair.patch().is_some();
             let mut keys = vec!["j/k scroll"];
-            // Stacked identical sides show one text: there is no side to switch to.
-            let one_text = !wide && matches!(&pair.result, Some(Ok(found)) if matches!(found.status, FileStatus::Identical));
+            // Identical sides show one text: there is no side to switch to.
+            let one_text = matches!(&pair.result, Some(Ok(found)) if matches!(found.status, FileStatus::Identical));
             if !(patch && pair.cursor.patch) && !one_text {
                 keys.push("h/l side");
             }
+            match (patch, pair.cursor.patch) {
+                (true, true) => keys.push("Tab text"),
+                (true, false) => keys.push("Tab patch"),
+                _ => {}
+            }
+            keys.push("w wrap");
             if patch {
-                keys.extend(["Tab patch/text", "D delta"]);
+                keys.push("D delta");
             }
             keys
         }
     };
     let back = format!("q back to {back}");
-    let mut all: Vec<&str> = Vec::with_capacity(keys.len() + 3);
+    // (text, kept however narrow)
+    let mut all: Vec<(&str, bool)> = Vec::with_capacity(keys.len() + 3);
     // Enter leads on lists; on readers the way back does.
     let reader = matches!(page, Page::Patch(_) | Page::Pair(_));
     if reader {
-        all.push(&back);
-        all.extend(keys);
+        all.push((&back, true));
+        all.extend(keys.into_iter().map(|key| (key, false)));
     } else {
-        all.extend(keys);
-        all.push(&back);
+        all.extend(keys.into_iter().map(|key| (key, true)));
+        all.push((&back, true));
     }
-    all.push("? help");
-    // Last, so a narrow footer gives it up first.
+    all.push(("? help", true));
     if !reader && !matches!(page, Page::Recorded { selected: None, .. } | Page::Call { selected: None, .. }) {
-        all.push("j/k move");
+        all.push(("j/k move", false));
     }
-    format!(" {} ", all.join(" · "))
+    let text = |all: &[(&str, bool)]| format!(" {} ", all.iter().map(|(key, _)| *key).collect::<Vec<_>>().join(" · "));
+    while text(&all).width() > width && let Some(pos) = all.iter().rposition(|(_, kept)| !kept) {
+        all.remove(pos);
+    }
+    text(&all)
 }
 
 fn boxed(f: &mut Frame, area: Rect, title: String, footer: &str) -> Rect {
@@ -989,7 +1048,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     let kind = if review.kind == PathKind::Regular { String::new() } else { format!(" [{}]", kind_name(review.kind)) };
     let title = format!(" Compare file · {}{kind} ", path_name(&review.rel));
     // Help covers the reader; its keys are Help's until it closes.
-    let footer = if app.ui.mode == Mode::Help { " Help is open · q closes it ".to_owned() } else { footer(review, page, area.width >= 100) };
+    let footer = if app.ui.mode == Mode::Help { " Help is open · q closes it ".to_owned() } else { footer(review, page, usize::from(area.width.saturating_sub(2))) };
     let inner = boxed(f, area, title, &footer);
     let width = usize::from(inner.width);
     let anchored = review.target.is_some();
@@ -997,11 +1056,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     let strip = match page {
         _ if !anchored => Vec::new(),
         // An open patch draws the strip it opened with.
-        Page::Patch(patch) => strip(app, review, &patch.marks, patch.range, Some(patch.crumb.clone()), faded, width),
+        Page::Patch(patch) => strip(&patch.marks, patch.range, FROZEN_LABEL, Some(patch.crumb.clone()), faded, width),
         _ => {
             let marked = marked_event(review);
-            let marks = strip_marks(app, &review.recorded, marked);
-            strip(app, review, &marks, review.recorded.range(app.model), marked.map(|i| event_crumb(app.model, i)), faded, width)
+            let marks = strip_marks(app, review, marked);
+            strip(&marks, review.recorded.range(app.model), STRIP_LABEL, marked.map(|i| event_crumb(app.model, i)), faded, width)
         }
     };
     let [trail, fact, activity, _, heading, body] = Layout::vertical([
@@ -1041,8 +1100,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         }
         Page::Actions { selected } => {
             f.render_widget(Paragraph::new(ellipsis("Each answers its own question; they need not agree", width)), heading);
-            let rows: Vec<_> = action_rows(review).into_iter().map(|row| match row.disabled {
+            let view = view_label(app);
+            let rows: Vec<_> = action_rows(review).into_iter().enumerate().map(|(i, row)| match row.disabled {
                 Some(why) => ListRow { text: format!("{} — unavailable", row.label), note: Some(why.to_owned()), enabled: false },
+                // The recorded lens names what this view lets it see.
+                None if i == 0 => ListRow { text: row.label, note: Some(format!("{} In view: {view}", row.source)), enabled: true },
                 None => ListRow { text: row.label, note: Some(row.source), enabled: true },
             }).collect();
             list(f, body, &rows, Some(*selected), &paint);
@@ -1056,6 +1118,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             if recorded.revision != app.model.revision {
                 return message(f, "Recorded activity changed; refreshing…".into());
             }
+            let view = view_label(app);
             if recorded.writes.is_empty() {
                 let open: Vec<&str> = action_rows(review).iter().skip(1).filter(|row| row.disabled.is_none())
                     .map(|row| if row.label.starts_with("Uncommitted") { "HEAD → work now" } else { "Commits" }).collect();
@@ -1064,11 +1127,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
                     [one] => format!(" {one} is still available under what to compare."),
                     [a, b, ..] => format!(" {a} and {b} are still available under what to compare."),
                 };
-                return message(f, format!("No recorded edit to inspect in this view.{next}"));
+                return message(f, format!("No recorded edit to inspect in view ({view}).{next}"));
             }
             let rows: Vec<_> = recorded.groups.iter()
                 .map(|group| group_list_row(app, recorded, group, dated, width.saturating_sub(GUTTER.len()))).collect();
-            let area = lost_selection(f, body, selected.is_none(), width);
+            // What the counts and rows cover, so absent here never reads as never happened.
+            let [scope, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
+            f.render_widget(Paragraph::new(ellipsis(&format!("In view: {view}"), width)).fg(Color::DarkGray), scope);
+            let area = lost_selection(f, rest, selected.is_none(), width);
             list(f, area, &rows, selected.is_some().then_some(*cursor), &paint);
         }
         Page::Call { lead, cursor, selected } => {
@@ -1076,23 +1142,18 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
                 return message(f, "This tool call is no longer in the recorded activity; q goes back.".into());
             };
             let parts = event_parts(app, recorded.writes[group[0]]);
-            let call = match lead {
-                ObsKey::Transcript { call: Some(call), .. } => format!("tool call {}", safe(call)),
-                _ => "tool call".into(),
-            };
-            let heading_text = format!("{call} · {}", parts.who());
-            f.render_widget(Paragraph::new(paint(&ellipsis(&heading_text, width), Style::default())), heading);
+            f.render_widget(Paragraph::new(paint(&ellipsis(&parts.who(), width), Style::default())), heading);
             let rows: Vec<_> = group.iter().map(|&pos| ListRow::line(event_parts(app, recorded.writes[pos]).what())).collect();
             let area = lost_selection(f, body, selected.is_none(), width);
             list(f, area, &rows, selected.is_some().then_some(*cursor), &paint);
         }
         Page::Patch(patch) => {
-            let heading_text = format!(
-                "Recorded patch of this event · {} {} {} · {}", patch.heading.day, patch.heading.time, patch.heading.zone, patch.heading.action,
-            );
+            // What happened first; when, who and where under it.
+            let heading_text = format!("Recorded {}{}", patch.heading.action, arrivals(app, review, patch));
             f.render_widget(Paragraph::new(ellipsis(&heading_text, width)), heading);
             let dim = Style::default().fg(Color::DarkGray);
-            let mut about: Vec<Line> = antty::tui::wrap_words(&patch.heading.provenance(), width.max(1)).into_iter()
+            let when = format!("{} {} {} · {}", patch.heading.day, patch.heading.time, patch.heading.zone, patch.heading.provenance());
+            let mut about: Vec<Line> = antty::tui::wrap_words(&when, width.max(1)).into_iter()
                 .map(|l| paint(&l, Style::default())).collect();
             about.extend(antty::tui::wrap_words(&identity(&patch.event), width.max(1)).into_iter().map(|l| Line::styled(l, dim)));
             let [about_area, text_area] = Layout::vertical([Constraint::Length(about.len() as u16), Constraint::Min(0)]).areas(body);
@@ -1107,7 +1168,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
                         };
                         Line::styled(safe(line), style)
                     }).collect();
-                    f.render_widget(Paragraph::new(lines), text_area);
+                    f.render_widget(super::compare::reader_text(lines, text_area.width, patch.wrap), text_area);
                 }
                 Err(why) => f.render_widget(
                     Paragraph::new(format!("No patch for this recorded change: {}", safe(why))).wrap(Wrap { trim: true }), text_area,
@@ -1153,7 +1214,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
                 .map(|(i, p)| ListRow::line(format!("parent {}  {} → {}", i + 1, p.as_str(), short(&commit.oid)))).collect();
             list(f, body, &rows, Some(*selected), &paint);
         }
-        Page::Pair(pair) => render_pair(f, heading, body, area.width >= 100, pair, &paint),
+        Page::Pair(pair) => render_pair(f, heading, body, area.width >= 100, pair, recorded_line(app, recorded), &paint),
     }
 }
 
@@ -1177,7 +1238,30 @@ fn lost_selection(f: &mut Frame, body: Rect, lost: bool, width: usize) -> Rect {
     rest
 }
 
-fn render_pair(f: &mut Frame, heading: Rect, body: Rect, wide: bool, page: &PairPage, paint: &dyn Fn(&str, Style) -> Line<'static>) {
+/// The pair's answer as a sentence: what differs between the two endpoints, and where.
+fn answer(pair: &FilePair, source: &FilePairSource) -> String {
+    let status = status_text(pair);
+    let sentence = match source {
+        FilePairSource::HeadWork => {
+            let at = match &pair.endpoints[1] {
+                FileEndpoint::Work { captured_at } => format!(" read at {}", super::history::hms(*captured_at)),
+                _ => String::new(),
+            };
+            match &pair.status {
+                FileStatus::Identical => format!("no difference from HEAD in the file{at}"),
+                FileStatus::AbsentBoth | FileStatus::Directories | FileStatus::OutsideCapture(_) => status,
+                _ => format!("{status} since HEAD in the file{at}"),
+            }
+        }
+        FilePairSource::Commit { commit, .. } if matches!(pair.status, FileStatus::Identical) => format!("no change to this path in commit {}", short(commit)),
+        FilePairSource::Commit { commit, parent: None } => format!("{status} in root commit {}", short(commit)),
+        FilePairSource::Commit { commit, .. } => format!("{status} in commit {}", short(commit)),
+    };
+    let mut chars = sentence.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
+fn render_pair(f: &mut Frame, heading: Rect, body: Rect, wide: bool, page: &PairPage, recorded: Option<String>, paint: &dyn Fn(&str, Style) -> Line<'static>) {
     let pair = match &page.result {
         None => {
             f.render_widget(Paragraph::new("Reading this path…"), heading);
@@ -1195,26 +1279,26 @@ fn render_pair(f: &mut Frame, heading: Rect, body: Rect, wide: bool, page: &Pair
         Some(Ok(pair)) => pair,
     };
     let identical = matches!(pair.status, FileStatus::Identical);
-    let note = if page.cursor.patch && pair.content.patch.is_some() {
-        " · patch · Tab for endpoint text"
+    let patch = page.cursor.patch && pair.content.patch.is_some();
+    let note = if patch {
+        " · patch".to_owned()
     } else if pair.content.patch.is_some() {
-        " · endpoint text · Tab for patch"
-    } else if identical {
-        ""
+        " · endpoint text".to_owned()
+    } else if identical || pair.content.patch_note.is_empty() {
+        String::new()
     } else {
-        pair.content.patch_note
+        format!(" · {}", pair.content.patch_note.trim_start_matches(" · "))
     };
-    let note = if note.is_empty() || note.starts_with(" · ") { note.to_owned() } else { format!(" · {note}") };
-    let lens = match &page.source {
-        FilePairSource::HeadWork => "HEAD → captured work".to_owned(),
-        FilePairSource::Commit { commit, .. } => format!("commit {}", short(commit)),
-    };
-    f.render_widget(Paragraph::new(format!("{lens} · {}{note}", status_text(pair))).bold(), heading);
     let width = usize::from(body.width).max(1);
+    f.render_widget(Paragraph::new(ellipsis(&format!("{}{note}", answer(pair, &page.source)), width)).bold(), heading);
     let mut headings: Vec<Line> = page.context.iter().flat_map(|context| antty::tui::wrap_words(context, width))
         .map(|l| paint(&l, Style::default())).collect();
+    // Recorded edits sit beside a Git answer on a line of their own: neither explains the other.
+    headings.extend(recorded.iter().flat_map(|line| antty::tui::wrap_words(line, width)).map(|l| paint(&l, Style::default())));
     // Kind and mode only when they are part of the answer; an absent side always says so.
     let typed = matches!(&pair.status, FileStatus::Changed(changes) if changes.iter().any(|c| matches!(c, DriftKind::Mode | DriftKind::Type)));
+    // `>` marks the side h/l moves to; a patch or one shared text has none.
+    let sided = !patch && !identical;
     headings.extend([0, 1].map(|i| {
         let variant = match pair.entries[i].as_ref() {
             None => ": absent".to_owned(),
@@ -1223,19 +1307,19 @@ fn render_pair(f: &mut Frame, heading: Rect, body: Rect, wide: bool, page: &Pair
         };
         paint(&format!(
             "{} {} {}{variant}",
-            if page.cursor.side == i { '>' } else { ' ' },
+            if sided && page.cursor.side == i { '>' } else { ' ' },
             if i == 0 { 'A' } else { 'B' },
             endpoint_label(&pair.endpoints[i], i),
         ), Style::default())
     }));
     let [head, text] = Layout::vertical([Constraint::Length(headings.len() as u16), Constraint::Min(0)]).areas(body);
     f.render_widget(Paragraph::new(headings), head);
-    // Stacked sides that match say so once, with the text once.
-    if identical && !wide && !(page.cursor.patch && pair.content.patch.is_some()) {
+    // Sides that match say so once, with the text once.
+    if identical && !patch {
         let [label, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(text);
         f.render_widget(Paragraph::new("  A and B · identical text").bold(), label);
         let lines = super::compare::variant_lines(pair.entries[0].as_ref(), &pair.content.sides[0], None, page.cursor.scroll, rest.height);
-        f.render_widget(Paragraph::new(lines), rest);
+        f.render_widget(super::compare::reader_text(lines, rest.width, page.cursor.wrap), rest);
         return;
     }
     render_text(f, text, wide, page.cursor, &pair_text(pair));

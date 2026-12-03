@@ -337,10 +337,10 @@ worktrees.
 | Key | Action |
 | --- | --- |
 | `d (file row)` | compare one file without typing revisions: recorded changes, uncommitted HEAD → work now, commits from this checkout's HEAD (or pinned/recorded HEAD) |
-| `Enter/q (Compare file)` | inspect the selected list item / back one level; result: Tab patch/text, h/l side, D delta |
-| `strip (Compare file)` | the file's recorded activity in that checkout, in branch lane colours: ▲ selected · █ edit · ○ author unknown · ░ during a checkout switch · r read · + several changes; dim on Git pages, gone there below 113 columns; frozen while a patch is open |
+| `Enter/q (Compare file)` | inspect the selected list item / back one level; result: Tab patch/text, h/l side, w wrap, D delta |
+| `strip (Compare file)` | the file's recorded activity in that checkout, in branch lane colours: ▲ selected · █ edit · ○ author unknown · ░ checkout switching · r read · + several records; dim on Git pages, gone there below 113 columns; Frozen while a patch is open |
 | `:compare <A> <B>` | pinned drift in the target checkout; each side ref:<revision> or work (bounded capture) |
-| `Enter (Compare)` | inspect both typed variants and the immutable patch; h/l side, Tab text/patch, D delta |
+| `Enter (Compare)` | inspect both typed variants and the immutable patch; h/l side, Tab text/patch, w wrap, D delta |
 | `a (Compare)` | recorded activity on the selected paths: A, B or other (unmatched context) |
 | `e (Compare/pair)` | comparison is read-only; Enter on a comparison row inspects the pair |
 | `a → Detail` | linked activity is read-only: `e` refuses; `:edit-live` opens the live file |
@@ -360,7 +360,10 @@ time; branch names are local branch tips pointing at a commit now. Enter on a co
 change: against its parent (a merge asks which parent) or, for a root commit, against absence. A
 commit touching the path is not evidence that an agent authored it. Each choice says which
 question it answers: what the sessions or the watcher recorded, whether the file on disk differs
-from HEAD now, and what changed this exact path in history from HEAD.
+from HEAD now, and what changed this exact path in history from HEAD. Recorded evidence is
+always what the current view admits, and the review names it (`In view: all sessions`, or the
+session, `:scope` and action filter in force), so a record missing here is not a record that
+never happened.
 
 The top of every Compare file page says where you are. The breadcrumb
 (`FILES › repo › Recorded changes › 10:14:00 write`) shows the path through the pages, and the
@@ -369,35 +372,43 @@ footer names where `q` returns. Once a checkout is chosen, the next line names i
 instant and the HEAD recorded there; it carries no clock of its own, and says `moved since
 opened` when a later Git read finds HEAD elsewhere. Below that, the file's recorded activity in
 that checkout sits on its own time scale, each event at its completion in its branch's lane
-colour: `█` edit, `○` author not established, `░` recorded during a checkout switch, `r` read,
-`+` several changes in one cell, and `▲` the recorded change you have selected or opened. (`?`
-stays the timeline's mark for an unassigned branch.) The strip gives the date and UTC offset (in
-its legend when wide, after the plot when narrow); the legend names the selected change
-(`▲ 10:14:00 write`) and explains only the glyphs the strip shows; the
-plot never changes width. On Git pages the strip is dimmed without a legend line, and below 113
-columns it gives its row to the answer. While a recorded patch is open its strip stays exactly
-as it opened, marker included, even if records disappear; any record that appears since is
-counted on the checkout line (`2 new records since opened`) rather than drawn. If a refresh
-removes the selected change, the list highlights nothing, says so above the list, and offers
-`j/k select` until you pick one again.
+colour: `█` edit, `○` author not established, `░` recorded while the checkout was switching,
+`r` read, `+` several records in one cell, and `▲` the recorded change you have selected or
+opened. (`?` stays the timeline's mark for an unassigned branch.) The strip gives the date and
+UTC offset (in its legend when wide, after the plot when narrow); the legend names the selected
+change (`▲ 10:14:00 write`) and explains only the glyphs the strip shows; the plot never
+changes width. On Git pages the strip is dimmed without a legend, and below 113 columns it
+gives its row to the answer. While a recorded patch is open its strip is labelled `Frozen` and
+stays exactly as it opened, marker and lane colours included, even if records disappear; any
+record that appears since is counted in the patch heading (`2 new records since opened`) rather
+than drawn. If a refresh removes the selected change, the list highlights nothing, says so above
+the list, and offers `j/k select` until you pick one again.
 
 Recorded changes lists one row per tool call — a move and its companion write are one row,
 `move + write` — and one per watcher record; the heading counts them apart (`2 tool calls · 2
 watcher changes · 0 reads`), and the strip's legend dates them (each row carries its month and
-day when they span several days). Rows name the harness and session (`agent (omp · Extract auth)`)
-and the branch the change was observed on, in its lane colour. Enter on a call that left one
-record opens its patch; on one that left several, it lists them (breadcrumb `mv-auth (2
-records)`) and Enter opens each record's patch. A watcher record matched to an author
-only because it fell inside one tool-call window says `matched by tool-call window`. A recorded
-patch spells this out (`by agent · omp session Extract auth · observed on branch main`, or
-`attributed to agent by its tool-call window`) under a dated heading and adds, dimmed, the tool
-call and log file or the watcher observation it came from. Commit rows carry the commit date and
-UTC offset and, on a second line, `tips of local branches: side, main`; a commit's result repeats
-`Subject: …` and its date, and names the history it was found in when that is not the HEAD on
-the checkout line. *HEAD → captured work* compares HEAD with one dated read of the file (`work
-captured … · not live`) and says so: recorded edits can exist even when the two match. When the
-two sides are identical and stacked, the text is shown once. Result endpoints show kind and mode
-only when they changed, and a failed comparison retries with Enter.
+day when they span several days). Rows name the harness and session (`agent (omp · Extract
+auth)`), the tool call (`call mv-auth`) and the branch the change was observed on, in its lane
+colour. Enter on a call that left one record opens it; on one that left several, it lists them
+(breadcrumb `mv-auth (2 records)`) and Enter opens each record — its patch, or why it has none.
+A watcher record matched to an author only because it fell inside one tool-call window says
+`matched by tool-call window`. A recorded patch leads with what happened (`Recorded move →
+packages/auth/index.rs`), then when and by whom (`2026-01-01 10:13:59–10:14:00 UTC+00:00 · by
+agent · omp session Extract auth · observed on branch main`, or `attributed to agent by its
+tool-call window`), and adds, dimmed, the tool call and log file or the watcher observation it
+came from. Commit rows carry the commit date and UTC offset and, on a second line, `tips of
+local branches: side, main`; a commit's result repeats `Subject: …` and its date, and names the
+history it was found in when that is not the HEAD on the checkout line.
+
+Git results lead with the answer: `No difference from HEAD in the file read at 11:15:31`,
+`Content changed in commit 1a2b3c4`, `Added in root commit fd8da43`. *HEAD → captured work*
+compares HEAD with one dated read of the file (`work captured … · not live`), not the history
+between; when the view has recorded edits on the path, a separate line lists them (`Recorded
+edits in view: 2 tool calls · 2 watcher changes · latest 10:26:01 on branch feat/auth`) so the
+two answers sit side by side. Identical sides show their text once. Result endpoints show kind
+and mode only when they changed, and a failed comparison retries with Enter. A line too long
+for the reader ends in a dim `›`; `w` wraps long lines instead. When the footer is too narrow
+for every key, it keeps `q` and `?` and drops the least needed keys first.
 
 ![Animated antty walkthrough: select auth.rs, press d, choose the checkout, read the checkout and HEAD header and the file's activity strip, open a dated recorded edit with its session and tool call, compare HEAD with one read of the file, and inspect the root commit in HEAD's history](demo/file-review.gif)
 

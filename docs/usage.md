@@ -338,7 +338,7 @@ worktrees.
 | --- | --- |
 | `d (file row)` | compare one file without typing revisions: recorded changes, uncommitted HEAD → work now, commits from this checkout's HEAD (or pinned/recorded HEAD) |
 | `Enter/q (Compare file)` | inspect the selected list item / back one level; result: Tab patch/text, h/l side, D delta |
-| `strip (Compare file)` | the file's recorded activity in that checkout, in branch lane colours: ▲ selected · █ edit · r read · ? author unknown · + several changes; dim on Git pages, gone there below 113 columns; frozen while a patch is open |
+| `strip (Compare file)` | the file's recorded activity in that checkout, in branch lane colours: ▲ selected · █ edit · ○ author unknown · ░ during a checkout switch · r read · + several changes; dim on Git pages, gone there below 113 columns; frozen while a patch is open |
 | `:compare <A> <B>` | pinned drift in the target checkout; each side ref:<revision> or work (bounded capture) |
 | `Enter (Compare)` | inspect both typed variants and the immutable patch; h/l side, Tab text/patch, D delta |
 | `a (Compare)` | recorded activity on the selected paths: A, B or other (unmatched context) |
@@ -358,31 +358,36 @@ this path* lists Git history of the exact path (no rename following) reachable f
 checkout's HEAD — the pinned commit with `:tree ref`, the recorded HEAD in `:history` — 50 at a
 time; branch names are local branch tips pointing at a commit now. Enter on a commit opens its
 change: against its parent (a merge asks which parent) or, for a root commit, against absence. A
-commit touching the path is not evidence that an agent authored it.
+commit touching the path is not evidence that an agent authored it. Each choice says which
+question it answers: what the sessions or the watcher recorded, whether the file on disk differs
+from HEAD now, and what changed this exact path in history from HEAD.
 
 The top of every Compare file page says where you are. The breadcrumb
 (`FILES › repo › Recorded changes › 10:14:00 write`) shows the path through the pages, and the
 footer names where `q` returns. Once a checkout is chosen, the next line names it and its HEAD
-(`checkout repo · HEAD main @ fd8da43`), the pinned tree, or the `:history` instant and the HEAD
-recorded there; it carries no clock of its own, and says `(moved since opened)` when a later Git
-read finds HEAD elsewhere. Below that, the file's recorded activity in that checkout sits on its
-own time scale, each event at its completion in its branch's lane colour: `█` edit, `r` read,
-`?` author not established, `+` several changes in one cell, and `▲` the recorded change you have
-selected or opened. The legend gives the date and UTC offset and names the selected change
-(`▲ 10:14:00 write`); it keeps one width, so the plot never moves. On Git pages the strip is
-dimmed without a legend line, and below 113 columns it gives its row to the answer. While a
-recorded patch is open the strip keeps the events and time range it opened with; any record
-that appears since, even one dated inside that range, is counted on the checkout line (`2 new
-records since opened`) rather than drawn. If a refresh removes the selected change, the list
-highlights nothing, says so above the list, and offers `j/k select` until you pick one again.
+(`checkout repo · HEAD main @ fd8da43 · read when opened`), the pinned tree, or the `:history`
+instant and the HEAD recorded there; it carries no clock of its own, and says `moved since
+opened` when a later Git read finds HEAD elsewhere. Below that, the file's recorded activity in
+that checkout sits on its own time scale, each event at its completion in its branch's lane
+colour: `█` edit, `○` author not established, `░` recorded during a checkout switch, `r` read,
+`+` several changes in one cell, and `▲` the recorded change you have selected or opened. (`?`
+stays the timeline's mark for an unassigned branch.) The strip gives the date and UTC offset (in
+its legend when wide, after the plot when narrow); the legend names the selected change
+(`▲ 10:14:00 write`) and explains only the glyphs the strip shows; the
+plot never changes width. On Git pages the strip is dimmed without a legend line, and below 113
+columns it gives its row to the answer. While a recorded patch is open its strip stays exactly
+as it opened, marker included, even if records disappear; any record that appears since is
+counted on the checkout line (`2 new records since opened`) rather than drawn. If a refresh
+removes the selected change, the list highlights nothing, says so above the list, and offers
+`j/k select` until you pick one again.
 
 Recorded changes lists one row per tool call — a move and its companion write are one row,
 `move + write` — and one per watcher record; the heading counts them apart (`2 tool calls · 2
-watcher changes · 0 reads`), with the date and UTC offset (each row carries its month and day
-when they span several days). Rows name the harness and session (`agent (omp · Extract auth)`)
+watcher changes · 0 reads`), and the strip's legend dates them (each row carries its month and
+day when they span several days). Rows name the harness and session (`agent (omp · Extract auth)`)
 and the branch the change was observed on, in its lane colour. Enter on a call that left one
-record opens its patch; on one that left several, it lists them (`tool call mv-auth · … · 2
-records on this path`) and Enter opens each record's patch. A watcher record matched to an author
+record opens its patch; on one that left several, it lists them (breadcrumb `mv-auth (2
+records)`) and Enter opens each record's patch. A watcher record matched to an author
 only because it fell inside one tool-call window says `matched by tool-call window`. A recorded
 patch spells this out (`by agent · omp session Extract auth · observed on branch main`, or
 `attributed to agent by its tool-call window`) under a dated heading and adds, dimmed, the tool

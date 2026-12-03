@@ -360,9 +360,11 @@ impl App {
             Some(at) => Err(format!("content captured after {}: not shown in history", ui::history::hms(at))),
             None => crate::delta::event_patch(&self.model, e).map_err(str::to_owned),
         };
+        // The strip as it stands now, marker included, travels with the patch.
+        let marks = app.ui.file_review.as_ref().map(|file| review::strip_marks(&app, &file.recorded, Some(i))).unwrap_or_default();
         if let Some(file) = self.ui.file_review.as_mut() {
             let (range, members) = (file.recorded.range(&self.model), file.recorded.members(&self.model));
-            file.pages.push(Page::Patch(RecordedPatch { event, crumb, heading, patch, scroll: 0, range, members }));
+            file.pages.push(Page::Patch(RecordedPatch { event, crumb, heading, patch, scroll: 0, range, marks, members }));
         }
     }
 

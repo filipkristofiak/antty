@@ -74,7 +74,7 @@ Wait+Screen@20s /2 tool calls · 2 watcher changes/
 Wait+Screen@20s /move \+ write/
 Sleep 3.2s
 Enter
-Wait+Screen@20s /2 records on this path/
+Wait+Screen@20s /mv-auth \(2 records\)/
 Sleep 2.8s
 Type "q"
 Sleep 500ms

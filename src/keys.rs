@@ -3164,7 +3164,7 @@ mod tests {
         let shown = screen(&app);
         let strip = format!("Recorded  {}", ui::history::hms(ts(2)));
         for text in ["Compare file · main.rs", "FILES › repo", strip.as_str(), "Recorded changes · 1 other record · 0 reads",
-            "Uncommitted changes · HEAD → work now", "Git history of this exact path from HEAD", "Enter open · q back to FILES · ? help"] {
+            "Uncommitted changes · HEAD → work now", "What changed this exact path in history from HEAD?", "Enter open · q back to FILES · ? help"] {
             assert!(shown.contains(text), "{text}: {shown}");
         }
         assert!(!shown.contains("Zoom (+/-)"), "timeline hints don't advertise keys the review owns: {shown}");
@@ -3321,7 +3321,7 @@ mod tests {
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(review_page(&app), "call");
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("tool call edit-b · ") && shown.contains("2 records on this path") && shown.contains("q back to recorded changes"), "{shown}");
+        assert!(shown.contains("› edit-b (2 records)") && shown.contains("tool call edit-b · ") && shown.contains("q back to recorded changes"), "{shown}");
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(review_page(&app), "patch", "a record of the call opens its own patch");
         app.handle_key(key(KeyCode::Char('q')));
@@ -3340,6 +3340,11 @@ mod tests {
         app.rebuild();
         let shown = screen_at(&app, 140);
         assert!(shown.contains("· 2 new records since opened") && strip_line(&app) == opened, "{shown}");
+        // Records disappear (a compaction, a narrower scope): the open patch's strip, marker
+        // included, stays as it opened.
+        app.model.clear_participant_data(Model::YOU);
+        app.rebuild();
+        assert_eq!(strip_line(&app), opened, "a frozen strip loses nothing");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -3402,6 +3407,9 @@ mod tests {
         let shown = screen(&app);
         assert!(shown.contains("fs modified  author uncertain (checkout was switching)") && shown.contains("fs modified  unattributed watcher change"), "{shown}");
         assert_eq!(shown.matches("fs modified  you").count(), 1, "only the window-matched receipt names an author: {shown}");
+        let wide = screen_at(&app, 140);
+        assert!(wide.contains("○ author unknown") && wide.contains("░ during a checkout switch") && !wide.contains("r read") && !wide.contains("+ several"),
+            "the legend explains the strip's own glyphs, and only those: {wide}");
         assert!(screen_at(&app, 140).contains("fs modified  you · matched by tool-call window"), "{}", screen_at(&app, 140));
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
@@ -3479,7 +3487,7 @@ mod tests {
         assert!(screen(&app).contains("checkout repo · reading HEAD…"));
         let main = HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: Some(oid('b')) };
         assert!(app.handle_git_result(head, Ok(GitAnswer::Head(main))));
-        assert!(screen(&app).contains("checkout repo · HEAD main @ bbbbbbb"), "{}", screen(&app));
+        assert!(screen(&app).contains("checkout repo · HEAD main @ bbbbbbb · read when opened"), "{}", screen(&app));
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
         let GitRequest::InspectFile { request_id: first, .. } = rx.try_recv().unwrap() else { panic!("pair request") };
@@ -3503,7 +3511,8 @@ mod tests {
         assert!(screen_at(&app, 140).contains(ui::file_review::HEAD_WORK_SCOPE), "the result says what it compares: {}", screen_at(&app, 140));
         let shown = screen(&app);
         assert!(shown.contains("HEAD → captured work · unchanged") && shown.contains("A detached HEAD @ aaaaaaa"), "{shown}");
-        assert!(shown.contains("checkout repo · detached HEAD @ aaaaaaa (moved since opened)"), "a later HEAD read updates the header: {shown}");
+        assert!(!shown.contains("h/l side"), "one text, no side to switch: {shown}");
+        assert!(shown.contains("checkout repo · detached HEAD @ aaaaaaa · moved since opened"), "a later HEAD read updates the header: {shown}");
         app.handle_key(key(KeyCode::Char('q')));
 
         app.handle_key(key(KeyCode::Char('j')));
@@ -3587,7 +3596,7 @@ mod tests {
         };
         assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileHistory(std::sync::Arc::new(page)))));
         let date = at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M UTC%:z").to_string();
-        assert!(screen_at(&app, 140).contains(&format!("ccccccc  {date}  edit")) && screen_at(&app, 140).contains("Enter open this commit's change"));
+        assert!(screen_at(&app, 140).contains(&format!("ccccccc  {date}  edit")) && screen_at(&app, 140).contains("Enter open change"));
         app.handle_key(key(KeyCode::Enter));
         assert!(matches!(rx.try_recv().unwrap(), GitRequest::FileParents { .. }));
         assert!(screen_at(&app, 140).contains(&format!("ccccccc  {date}  edit  · reading parents…")));
@@ -3661,7 +3670,7 @@ mod tests {
         app.handle_key(key(KeyCode::Char('d')));
         let shown = screen(&app);
         assert!(shown.contains("FILES › repo › What to compare") && shown.contains("checkout repo · pinned tree main @ bbbbbbb")
-            && shown.contains("Git history of this exact path from main @ bbbbbbb"), "{shown}");
+            && shown.contains("What changed this exact path in history from main @ bbbbbbb?"), "{shown}");
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));

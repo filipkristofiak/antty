@@ -49,6 +49,7 @@ impl App {
             kind: *kind,
             target: None,
             head: None,
+            opened_head: None,
             recorded: Recorded::default(),
             pages: Vec::new(),
         };
@@ -144,18 +145,34 @@ impl App {
         let Some(file) = self.ui.file_review.as_mut() else { return };
         let Some(target) = &file.target else { return };
         file.recorded = Recorded::collect(&self.model, &self.projection, &self.tree, &file.origin, target.root, &file.rel);
+        let recorded = &file.recorded;
         let mut lost = false;
+        let mut forget = |selected: &mut Option<review::ObsKey>| {
+            *selected = None;
+            lost = true;
+        };
         for page in &mut file.pages {
-            let Page::Recorded { cursor, selected } = page else { continue };
-            match selected.as_ref().map(|key| file.recorded.find(key)) {
-                Some(Some(i)) => *cursor = i,
-                Some(None) => {
-                    *selected = None;
-                    lost = true;
+            match page {
+                Page::Recorded { cursor, selected } => {
+                    match selected.as_ref().map(|key| recorded.find(key).and_then(|pos| recorded.group_of(pos))) {
+                        Some(Some(group)) => *cursor = group,
+                        Some(None) => forget(selected),
+                        None => {}
+                    }
+                    *cursor = (*cursor).min(recorded.groups.len().saturating_sub(1));
                 }
-                None => {}
+                Page::Call { lead, cursor, selected } => {
+                    let group = recorded.find(lead).and_then(|pos| recorded.group_of(pos)).map(|g| &recorded.groups[g]);
+                    let found = selected.as_ref().map(|key| recorded.find(key).and_then(|pos| group?.iter().position(|&p| p == pos)));
+                    match found {
+                        Some(Some(at)) => *cursor = at,
+                        Some(None) => forget(selected),
+                        None => {}
+                    }
+                    *cursor = (*cursor).min(group.map_or(0, |g| g.len().saturating_sub(1)));
+                }
+                _ => {}
             }
-            *cursor = (*cursor).min(file.recorded.writes.len().saturating_sub(1));
         }
         if lost {
             self.ui.flash = Some(review::SELECTION_CHANGED.into());
@@ -184,11 +201,15 @@ impl App {
     pub(super) fn handle_file_review_reply(&mut self, id: u64, result: Result<GitAnswer, String>) -> bool {
         let Some(file) = self.ui.file_review.as_mut() else { return false };
         if file.head == Some(HeadFact::Pending(id)) {
-            file.head = Some(HeadFact::Known(match result {
-                Ok(GitAnswer::Head(head)) => Ok((head, chrono::Utc::now())),
+            let head = match result {
+                Ok(GitAnswer::Head(head)) => Ok(head),
                 Ok(_) => Err("Unexpected Git reply".into()),
                 Err(why) => Err(why),
-            }));
+            };
+            if let Ok(head) = &head {
+                file.opened_head.get_or_insert_with(|| head.clone());
+            }
+            file.head = Some(HeadFact::Known(head));
             return true;
         }
         let Some(page) = file.pages.iter_mut().find(|page| page.awaits(id)) else { return false };
@@ -235,7 +256,8 @@ impl App {
         if let Some(head) = fresh_head
             && file.head.is_some()
         {
-            file.head = Some(HeadFact::Known(Ok((head, chrono::Utc::now()))));
+            file.opened_head.get_or_insert_with(|| head.clone());
+            file.head = Some(HeadFact::Known(Ok(head)));
         }
         if let Some((commit, found)) = parents {
             self.open_commit(commit, found);
@@ -249,7 +271,7 @@ impl App {
         let context = self.ui.file_review.as_ref().and_then(|file| {
             let source = file.target.as_ref().map(|t| &t.source)?;
             let header = match &file.head {
-                Some(HeadFact::Known(Ok((head, _)))) => Some(head),
+                Some(HeadFact::Known(Ok(head))) => Some(head),
                 _ => None,
             };
             file.pages.iter().rev().find_map(|page| match page {
@@ -357,6 +379,7 @@ impl App {
                 if matches!(file.pages.last(), Some(Page::Checkouts { .. })) {
                     file.target = None;
                     file.head = None;
+                    file.opened_head = None;
                     file.recorded = Recorded::default();
                 }
                 if file.pages.is_empty() {
@@ -398,7 +421,7 @@ impl App {
                 }
                 match choice {
                     0 => {
-                        let selected = file.recorded.keys.first().cloned();
+                        let selected = file.recorded.lead(0).cloned();
                         file.pages.push(Page::Recorded { cursor: 0, selected });
                     }
                     1 => self.request_file_pair(FilePairSource::HeadWork, Some(review::HEAD_WORK_SCOPE.into())),
@@ -407,8 +430,11 @@ impl App {
             }
             Some(Page::Recorded { cursor, selected }) => {
                 if !enter {
-                    *cursor = navigate(key, *cursor, file.recorded.writes.len().saturating_sub(1), list_page);
-                    *selected = file.recorded.keys.get(*cursor).cloned();
+                    // Only a key that moves re-selects; anything else leaves a lost selection lost.
+                    if moves(key) {
+                        *cursor = navigate(key, *cursor, file.recorded.groups.len().saturating_sub(1), list_page);
+                        *selected = file.recorded.lead(*cursor).cloned();
+                    }
                     return false;
                 }
                 // Resolve against current evidence, never an index from an older model.
@@ -417,18 +443,46 @@ impl App {
                 }
                 let Some(file) = self.ui.file_review.as_mut() else { return false };
                 let Some(Page::Recorded { selected, .. }) = file.pages.last_mut() else { return false };
-                if file.recorded.writes.is_empty() {
+                let Some(key) = selected.clone() else {
+                    self.ui.flash = Some(review::SELECTION_CHANGED.into());
+                    return false;
+                };
+                let recorded = &file.recorded;
+                match recorded.find(&key).and_then(|pos| recorded.group_of(pos)).map(|g| recorded.groups[g].as_slice()) {
+                    // A call that left one record opens it; several get their own page first.
+                    Some([pos]) => {
+                        let i = recorded.writes[*pos];
+                        self.open_recorded_patch(i);
+                    }
+                    Some(_) => file.pages.push(Page::Call { lead: key.clone(), cursor: 0, selected: Some(key) }),
+                    None => {
+                        *selected = None;
+                        self.ui.flash = Some(review::SELECTION_CHANGED.into());
+                    }
+                }
+            }
+            Some(Page::Call { lead, cursor, selected }) => {
+                let recorded = &file.recorded;
+                let group = recorded.find(lead).and_then(|pos| recorded.group_of(pos)).map(|g| recorded.groups[g].clone());
+                let Some(group) = group else { return false };
+                if !enter {
+                    if moves(key) {
+                        *cursor = navigate(key, *cursor, group.len().saturating_sub(1), list_page);
+                        *selected = Some(recorded.keys[group[*cursor]].clone());
+                    }
                     return false;
                 }
+                if self.needs_rebuild || file.recorded.revision != self.model.revision {
+                    self.rebuild();
+                }
+                let Some(file) = self.ui.file_review.as_mut() else { return false };
+                let Some(Page::Call { selected, .. }) = file.pages.last() else { return false };
                 match selected.as_ref().and_then(|key| file.recorded.find(key)) {
                     Some(pos) => {
                         let i = file.recorded.writes[pos];
                         self.open_recorded_patch(i);
                     }
-                    None => {
-                        *selected = None;
-                        self.ui.flash = Some(review::SELECTION_CHANGED.into());
-                    }
+                    None => self.ui.flash = Some(review::SELECTION_CHANGED.into()),
                 }
             }
             Some(Page::Patch(patch)) => match (&patch.patch, key.code) {
@@ -496,6 +550,12 @@ impl App {
                     *selected = navigate(key, *selected, parents.len().saturating_sub(1), list_page);
                 }
             }
+            Some(Page::Pair(pair)) if enter && matches!(pair.result, Some(Err(_))) => {
+                // A failed comparison retries in place: the same endpoints, a fresh read.
+                let (source, context) = (pair.source.clone(), pair.context.clone());
+                file.pages.pop();
+                self.request_file_pair(source, context);
+            }
             Some(Page::Pair(pair)) => {
                 let has_patch = pair.patch().is_some();
                 match key.code {
@@ -513,5 +573,15 @@ impl App {
             None => self.close_file_review(),
         }
         false
+    }
+}
+
+/// Keys that move a list's highlight; only these may re-select after a selection was lost.
+fn moves(key: KeyEvent) -> bool {
+    use crossterm::event::KeyModifiers;
+    match key.code {
+        KeyCode::Char('j' | 'k' | 'g' | 'G') | KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End | KeyCode::PageUp | KeyCode::PageDown => true,
+        KeyCode::Char('d' | 'u') => key.modifiers.contains(KeyModifiers::CONTROL),
+        _ => false,
     }
 }

@@ -1272,7 +1272,7 @@ mod tests {
         ));
         app.ui.file_review = Some(ui::file_review::FileReview {
             origin: NodeKey::Other("help".into()), rel: "x".into(), kind: antty::context::PathKind::Regular,
-            target: None, head: None, recorded: Default::default(), pages: vec![ui::file_review::Page::Actions { selected: 0 }],
+            target: None, head: None, opened_head: None, recorded: Default::default(), pages: vec![ui::file_review::Page::Actions { selected: 0 }],
         });
         for (mode, tab, title) in [
             (Mode::Stats, HelpTab::Keys, "Stats"),
@@ -3141,6 +3141,7 @@ mod tests {
             Some(Page::Checkouts { .. }) => "checkouts",
             Some(Page::Actions { .. }) => "actions",
             Some(Page::Recorded { .. }) => "recorded",
+            Some(Page::Call { .. }) => "call",
             Some(Page::Patch(_)) => "patch",
             Some(Page::Commits(_)) => "commits",
             Some(Page::Parents { .. }) => "parents",
@@ -3162,14 +3163,15 @@ mod tests {
         assert_eq!((app.ui.mode, review_page(&app)), (Mode::FileReview, "actions"), "one checkout: no choice to make");
         let shown = screen(&app);
         let strip = format!("Recorded  {}", ui::history::hms(ts(2)));
-        for text in ["Compare file · main.rs", "FILES › repo", strip.as_str(), "Recorded changes · 1 edit · 0 reads",
+        for text in ["Compare file · main.rs", "FILES › repo", strip.as_str(), "Recorded changes · 1 other record · 0 reads",
             "Uncommitted changes · HEAD → work now", "Git history of this exact path from HEAD", "Enter open · q back to FILES · ? help"] {
             assert!(shown.contains(text), "{text}: {shown}");
         }
         assert!(!shown.contains("Zoom (+/-)"), "timeline hints don't advertise keys the review owns: {shown}");
         app.handle_key(key(KeyCode::Enter));
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("FILES › repo › Recorded changes") && shown.contains("▲ selected"), "the strip marks the selected change: {shown}");
+        let named = format!("▲ {} write", ui::history::hms(ts(2)));
+        assert!(shown.contains("FILES › repo › Recorded changes") && shown.contains(&named), "the legend names the selected change: {shown}");
         assert!(shown.contains("│> "), "a text gutter marks the selected row without colour: {shown}");
         app.handle_key(key(KeyCode::Char('q')));
         app.handle_key(key(KeyCode::Char('q')));
@@ -3306,18 +3308,25 @@ mod tests {
         let (start, end) = (ui::history::hms(ts(2)), ui::history::hms(ts(201)));
         let plot = |line: &str| line[line.find(&start).unwrap() + start.len()..line.find(&end).unwrap()].to_owned();
         let menu = strip_line(&app);
-        assert!(plot(&menu).contains('+') && menu.contains("+ several"), "two changes completing together share a cell: {menu}");
-        assert!(screen_at(&app, 140).contains("(5 records)"), "{}", screen_at(&app, 140));
-        app.handle_key(key(KeyCode::Enter));
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("· same tool call") && shown.contains("· 2 records in this call"), "{shown}");
+        assert!(plot(&menu).contains('+') && shown.contains("+ several"), "two calls completing together share a cell: {shown}");
+        assert!(shown.contains("Recorded changes · 3 tool calls · 1 other record · 0 reads"), "a call is one change however many records it left: {shown}");
+        app.handle_key(key(KeyCode::Enter));
         let newest = strip_line(&app);
         let column = |line: &str| line[..line.find(&end).unwrap()].chars().count();
         assert_eq!(column(&newest), column(&menu), "the plot keeps its width from page to page");
         assert!(plot(&newest).contains('▲') && !plot(&newest).contains('+'), "the marked event wins its shared cell: {newest}");
-        for _ in 0..3 {
-            app.handle_key(key(KeyCode::Char('j')));
-        }
+        // edit-b left two records: its row opens a page of them, not a patch.
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(review_page(&app), "call");
+        let shown = screen_at(&app, 140);
+        assert!(shown.contains("tool call edit-b · ") && shown.contains("2 records on this path") && shown.contains("q back to recorded changes"), "{shown}");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(review_page(&app), "patch", "a record of the call opens its own patch");
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('j')));
         let oldest = plot(&strip_line(&app));
         assert_eq!((oldest.matches('▲').count(), oldest.matches('+').count()), (1, 1), "one marked edit; the shared cell stays counted: {oldest}");
 
@@ -3330,7 +3339,7 @@ mod tests {
         review_write(&mut app, "main.rs", 149, "edit-late", "@@ -1 +1 @@\n-c\n+e\n");
         app.rebuild();
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("· 2 new since opened") && strip_line(&app) == opened, "{shown}");
+        assert!(shown.contains("· 2 new records since opened") && strip_line(&app) == opened, "{shown}");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -3493,8 +3502,8 @@ mod tests {
         assert_eq!(review_page(&app), "pair");
         assert!(screen_at(&app, 140).contains(ui::file_review::HEAD_WORK_SCOPE), "the result says what it compares: {}", screen_at(&app, 140));
         let shown = screen(&app);
-        assert!(shown.contains("unchanged · No text changes") && shown.contains("A detached HEAD @ aaaaaaa"), "{shown}");
-        assert!(shown.contains("checkout repo · detached HEAD @ aaaaaaa"), "a later HEAD read updates the header: {shown}");
+        assert!(shown.contains("HEAD → captured work · unchanged") && shown.contains("A detached HEAD @ aaaaaaa"), "{shown}");
+        assert!(shown.contains("checkout repo · detached HEAD @ aaaaaaa (moved since opened)"), "a later HEAD read updates the header: {shown}");
         app.handle_key(key(KeyCode::Char('q')));
 
         app.handle_key(key(KeyCode::Char('j')));
@@ -3535,7 +3544,7 @@ mod tests {
         let GitRequest::InspectFile { request_id, source, .. } = rx.try_recv().unwrap() else { panic!("root pair") };
         assert_eq!(source, FilePairSource::Commit { commit: oid('c'), parent: None });
         let shown = screen(&app);
-        assert!(shown.contains("│root") && !shown.contains("in history from"), "the subject stays; the anchor the header already names does not repeat: {shown}");
+        assert!(shown.contains("Subject: root") && !shown.contains("in history from"), "the subject stays; the anchor the header already names does not repeat: {shown}");
         for _ in 0..4 {
             app.handle_key(key(KeyCode::Char('q')));
         }
@@ -3577,11 +3586,58 @@ mod tests {
             commits: vec![FileCommit { oid: oid.clone(), subject: "edit".into(), committed: Some(at), branches: Vec::new() }],
         };
         assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileHistory(std::sync::Arc::new(page)))));
-        let date = at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M %:z").to_string();
+        let date = at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M UTC%:z").to_string();
         assert!(screen_at(&app, 140).contains(&format!("ccccccc  {date}  edit")) && screen_at(&app, 140).contains("Enter open this commit's change"));
         app.handle_key(key(KeyCode::Enter));
         assert!(matches!(rx.try_recv().unwrap(), GitRequest::FileParents { .. }));
         assert!(screen_at(&app, 140).contains(&format!("ccccccc  {date}  edit  · reading parents…")));
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_branch_names_and_cells_keep_lane_colours() {
+        let (mut app, base) = context_app("file-review-colours");
+        app.model.events[0].context = EventContext::Observed(ContextId { observer: uuid::Uuid::from_u128(7), sequence: 1 });
+        app.rebuild();
+        app.ui.sidebar = ui::Sidebar::Off;
+        select_file(&mut app, "main.rs");
+        let timeline = context_frame(&mut app);
+        let lane = context_lane_fg(&app, &timeline, 0);
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Enter));
+        // The patch page: its provenance line is not under a selection highlight.
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(review_page(&app), "patch");
+        let buffer = context_frame(&mut app);
+        let area = Rect::new(0, 0, 150, 32);
+        let (_, cells) = token(&buffer, area, "on branch main").unwrap_or_else(|| panic!("{}", buffer_text(&buffer)));
+        assert!(cells[..10].iter().all(|c| c.fg != lane) && cells[10..].iter().all(|c| c.fg == lane), "the branch name, and only it, takes its lane colour");
+        let (_, strip) = token(&buffer, area, "▲").unwrap();
+        assert_eq!(strip[0].fg, lane, "the selected cell keeps its branch's colour");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_failed_comparison_retries_in_place() {
+        use antty::git::{FilePairSource, GitRequest};
+        let (mut app, base) = context_app("file-review-pair-retry");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('d')));
+        let GitRequest::FileHead { .. } = rx.try_recv().unwrap() else { panic!("HEAD read") };
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::InspectFile { request_id, .. } = rx.try_recv().unwrap() else { panic!("pair request") };
+        assert!(app.handle_git_result(request_id, Err("Checkout changed during capture; retry".into())));
+        let shown = screen(&app);
+        assert!(shown.contains("Enter tries again") && shown.contains("q back to what to compare · Enter try again"), "{shown}");
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::InspectFile { source, .. } = rx.try_recv().unwrap() else { panic!("the same comparison again") };
+        assert_eq!((source, review_page(&app)), (FilePairSource::HeadWork, "pair"));
+        assert!(screen(&app).contains("Reading this path"));
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

@@ -496,7 +496,7 @@ fn variant_len(entry: Option<&TreeEntry>, content: &ContentState, listing: Optio
     }
 }
 
-fn variant_lines(entry: Option<&TreeEntry>, content: &ContentState, listing: Option<&[TreeEntry]>, scroll: usize, height: u16) -> Vec<Line<'static>> {
+pub(super) fn variant_lines(entry: Option<&TreeEntry>, content: &ContentState, listing: Option<&[TreeEntry]>, scroll: usize, height: u16) -> Vec<Line<'static>> {
     let message = |s: String| if scroll == 0 { vec![Line::from(s)] } else { Vec::new() };
     let Some(entry) = entry else { return message("Absent at this endpoint".into()) };
     match (&entry.content, entry.kind, content) {

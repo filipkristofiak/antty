@@ -51,29 +51,34 @@ Wait+Screen@20s /Choose a checkout for src\/auth\.rs/
 Sleep 2.6s
 Enter
 Wait+Screen@20s /Commits affecting this path/
-Wait+Screen@20s /checkout repo · HEAD main @ [0-9a-f]{7} · as of /
+Wait+Screen@20s /checkout repo · HEAD main @ [0-9a-f]{7}/
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '1/5  The header names the checkout and its HEAD  ·  the strip is this file’s recorded activity'`
+Type@1ms `set-option -g 'status-format[0]' '1/5  The header names the checkout and its HEAD  ·  the strip is this file’s recorded activity, in branch colours'`
 Enter
 Sleep 300ms
 Show
 Sleep 3.2s
 
-# 2. Recorded edits are evidence from the sessions: dated, one change per tool call.
+# 2. Recorded edits are evidence from the sessions: one row per tool call, watcher records apart.
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '2/5  Recorded changes  ·  dated  ·  a move and its write from one tool call count as one edit'`
+Type@1ms `set-option -g 'status-format[0]' '2/5  Recorded changes  ·  one row per tool call  ·  watcher records counted apart'`
 Enter
 Sleep 300ms
 Show
 Enter
-Wait+Screen@20s /4 edits \(5 records\)/
-Wait+Screen@20s /same tool call/
+Wait+Screen@20s /2 tool calls · 2 watcher changes/
+Wait+Screen@20s /move \+ write/
 Sleep 3.2s
-Type@300ms "jjj"
+Enter
+Wait+Screen@20s /2 records on this path/
+Sleep 2.8s
+Type "q"
+Sleep 500ms
+Type@300ms "jj"
 Sleep 700ms
 Hide
 Ctrl+b
@@ -122,12 +127,12 @@ Type "j"
 Sleep 600ms
 Enter
 Wait+Screen@20s /reachable from HEAD main/
-Wait+Screen@20s /local branch tips: side, main/
+Wait+Screen@20s /tips of local branches: side, main/
 Sleep 3s
 Enter
 Wait+Screen@20s /before root commit/
 Wait+Screen@20s /\+main-baseline/
-Wait+Screen@20s /A: auth in src · committed 2026-01-01/
+Wait+Screen@20s /Subject: A: auth in src · committed 2026-01-01/
 Sleep 3s
 Type@350ms "qqqq"
 Wait+Screen@20s /Compare file \(d\)/

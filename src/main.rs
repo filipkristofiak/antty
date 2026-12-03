@@ -1086,12 +1086,14 @@ impl App {
                 let disk = std::mem::take(&mut self.model.disk);
                 let footprints = std::mem::take(&mut self.model.footprints);
                 let session_roots = std::mem::take(&mut self.model.session_roots);
+                let harness_roots = std::mem::take(&mut self.model.harness_roots);
                 model.adopt_observations_from(&mut self.model);
                 self.model = *model;
                 self.branches = Default::default();
                 self.model.disk = disk;
                 self.model.footprints = footprints;
                 self.model.session_roots = session_roots;
+                self.model.harness_roots = harness_roots;
                 self.needs_rebuild = true;
                 true
             }

@@ -1,0 +1,148 @@
+# Re-record from the Git-branches worktree root with MesloLGS Nerd Font Mono installed:
+#   rustup run stable cargo build --release --locked
+#   rustup run stable cargo test --locked --test git_branches --no-run
+#   vhs validate docs/demo/file-review.tape
+#   TMPDIR=/tmp vhs docs/demo/file-review.tape
+# Reject any render with a timed-out screen wait ("Pattern not found" in VHS output).
+# Width 1400 gives a 150-column terminal; the Stats rail needs 140.
+Output docs/demo/file-review.gif
+Require tmux
+Require rustup
+
+Set Shell "bash"
+Set FontFamily "MesloLGS Nerd Font Mono"
+Set FontSize 14
+Set Width 1400
+Set Height 760
+Set Padding 12
+Set Theme "Catppuccin Mocha"
+Set TypingSpeed 65ms
+Set Framerate 12
+Set PlaybackSpeed 1.2
+Set CursorBlink false
+Env TZ "UTC"
+Env NO_COLOR ""
+
+# The EXIT trap owns only this fresh fixture and its isolated tmux server.
+Hide
+# Catppuccin Mocha uses the same pink for red and bright red; use its Peach for bright red.
+Type@1ms `printf '\033]4;9;#fab387\007'`
+Enter
+Type@1ms `unset TMUX; D=$(mktemp -d "${TMPDIR:-/tmp}/antty-file-demo.XXXXXX") || exit 1; t() { tmux -S "$D/tmux.sock" -f /dev/null "$@"; }; trap 't kill-server 2>/dev/null || :; rm -rf "$D"' EXIT`
+Enter
+Type@1ms `test -x "$PWD/target/release/antty" && ANTTY_HANDOFF_DIR="$D" rustup run stable cargo test --locked --test git_branches handoff_fixture -- --ignored --exact || exit 1`
+Enter
+Type@1ms `caption='1/5  /auth.rs selects the file  ·  d compares it, no revision to type'; t new-session -d -s demo "$PWD/target/release/antty" --project "$D/repo" --omp-dir "$D/omp" --claude-dir "$D/claude" --codex-dir "$D/codex" --state-dir "$D/state" --no-watch \; set-option -g status-style 'fg=#cdd6f4,bg=#313244' \; set-option -g 'status-format[0]' "$caption" && t attach-session -t demo || exit 1`
+Enter
+Wait+Screen@20s /Extract auth/
+Sleep 500ms
+Show
+
+# 1. Start from the file. A merged row present in two worktrees asks which checkout;
+#    presence on disk is listed before recorded activity.
+Sleep 1.5s
+Type "/auth.rs"
+Sleep 900ms
+Enter
+Wait+Screen@20s /Compare file \(d\)/
+Sleep 2.2s
+Type "d"
+Wait+Screen@20s /Choose a checkout for src\/auth\.rs/
+Sleep 2.6s
+Enter
+Wait+Screen@20s /Commits affecting this path/
+Wait+Screen@20s /checkout repo · HEAD main @ [0-9a-f]{7} · read/
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '1/5  The header names the checkout and its HEAD  ·  the strip is this file’s recorded activity'`
+Enter
+Sleep 300ms
+Show
+Sleep 3.2s
+
+# 2. Recorded edits are evidence from the sessions: dated, one change per tool call.
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '2/5  Recorded changes  ·  dated  ·  a move and its write from one tool call count as one edit'`
+Enter
+Sleep 300ms
+Show
+Enter
+Wait+Screen@20s /4 edits \(5 records\)/
+Wait+Screen@20s /same tool call/
+Sleep 3.2s
+Type@300ms "jjj"
+Sleep 700ms
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '2/5  The patch is the event’s own  ·  date, harness, session and tool call'`
+Enter
+Sleep 300ms
+Show
+Enter
+Wait+Screen@20s /\+main-edited/
+Wait+Screen@20s /omp session Extract auth/
+Wait+Screen@20s /tool call w-main/
+Sleep 3.4s
+Type "q"
+Sleep 500ms
+Type "q"
+Sleep 500ms
+
+# 3. Uncommitted: HEAD against one dated read of just this path; not live.
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '3/5  Uncommitted  ·  HEAD → work, one dated read of this path, not live'`
+Enter
+Sleep 300ms
+Show
+Type "j"
+Sleep 600ms
+Enter
+Wait+Screen@20s /unchanged · No text changes/
+Wait+Screen@20s /not live/
+Sleep 3s
+Type "q"
+Sleep 500ms
+
+# 4. Commits reachable from this checkout's HEAD that change this exact path.
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '4/5  Only commits reachable from HEAD  ·  exact path  ·  branch tips are refs, not authors'`
+Enter
+Sleep 300ms
+Show
+Type "j"
+Sleep 600ms
+Enter
+Wait+Screen@20s /reachable from HEAD main/
+Wait+Screen@20s /local branch tips: side, main/
+Sleep 3s
+Enter
+Wait+Screen@20s /before root commit/
+Wait+Screen@20s /\+main-baseline/
+Wait+Screen@20s /in history from HEAD main/
+Sleep 3s
+Type@350ms "qqqq"
+Wait+Screen@20s /Compare file \(d\)/
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '5/5  q backs out one level  ·  the file, scope and timeline are unchanged'`
+Enter
+Sleep 300ms
+Show
+Sleep 2.5s
+
+Hide
+Type ":q"
+Enter
+Sleep 500ms
+Type@1ms "exit"
+Enter
+Sleep 300ms

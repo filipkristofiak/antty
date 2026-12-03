@@ -124,30 +124,76 @@ fn git_renames(root: &Path, a: &Oid, b: &Oid) -> Result<Vec<Rename>, String> {
 }
 
 #[derive(PartialEq, Eq)]
-struct EntryStamp {
-    kind: PathKind,
-    mode: u32,
+pub(super) struct EntryStamp {
+    pub(super) kind: PathKind,
+    pub(super) mode: u32,
     dev: u64,
     ino: u64,
-    size: u64,
+    pub(super) size: u64,
     modified: (i64, i64),
     changed: (i64, i64),
-    gitlink: Option<Oid>,
+    pub(super) gitlink: Option<Oid>,
+}
+
+impl EntryStamp {
+    /// Typed, normalized Git mode of an entry read without following it. A directory that the
+    /// index records as a gitlink is a gitlink, with the submodule's HEAD when it has one.
+    pub(super) fn read(path: &Path, rel: &Path, meta: &fs::Metadata, gitlink: bool) -> Result<Self, String> {
+        let (kind, mode) = if meta.is_symlink() {
+            (PathKind::Symlink, 0o120000)
+        } else if meta.is_file() {
+            (PathKind::Regular, if meta.mode() & 0o100 == 0 { 0o100644 } else { 0o100755 })
+        } else if meta.is_dir() && gitlink {
+            (PathKind::Gitlink, 0o160000)
+        } else if meta.is_dir() {
+            (PathKind::Directory, 0o040000)
+        } else {
+            return Err(format!("Working tree manifest unavailable: unsupported entry {}", crate::tree::display_name(rel.as_os_str())));
+        };
+        // `rev-parse` in an uninitialized submodule would discover the parent repository.
+        let gitlink = (kind == PathKind::Gitlink && worktree::git_layout(path).is_some())
+            .then(|| git_oid(path, &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"]).ok()).flatten();
+        Ok(Self {
+            kind, mode, dev: meta.dev(), ino: meta.ino(), size: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()), changed: (meta.ctime(), meta.ctime_nsec()), gitlink,
+        })
+    }
 }
 
 type Manifest = BTreeMap<PathBuf, EntryStamp>;
 
-fn valid_relative(path: &Path) -> bool {
+pub(super) fn valid_relative(path: &Path) -> bool {
     !path.as_os_str().is_empty() && path.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// Why a working-tree path is never captured: it belongs to a nested checkout or submodule, or
+/// is Git metadata.
+pub(super) fn outside_capture(root: &Path, rel: &Path, nested: &[PathBuf], gitlinks: &HashSet<&Path>) -> Option<&'static str> {
+    if nested.iter().any(|r| r.strip_prefix(root).is_ok_and(|p| rel.starts_with(p))) {
+        Some("inside a nested checkout")
+    } else if rel.ancestors().skip(1).any(|p| gitlinks.contains(p)) {
+        Some("inside a submodule")
+    } else if rel.components().any(|c| c.as_os_str() == ".git") {
+        Some("Git metadata")
+    } else {
+        None
+    }
+}
+
+/// Bytes of a regular file or a symlink's target, read without following symlinks; `None` when
+/// the entry is no longer of `kind`.
+pub(super) fn read_bytes(root: &Path, rel: &Path, kind: PathKind) -> Option<Result<Vec<u8>, ContentUnavailable>> {
+    let sample = snapshot::capture_bytes(root, rel, false, snapshot::MAX_SNAPSHOT_BYTES);
+    match sample.presence {
+        PathPresence::Present { kind: now, .. } if now == kind => Some(sample.bytes),
+        _ if sample.bytes == Err(ContentUnavailable::Unreadable) => Some(sample.bytes),
+        _ => None,
+    }
 }
 
 fn manifest(root: &Path, state: &GitState, nested: &[PathBuf]) -> Result<Manifest, String> {
     let gitlinks: HashSet<&Path> = state.entries().filter_map(|(path, link)| link.then_some(path)).collect();
-    let excluded = |rel: &Path| {
-        nested.iter().any(|r| r.strip_prefix(root).is_ok_and(|p| rel.starts_with(p)))
-            || rel.ancestors().skip(1).any(|p| gitlinks.contains(p))
-            || rel.components().any(|c| c.as_os_str() == ".git")
-    };
+    let excluded = |rel: &Path| outside_capture(root, rel, nested, &gitlinks).is_some();
     let mut paths = BTreeSet::new();
     let mut insert = |rel: &Path| {
         if valid_relative(rel) && !excluded(rel) {
@@ -185,24 +231,8 @@ fn manifest(root: &Path, state: &GitState, nested: &[PathBuf]) -> Result<Manifes
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(err) => return Err(format!("Working tree manifest unavailable at {}: {err}", crate::tree::display_name(rel.as_os_str()))),
         };
-        let (kind, mode) = if meta.is_symlink() {
-            (PathKind::Symlink, 0o120000)
-        } else if meta.is_file() {
-            (PathKind::Regular, if meta.mode() & 0o100 == 0 { 0o100644 } else { 0o100755 })
-        } else if meta.is_dir() && gitlinks.contains(rel.as_path()) {
-            (PathKind::Gitlink, 0o160000)
-        } else if meta.is_dir() {
-            (PathKind::Directory, 0o040000)
-        } else {
-            return Err(format!("Working tree manifest unavailable: unsupported entry {}", crate::tree::display_name(rel.as_os_str())));
-        };
-        // `rev-parse` in an uninitialized submodule would discover the parent repository.
-        let gitlink = (kind == PathKind::Gitlink && worktree::git_layout(&path).is_some())
-            .then(|| git_oid(&path, &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"]).ok()).flatten();
-        entries.insert(rel, EntryStamp {
-            kind, mode, dev: meta.dev(), ino: meta.ino(), size: meta.len(),
-            modified: (meta.mtime(), meta.mtime_nsec()), changed: (meta.ctime(), meta.ctime_nsec()), gitlink,
-        });
+        let stamp = EntryStamp::read(&path, &rel, &meta, gitlinks.contains(rel.as_path()))?;
+        entries.insert(rel, stamp);
     }
     Ok(entries)
 }
@@ -243,12 +273,7 @@ fn capture(checkout: CheckoutId, nested: &[PathBuf], watch: Option<&CaptureWatch
                     capped = true;
                     Err(ContentUnavailable::NotCaptured)
                 } else {
-                    let sample = snapshot::capture_bytes(root, rel, false, snapshot::MAX_SNAPSHOT_BYTES);
-                    match sample.presence {
-                        PathPresence::Present { kind, .. } if kind == entry.kind => sample.bytes,
-                        _ if sample.bytes == Err(ContentUnavailable::Unreadable) => sample.bytes,
-                        _ => return Err(CAPTURE_CHANGED.into()),
-                    }
+                    read_bytes(root, rel, entry.kind).ok_or(CAPTURE_CHANGED)?
                 };
                 match read {
                     Ok(data) if data.len() <= remaining => {
@@ -334,7 +359,7 @@ impl Drop for Batch {
     }
 }
 
-fn comparison_blobs(root: &Path, a: &Side<'_>, b: &Side<'_>) -> Result<HashMap<Oid, BlobFact>, String> {
+pub(super) fn comparison_blobs(root: &Path, a: &Side<'_>, b: &Side<'_>) -> Result<HashMap<Oid, BlobFact>, String> {
     let (commit, capture) = match (a.capture, b.capture) {
         (None, Some(capture)) => (a.entries, capture),
         (Some(capture), None) => (b.entries, capture),
@@ -379,31 +404,35 @@ fn comparison_blobs(root: &Path, a: &Side<'_>, b: &Side<'_>) -> Result<HashMap<O
     Ok(facts)
 }
 
+/// Content of one typed variant: a bounded Git blob or symlink target, retained capture bytes,
+/// or why there is none. Never reads the live path.
+pub(super) fn entry_content(cache: &mut QueryCache, entry: Option<&TreeEntry>, capture: Option<&WorkingCapture>) -> Arc<ContentState> {
+    let Some(entry) = entry else { return Arc::new(ContentState::Absent) };
+    match &entry.content {
+        ContentRef::GitBlob { repo, oid } if entry.kind == PathKind::Symlink => {
+            let target = Batch::start(repo, "--batch-check").and_then(|mut batch| batch.size(oid)).and_then(|size| {
+                let size = size.ok_or("missing Git symlink target")?;
+                if size > snapshot::MAX_SNAPSHOT_BYTES { return Ok(ContentState::Unavailable(ContentUnavailable::TooLarge)); }
+                let BlobFact::Bytes(bytes) = Batch::start(repo, "--batch")?.bytes(oid, size)? else { unreachable!() };
+                Ok(ContentState::Text(crate::tree::display_name(OsStr::from_bytes(&bytes)).into()))
+            });
+            Arc::new(target.unwrap_or(ContentState::Unavailable(ContentUnavailable::Unreadable)))
+        }
+        ContentRef::GitBlob { .. } => match load_content(cache, &entry.content) {
+            Ok(GitAnswer::Content(content)) => content,
+            _ => Arc::new(ContentState::Unavailable(ContentUnavailable::Unreadable)),
+        },
+        ContentRef::Capture { .. } => Arc::new(capture.map_or(ContentState::Unavailable(ContentUnavailable::NotCaptured), |c| c.content(entry))),
+        ContentRef::Unavailable(reason) => Arc::new(ContentState::Unavailable(*reason)),
+        _ => Arc::new(ContentState::Unavailable(ContentUnavailable::NotRegular)),
+    }
+}
+
 pub(super) fn inspect_pair(cache: &mut QueryCache, result: &CompareResult, row: usize) -> Result<compare::PairContent, String> {
     let relation = result.relations.get(row).ok_or("no comparison row selected")?;
-    let mut inspect = |entry: Option<&TreeEntry>, i: usize| {
-        let Some(entry) = entry else { return Arc::new(ContentState::Absent) };
-        match &entry.content {
-            ContentRef::GitBlob { .. } if entry.kind == PathKind::Symlink => {
-                let ContentRef::GitBlob { repo, oid } = &entry.content else { unreachable!() };
-                let target = Batch::start(repo, "--batch-check").and_then(|mut batch| batch.size(oid)).and_then(|size| {
-                    let size = size.ok_or("missing Git symlink target")?;
-                    if size > snapshot::MAX_SNAPSHOT_BYTES { return Ok(ContentState::Unavailable(ContentUnavailable::TooLarge)); }
-                    let BlobFact::Bytes(bytes) = Batch::start(repo, "--batch")?.bytes(oid, size)? else { unreachable!() };
-                    Ok(ContentState::Text(crate::tree::display_name(OsStr::from_bytes(&bytes)).into()))
-                });
-                Arc::new(target.unwrap_or(ContentState::Unavailable(ContentUnavailable::Unreadable)))
-            }
-            ContentRef::GitBlob { .. } => match load_content(cache, &entry.content) {
-                Ok(GitAnswer::Content(content)) => content,
-                _ => Arc::new(ContentState::Unavailable(ContentUnavailable::Unreadable)),
-            },
-            ContentRef::Capture { .. } => Arc::new(result.captures[i].as_ref().unwrap().content(entry)),
-            ContentRef::Unavailable(reason) => Arc::new(ContentState::Unavailable(*reason)),
-            _ => Arc::new(ContentState::Unavailable(ContentUnavailable::NotRegular)),
-        }
-    };
-    Ok(compare::PairContent::new(relation, [inspect(relation.a.as_ref(), 0), inspect(relation.b.as_ref(), 1)]))
+    let a = entry_content(cache, relation.a.as_ref(), result.captures[0].as_deref());
+    let b = entry_content(cache, relation.b.as_ref(), result.captures[1].as_deref());
+    Ok(compare::PairContent::new(relation, [a, b]))
 }
 
 #[cfg(test)]

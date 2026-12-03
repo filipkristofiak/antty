@@ -212,6 +212,7 @@ terminal still move the selection.
 | Key | Action |
 | --- | --- |
 | `Enter` | open Detail for the selected row |
+| `d` | compare the selected FILES file: its recorded changes, HEAD → work now, or the commits that change it |
 | `Enter (Detail)` | full-screen diff of selected event |
 | `Ctrl-d/Ctrl-u (Detail)` | scroll the event text half a pane |
 | `e` | open a live file in `$EDITOR` or the parent Neovim (`$NVIM`) from a file row, Detail or Diff; jump to a known changed line |
@@ -335,6 +336,9 @@ worktrees.
 
 | Key | Action |
 | --- | --- |
+| `d (file row)` | compare one file without typing revisions: recorded changes, uncommitted HEAD → work now, commits from this checkout's HEAD (or pinned/recorded HEAD) |
+| `Enter/q (Compare file)` | inspect the selected list item / back one level; result: Tab patch/text, h/l side, D delta |
+| `strip (Compare file)` | the file's recorded activity in that checkout: ▲ selected · █ edit · r read · ? author unknown · + several changes; dim on Git pages, frozen while a patch is open |
 | `:compare <A> <B>` | pinned drift in the target checkout; each side ref:<revision> or work (bounded capture) |
 | `Enter (Compare)` | inspect both typed variants and the immutable patch; h/l side, Tab text/patch, D delta |
 | `a (Compare)` | recorded activity on the selected paths: A, B or other (unmatched context) |
@@ -342,6 +346,46 @@ worktrees.
 | `a → Detail` | linked activity is read-only: `e` refuses; `:edit-live` opens the live file |
 | `:followmoves` | move links of the selected file: tool moves, paired renames, Git candidates |
 | `Enter/Backspace (moves)` | follow the chosen link / undo the last edge; Tab history |
+
+`d` on a file under FILES opens **Compare file** for that one path; a merged row present in
+several checkouts first asks which checkout, without changing the target checkout, scope,
+tree source or timeline. *Recorded changes* lists the visible recorded edits on the path in
+that checkout, newest first; Enter shows the event's own recorded patch (never HEAD or live
+bytes), and an unattributed watcher change names no author. *Uncommitted changes* compares
+HEAD with a bounded capture of just this path now (unavailable in `:history`); a path that is
+ignored or excluded is reported as outside the capture, not as deleted. *Commits affecting
+this path* lists Git history of the exact path (no rename following) reachable from this
+checkout's HEAD — the pinned commit with `:tree ref`, the recorded HEAD in `:history` — 50 at a
+time; branch names are local branch tips pointing at a commit now. Enter on a commit opens its
+change: against its parent (a merge asks which parent) or, for a root commit, against absence. A
+commit touching the path is not evidence that an agent authored it.
+
+The top of every Compare file page says where you are. The breadcrumb
+(`FILES › repo › Recorded changes › 10:14:00 write`) shows the path through the pages, and the
+footer names where `q` returns. Once a checkout is chosen, the next line names it and what it
+shows: `checkout repo · HEAD main @ fd8da43 · read 10:31:02` (read when chosen, and again when a
+later Git query reads it), the pinned tree, or the `:history` instant and the HEAD recorded
+there. Below that, the file's recorded activity in that checkout sits on its own time scale, each
+event at its completion: `█` edit, `r` read, `?` author not established, `+` several changes in
+one cell, and `▲` the recorded change you have selected or opened. The records one tool call
+leaves on a path (a move and its write) count as one change. The strip keeps its width on every
+page, and on Git pages it is dimmed and drops its legend line. While a recorded patch is open the
+strip keeps the time range it opened with; activity recorded after that is counted on the
+checkout line (`2 new since opened`) rather than drawn.
+
+Recorded changes carry their date and UTC offset in the heading (each row carries its month and
+day when they span several days). Rows name the harness and session (`agent (omp · Extract
+auth)`), the branch the change was observed on, and `same tool call` for a further record of a
+call already listed; the heading counts changes and, when they differ, records (`4 edits (5
+records)`). A recorded patch spells this out (`by agent · omp session Extract auth · observed on
+branch main`) under a dated heading and adds, dimmed, the tool call and log file or the watcher
+observation it came from. Commit rows carry the commit date and, on a second line, local branch
+tips; a commit's result repeats its subject, date and the history it was found in. The work side
+of HEAD → work now is one read with its date, not a live view.
+
+![Animated antty walkthrough: select auth.rs, press d, choose the checkout, read the checkout and HEAD header and the file's activity strip, open a dated recorded edit with its session and tool call, compare HEAD with one read of the file, and inspect the root commit in HEAD's history](demo/file-review.gif)
+
+[Open the animation at full size](demo/file-review.gif) · [VHS source](demo/file-review.tape)
 
 `:compare` resolves both refs once, before any disk read, and pins their commit IDs; `work`
 is a bounded observed capture of the target checkout (tracked and non-ignored untracked

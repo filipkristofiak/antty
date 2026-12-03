@@ -22,6 +22,7 @@ Plain `cargo` works wherever it's already on `PATH`.
 - `src/keys.rs` — per-mode key dispatch and Normal-mode vim grammar.
 - `src/commands.rs` — `:` command actions: activity scope, target checkout, tree source, read-only content, `:edit-live`.
 - `src/drift.rs` — `:compare`/`:followmoves` actions and keys: comparison requests, pair inspection, linked activity, move chains.
+- `src/file_review.rs` — `d` on a FILES leaf: checkout choice, recorded-change patches, HEAD → work and commit-history requests, reply routing and keys.
 - `src/historical.rs` — `:history` actions: enter/exit with saved source, instant follows the cursor, recorded-HEAD tree requests, selection relocation.
 - `src/cli.rs` — `RawArgs`/`Args`: flag parsing and resolution.
 - `src/filter.rs` — `Action` categories and `ActionFilter` matching for file events.
@@ -33,6 +34,7 @@ Plain `cargo` works wherever it's already on `PATH`.
 - `src/context_log.rs` — per-run checkout journals under `<state-dir>/contexts/`: writer, crash-tolerant reader, watch-record replay.
 - `src/git.rs` — background checkout observer (read-only Git probes, watching, reconciliation, journal writes) and the immutable query worker (trees, blobs).
 - `src/git/compare_queries.rs` — comparison queries: ref pinning, bounded working-tree capture, rename candidates, blob facts, pair content.
+- `src/git/file_queries.rs` — single-path queries: bounded capture of one path vs HEAD, commit vs actual parent, exact-path history pages, raw commit parents.
 - `src/compare.rs` — comparison endpoints, typed `PathRelation`s, endpoint-matched recorded activity.
 - `src/moves.rs` — `FileTarget`, move links from tool moves/paired renames/Git candidates, explicit move chains.
 - `src/history.rs` — `HistoricalProjection`: a checkout's recorded HEAD tree plus same-interval dirty facts at an instant; coverage labels.
@@ -64,6 +66,7 @@ Plain `cargo` works wherever it's already on `PATH`.
 - `src/ui/context.rs` — `:scope`/`:checkout` picker: checkouts → refs → recorded intervals with counts.
 - `src/ui/content.rs` — read-only viewer for pinned committed content.
 - `src/ui/compare.rs` — comparison list, read-only pair inspection and linked-activity state.
+- `src/ui/file_review.rs` — Compare file state (page stack, recorded observation keys) and drawing.
 - `src/ui/moves.rs` — move-link chain view with scoped history.
 - `src/ui/history.rs` — history state, strip text, checkout-context lane and coverage items.
 - `src/ui/actions.rs` — action filter overlay (`F`).

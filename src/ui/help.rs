@@ -74,6 +74,7 @@ static KEYS: antty::tui::HelpSections = &[
         "Detail & diffs",
         &[
             ("Enter", "open Detail for the selected row"),
+            ("d", "compare the selected FILES file: its recorded changes, HEAD → work now, or the commits that change it"),
             ("Enter (Detail)", "full-screen diff of selected event"),
             ("Ctrl-d/Ctrl-u (Detail)", "scroll the event text half a pane"),
             ("e", "open a live file in $EDITOR or the parent Neovim ($NVIM) from a file row, Detail or Diff; jump to a known changed line. Checkout paths with symlinks are refused"),
@@ -157,6 +158,9 @@ static GIT: antty::tui::HelpSections = &[
     (
         "Compare & moves",
         &[
+            ("d (file row)", "compare one file without typing revisions: recorded changes, uncommitted HEAD → work now, commits from this checkout's HEAD (or pinned/recorded HEAD)"),
+            ("Enter/q (Compare file)", "inspect the selected list item / back one level; result: Tab patch/text, h/l side, D delta"),
+            ("strip (Compare file)", "the file's recorded activity in that checkout: ▲ selected · █ edit · r read · ? author unknown · + several changes; dim on Git pages, frozen while a patch is open"),
             (":compare <A> <B>", "pinned drift in the target checkout; each side ref:<revision> or work (bounded capture)"),
             ("Enter (Compare)", "inspect both typed variants and the immutable patch; h/l side, Tab text/patch, D delta"),
             ("a (Compare)", "recorded activity on the selected paths: A, B or other (unmatched context)"),

@@ -69,7 +69,7 @@ impl App {
             Mode::Picker | Mode::Actions | Mode::Stats | Mode::Context => {
                 return Some((WheelPane::OverlayArrows, delta.signum()));
             }
-            Mode::Compare | Mode::CompareDetail | Mode::Moves if layout.reader_area.contains(point) => {
+            Mode::Compare | Mode::CompareDetail | Mode::Moves | Mode::FileReview if layout.reader_area.contains(point) => {
                 return Some((WheelPane::OverlayArrows, delta.signum()));
             }
             Mode::Diff if layout.reader_area.contains(point) => WheelPane::Diff,
@@ -182,6 +182,7 @@ impl App {
             Mode::Compare => self.handle_key_compare(key),
             Mode::CompareDetail => self.handle_key_pair(key),
             Mode::Moves => self.handle_key_moves(key),
+            Mode::FileReview => self.handle_key_file_review(key),
         }
     }
 
@@ -359,6 +360,7 @@ impl App {
                 self.refresh_rows();
             }
             KeyCode::Enter => self.enter_detail(),
+            KeyCode::Char('d') => self.open_file_review(),
             KeyCode::Char('e') => self.open_selected(),
             KeyCode::Char('T') => {
                 self.ui.expand.touched_only = !self.ui.expand.touched_only;
@@ -1268,10 +1270,15 @@ mod tests {
             1,
             Mode::Normal,
         ));
+        app.ui.file_review = Some(ui::file_review::FileReview {
+            origin: NodeKey::Other("help".into()), rel: "x".into(), kind: antty::context::PathKind::Regular,
+            target: None, head: None, recorded: Default::default(), pages: vec![ui::file_review::Page::Actions { selected: 0 }],
+        });
         for (mode, tab, title) in [
             (Mode::Stats, HelpTab::Keys, "Stats"),
             (Mode::Detail, HelpTab::Keys, "Detail & diffs"),
             (Mode::Compare, HelpTab::Git, "Compare & moves"),
+            (Mode::FileReview, HelpTab::Git, "Compare & moves"),
             (Mode::Normal, HelpTab::Keys, "Rows"),
         ] {
             app.ui.mode = mode;
@@ -1370,7 +1377,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("selected.txt"), "").unwrap();
         let mut app = test_app(&root, &base.join("state"));
-        let (width, height) = (100, 30);
+        let (width, height) = (120, 30);
         app.update_layout(Rect::new(0, 0, width, height));
         select_file(&mut app, "selected.txt");
         let position = |app: &App| (app.selected_row(), app.ui.scroll, app.view.origin, app.view.cursor);
@@ -3114,6 +3121,487 @@ mod tests {
                 app.handle_key(key(KeyCode::Enter));
             }
         }
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    fn review_write(app: &mut App, rel: &str, start: i64, call: &str, diff: &str) {
+        app.model.push_event(FileEvent {
+            who: Model::YOU, rel: rel.into(), scope: Scope::Project(0), kind: TouchKind::Write,
+            source: TouchSource::Tool("edit".into()), start: ts(start), end: ts(start + 1),
+            tool_call_id: Some(call.into()), detail: EventDetail::Diff(diff.into()),
+            context: EventContext::Unknown, time_evidence: TimeEvidence::Recorded, content: None,
+            observation: None, rename: None, unavailable_author: None,
+        });
+    }
+
+    fn review_page(app: &App) -> &'static str {
+        use ui::file_review::Page;
+        match app.ui.file_review.as_ref().and_then(|r| r.pages.last()) {
+            Some(Page::Checkouts { .. }) => "checkouts",
+            Some(Page::Actions { .. }) => "actions",
+            Some(Page::Recorded { .. }) => "recorded",
+            Some(Page::Patch(_)) => "patch",
+            Some(Page::Commits(_)) => "commits",
+            Some(Page::Parents { .. }) => "parents",
+            Some(Page::Pair(_)) => "pair",
+            None => "none",
+        }
+    }
+
+    #[test]
+    fn file_review_d_opens_on_files_only_and_ctrl_d_still_pages() {
+        let (mut app, base) = context_app("file-review-open");
+        review_write(&mut app, "dir/x.rs", 5, "dir-x", "@@ -1 +1 @@\n-a\n+b\n");
+        review_write(&mut app, "gone.rs", 6, "gone", "@@ -1 +1 @@\n-a\n+b\n");
+        app.rebuild();
+        select_file(&mut app, "main.rs");
+        let before = (app.ui.selected, app.view.cursor, app.view.origin, app.spec.clone(), app.target);
+        assert!(screen(&app).contains("Compare file (d) | Nav"), "the hint leads on a file row");
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!((app.ui.mode, review_page(&app)), (Mode::FileReview, "actions"), "one checkout: no choice to make");
+        let shown = screen(&app);
+        let strip = format!("Recorded  {}", ui::history::hms(ts(2)));
+        for text in ["Compare file · main.rs", "FILES › repo", strip.as_str(), "Recorded changes · 1 edit · 0 reads",
+            "Uncommitted changes · HEAD → work now", "Git history of this exact path from HEAD", "Enter open · q back to FILES · ? help"] {
+            assert!(shown.contains(text), "{text}: {shown}");
+        }
+        assert!(!shown.contains("Zoom (+/-)"), "timeline hints don't advertise keys the review owns: {shown}");
+        app.handle_key(key(KeyCode::Enter));
+        let shown = screen_at(&app, 140);
+        assert!(shown.contains("FILES › repo › Recorded changes") && shown.contains("▲ selected"), "the strip marks the selected change: {shown}");
+        assert!(shown.contains("│> "), "a text gutter marks the selected row without colour: {shown}");
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.ui.mode, Mode::Normal);
+        assert_eq!((app.ui.selected, app.view.cursor, app.view.origin, app.spec.clone(), app.target), before);
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert!(app.ui.file_review.is_none() && app.ui.mode == Mode::Normal);
+        assert_ne!(app.ui.selected, before.0, "Ctrl-d still pages");
+
+        select_file(&mut app, "gone.rs");
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(review_page(&app), "actions", "a recorded-only path is reviewable");
+        app.handle_key(key(KeyCode::Char('q')));
+
+        select_file(&mut app, "dir");
+        assert!(!screen(&app).contains("Compare file (d)"));
+        let rows = [app.ui.selected, app.rows.iter().position(|r| *r == Row::Section("files")).unwrap(),
+            app.rows.iter().position(|r| matches!(r, Row::Participant(..))).unwrap()];
+        for row in rows {
+            app.ui.selected = row;
+            app.handle_key(key(KeyCode::Char('d')));
+            assert_eq!(app.ui.mode, Mode::Normal);
+            assert_eq!(app.ui.flash.as_deref(), Some(ui::file_review::NOT_A_FILE));
+        }
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_ambiguous_linked_checkouts_require_a_choice_in_either_root_order() {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-file-review-linked-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&base).unwrap();
+        let base = base.canonicalize().unwrap();
+        let (repo, side) = (base.join("repo"), base.join("side"));
+        std::fs::create_dir(&repo).unwrap();
+        add_linked_checkout(&repo, &side);
+        for root in [&repo, &side] {
+            std::fs::write(root.join("main.rs"), "x\n").unwrap();
+        }
+        for (first, second) in [(&repo, &side), (&side, &repo)] {
+            let mut app = test_app_with_roots(vec![first.clone(), second.clone()], &base.join("state"));
+            app.update_layout(Rect::new(0, 0, 120, 30));
+            select_file(&mut app, "main.rs");
+            let before = (app.ui.selected, app.view.cursor, app.spec.clone(), app.target);
+            app.handle_key(key(KeyCode::Char('d')));
+            assert_eq!(review_page(&app), "checkouts");
+            let shown = screen_at(&app, 250);
+            assert!(shown.contains("FILES › choose checkout") && shown.contains("Choose a checkout for main.rs · its HEAD is shown after choosing"), "{shown}");
+            for root in [first, second] {
+                assert!(shown.contains("· on disk") && shown.contains(&root.display().to_string()), "{shown}");
+            }
+            app.handle_key(key(KeyCode::Char('j')));
+            app.handle_key(key(KeyCode::Enter));
+            let review = app.ui.file_review.as_ref().unwrap();
+            assert_eq!(review.target.as_ref().map(|t| t.root), Some(1), "the chosen checkout, not the target");
+            let label = app.model.roots[1].label.clone();
+            assert!(screen_at(&app, 250).contains(&format!("FILES › {label} ")), "breadcrumb names the chosen checkout");
+            assert_eq!(app.target, 0, "choosing a checkout never retargets the app");
+            app.handle_key(key(KeyCode::Char('q')));
+            assert_eq!(review_page(&app), "checkouts", "back to the choice");
+            let shown = screen_at(&app, 250);
+            assert!(shown.contains("FILES › choose checkout") && !shown.contains(&format!("checkout {label} ·")) && !shown.contains("Recorded  "),
+                "nothing chosen: no checkout header or strip remains: {shown}");
+            app.handle_key(key(KeyCode::Esc));
+            assert_eq!((app.ui.selected, app.view.cursor, app.spec.clone(), app.target), before);
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_recorded_patch_follows_the_observation_not_its_position() {
+        let (mut app, base) = context_app("file-review-identity");
+        review_write(&mut app, "main.rs", 100, "edit-a", "@@ -1 +1 @@\n-x\n+a\n");
+        review_write(&mut app, "main.rs", 200, "edit-b", "@@ -1 +1 @@\n-a\n+b\n");
+        app.rebuild();
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(review_page(&app), "recorded");
+        app.handle_key(key(KeyCode::Char('j')));
+        // A newer write lands before Enter: positions shift, the chosen observation does not.
+        review_write(&mut app, "main.rs", 300, "edit-c", "@@ -1 +1 @@\n-b\n+c\n");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(review_page(&app), "patch");
+        let shown = screen(&app);
+        assert!(shown.contains("+a") && !shown.contains("+c") && !shown.contains("+b"), "{shown}");
+        app.handle_key(key(KeyCode::Char('D')));
+        let launch = app.launch.take().expect("delta gets exactly the shown patch");
+        assert!(launch.stdin.as_deref().is_some_and(|p| p.contains("-x\n+a\n") && !p.contains("+c")));
+        app.handle_key(key(KeyCode::Char('q')));
+
+        // Compaction re-ingests the same call at another index.
+        let a = app.model.events.iter().find(|e| e.tool_call_id.as_deref() == Some("edit-a")).unwrap().clone();
+        let c = app.model.events.iter().find(|e| e.tool_call_id.as_deref() == Some("edit-c")).unwrap().clone();
+        app.model.clear_participant_data(Model::YOU);
+        app.model.push_event(c.clone());
+        app.model.push_event(a);
+        app.rebuild();
+        app.handle_key(key(KeyCode::Enter));
+        assert!(screen(&app).contains("+a"), "re-found by identity after compaction");
+        app.handle_key(key(KeyCode::Char('q')));
+
+        // The observation disappears: never open whichever event took its place.
+        app.model.clear_participant_data(Model::YOU);
+        app.model.push_event(c);
+        app.rebuild();
+        assert_eq!(app.ui.flash.as_deref(), Some(ui::file_review::SELECTION_CHANGED));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(review_page(&app), "recorded");
+        assert_eq!(app.ui.flash.as_deref(), Some(ui::file_review::SELECTION_CHANGED));
+        app.handle_key(key(KeyCode::Char('k')));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(screen(&app).contains("+c"), "a fresh selection opens");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_strip_keeps_its_scale_and_counts_shared_cells() {
+        let (mut app, base) = context_app("file-review-strip");
+        review_write(&mut app, "main.rs", 100, "edit-a", "@@ -1 +1 @@\n-x\n+a\n");
+        review_write(&mut app, "main.rs", 200, "edit-b", "@@ -1 +1 @@\n-a\n+b\n");
+        review_write(&mut app, "main.rs", 200, "edit-c", "@@ -1 +1 @@\n-b\n+c\n");
+        // A second record of edit-b's call: one change, two records.
+        review_write(&mut app, "main.rs", 199, "edit-b", "@@ -1 +1 @@\n-b\n+b2\n");
+        app.rebuild();
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('d')));
+        let strip_line = |app: &App| screen_at(app, 140).lines().find(|l| l.contains("Recorded  ")).map(str::to_owned).expect("strip");
+        // Writes complete a second after they start; context_app's own edit completes at ts(2).
+        let (start, end) = (ui::history::hms(ts(2)), ui::history::hms(ts(201)));
+        let plot = |line: &str| line[line.find(&start).unwrap() + start.len()..line.find(&end).unwrap()].to_owned();
+        let menu = strip_line(&app);
+        assert!(plot(&menu).contains('+') && menu.contains("+ several"), "two changes completing together share a cell: {menu}");
+        assert!(screen_at(&app, 140).contains("(5 records)"), "{}", screen_at(&app, 140));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(screen_at(&app, 140).contains("· same tool call"), "{}", screen_at(&app, 140));
+        let newest = strip_line(&app);
+        let column = |line: &str| line[..line.find(&end).unwrap()].chars().count();
+        assert_eq!(column(&newest), column(&menu), "the plot keeps its width from page to page");
+        assert!(plot(&newest).contains('▲') && !plot(&newest).contains('+'), "the marked event wins its shared cell: {newest}");
+        for _ in 0..3 {
+            app.handle_key(key(KeyCode::Char('j')));
+        }
+        let oldest = plot(&strip_line(&app));
+        assert_eq!((oldest.matches('▲').count(), oldest.matches('+').count()), (1, 1), "one marked edit; the shared cell stays counted: {oldest}");
+
+        // An opened patch keeps its scale; later arrivals are counted, not drawn.
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(review_page(&app), "patch");
+        let opened = strip_line(&app);
+        review_write(&mut app, "main.rs", 400, "edit-d", "@@ -1 +1 @@\n-c\n+d\n");
+        app.rebuild();
+        let shown = screen_at(&app, 140);
+        assert!(shown.contains("· 1 new since opened") && strip_line(&app) == opened, "{shown}");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_reads_only_keep_git_choices_and_request_this_path() {
+        use antty::filter::{Action, ActionFilter};
+        use antty::git::{FilePairSource, GitRequest};
+        let (mut app, base) = context_app("file-review-reads");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        app.model.push_event(FileEvent {
+            kind: TouchKind::Read, source: TouchSource::Tool("read".into()), start: ts(5), end: ts(5),
+            ..app.model.events[0].clone()
+        });
+        app.model.action_filter = Some(ActionFilter { actions: [Action::Read].into(), fs_during: Default::default(), scripts_only: false });
+        app.rebuild();
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('d')));
+        let GitRequest::FileHead { .. } = rx.try_recv().unwrap() else { panic!("HEAD is read once when the checkout is chosen") };
+        let shown = screen(&app);
+        assert!(shown.contains("Read only in this scope · no recorded edit") && shown.contains("filter:read"), "the filter that scopes the review stays visible: {shown}");
+        assert!(!shown.contains("unavailable"), "{shown}");
+        app.handle_key(key(KeyCode::Enter));
+        let shown = screen_at(&app, 140);
+        assert!(shown.contains("No recorded edit to inspect in this view. HEAD → work now and Commits are still available under what to compare."), "{shown}");
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::InspectFile { checkout, rel, source, .. } = rx.try_recv().unwrap() else { panic!("file pair request expected") };
+        assert_eq!((checkout.0, rel, source), (app.model.roots[0].path.clone(), "main.rs".into(), FilePairSource::HeadWork));
+        assert!(screen(&app).contains("Reading this path"));
+        assert!(rx.try_recv().is_err(), "one request, nothing on redraw");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_never_invents_a_baseline_or_an_author() {
+        use antty::context::{AttributionEvidence, ContentFacts, ContentState, ObservationEvidence};
+        let (mut app, base) = context_app("file-review-baseline");
+        for (seq, at, attribution) in [(1, 100, AttributionEvidence::Unattributed), (2, 200, AttributionEvidence::TransitionUncertain)] {
+            app.model.push_event(FileEvent {
+                who: Model::YOU, rel: "main.rs".into(), scope: Scope::Project(0), kind: TouchKind::Write,
+                source: TouchSource::Watcher, start: ts(at), end: ts(at), tool_call_id: None,
+                detail: EventDetail::Fs { change: antty::model::FsChange::Modified, diff: None },
+                context: EventContext::Unknown, time_evidence: TimeEvidence::Recorded,
+                content: Some(ContentFacts { before: None, after: ContentState::Text("watched\n".into()) }),
+                observation: Some(ObservationEvidence {
+                    observer: uuid::Uuid::from_u128(9), seq, received_at: ts(at), captured_at: Some(ts(at)), attribution,
+                }),
+                rename: None, unavailable_author: None,
+            });
+        }
+        app.rebuild();
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Enter));
+        let shown = screen(&app);
+        assert!(shown.contains("fs modified  author uncertain (checkout was switching)") && shown.contains("fs modified  unattributed watcher change"), "{shown}");
+        assert!(!shown.contains("fs modified  you"), "{shown}");
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Enter));
+        let shown = screen(&app);
+        assert!(shown.contains("No patch for this recorded change: baseline unavailable in this context"), "{shown}");
+        assert!(!shown.contains("-x") && !shown.contains("+watched"), "the disk is never the baseline: {shown}");
+        app.handle_key(key(KeyCode::Char('D')));
+        assert!(app.launch.is_none());
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_history_withholds_late_bytes_and_disables_live_actions() {
+        use antty::context::{AttributionEvidence, ContentFacts, ContentState, ObservationEvidence};
+        let (mut app, base) = context_app("file-review-history");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        app.model.push_event(FileEvent {
+            who: Model::YOU, rel: "main.rs".into(), scope: Scope::Project(0), kind: TouchKind::Write,
+            source: TouchSource::Watcher, start: ts(3), end: ts(3), tool_call_id: None,
+            detail: EventDetail::Fs { change: antty::model::FsChange::Modified, diff: None },
+            context: EventContext::Observed(ContextId { observer: uuid::Uuid::from_u128(7), sequence: 1 }),
+            time_evidence: TimeEvidence::Recorded,
+            content: Some(ContentFacts { before: Some(ContentState::Text("x\n".into())), after: ContentState::Text("late-bytes\n".into()) }),
+            observation: Some(ObservationEvidence {
+                observer: uuid::Uuid::from_u128(9), seq: 1, received_at: ts(3), captured_at: Some(ts(6)),
+                attribution: AttributionEvidence::Unattributed,
+            }),
+            rename: None, unavailable_author: None,
+        });
+        app.rebuild();
+        history_at(&mut app, 4);
+        select_file(&mut app, "main.rs");
+        let before = (app.ui.selected, app.view.cursor);
+        app.handle_key(key(KeyCode::Char('d')));
+        let shown = screen_at(&app, 140);
+        assert!(shown.contains("FILES › repo › What to compare") && shown.contains("checkout repo · history at ") && shown.contains("recorded unborn HEAD main"), "{shown}");
+        assert!(shown.contains("Uncommitted changes · HEAD → work now — unavailable"), "{shown}");
+        assert!(shown.contains("history shows a past instant; the live disk is not evidence for it"), "{shown}");
+        assert!(shown.contains("Commits affecting this path — unavailable") && shown.contains("No commits yet"), "recorded unborn HEAD: {shown}");
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(review_page(&app), "actions");
+        assert!(app.ui.flash.as_deref().is_some_and(|f| f.starts_with("history shows a past instant")));
+        assert!(rx.try_recv().is_err(), "no live read in history");
+        app.handle_key(key(KeyCode::Char('k')));
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Enter));
+        let shown = screen_at(&app, 140);
+        assert!(shown.contains("content captured after") && !shown.contains("late-bytes"), "{shown}");
+        app.handle_key(key(KeyCode::Char('D')));
+        assert!(app.launch.is_none(), "no patch of bytes read after the instant");
+        for _ in 0..3 {
+            app.handle_key(key(KeyCode::Char('q')));
+        }
+        assert_eq!((app.ui.mode, app.ui.selected, app.view.cursor), (Mode::Normal, before.0, before.1));
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_replies_route_by_page_and_survive_help() {
+        use antty::compare::{FileStatus, PairContent};
+        use antty::context::{ContentState, Oid};
+        use antty::git::{FileCommit, FileEndpoint, FileHistory, FilePair, FilePairSource, GitAnswer, GitRequest};
+        use std::sync::Arc;
+        let (mut app, base) = context_app("file-review-replies");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        let oid = |c: char| Oid::parse(&c.to_string().repeat(40)).unwrap();
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('d')));
+        let GitRequest::FileHead { request_id: head, .. } = rx.try_recv().unwrap() else { panic!("HEAD read") };
+        assert!(screen(&app).contains("checkout repo · reading HEAD…"));
+        let main = HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: Some(oid('b')) };
+        assert!(app.handle_git_result(head, Ok(GitAnswer::Head(main))));
+        assert!(screen(&app).contains("checkout repo · HEAD main @ bbbbbbb"), "{}", screen(&app));
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::InspectFile { request_id: first, .. } = rx.try_recv().unwrap() else { panic!("pair request") };
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(!app.handle_git_result(first, Err("late pair".into())), "backing out drops the reply");
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::InspectFile { request_id: second, .. } = rx.try_recv().unwrap() else { panic!("pair request") };
+        app.handle_key(key(KeyCode::Char('?')));
+        let text = Arc::new(ContentState::Text("x\n".into()));
+        let pair = FilePair {
+            rel: "main.rs".into(),
+            endpoints: [FileEndpoint::Head(HeadState::Detached(oid('a'))), FileEndpoint::Work { captured_at: ts(9) }],
+            entries: [None, None],
+            status: FileStatus::Identical,
+            content: PairContent { sides: [text.clone(), text], patch: None, patch_note: "No text changes" },
+        };
+        assert!(app.handle_git_result(second, Ok(GitAnswer::FilePair(Arc::new(pair)))));
+        assert_eq!(app.ui.mode, Mode::Help, "a reply never closes Help");
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(review_page(&app), "pair");
+        let shown = screen(&app);
+        assert!(shown.contains("unchanged · No text changes") && shown.contains("A detached HEAD @ aaaaaaa"), "{shown}");
+        assert!(shown.contains("checkout repo · detached HEAD @ aaaaaaa"), "a later HEAD read updates the header: {shown}");
+        app.handle_key(key(KeyCode::Char('q')));
+
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::FileHistory { request_id, anchor: None, skip: 0, .. } = rx.try_recv().unwrap() else { panic!("history from live HEAD") };
+        let commit = |c: char, subject: &str| FileCommit { oid: oid(c), subject: subject.into(), committed: None, branches: Vec::new() };
+        let page = FileHistory {
+            anchor: Some(oid('a')), head: Some(HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: Some(oid('a')) }),
+            commits: vec![commit('a', "merge"), commit('b', "edit")], has_more: true, next_skip: 51,
+        };
+        assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileHistory(Arc::new(page)))));
+        let shown = screen(&app);
+        assert!(shown.contains("Git history · reachable from HEAD main @ aaaaaaa") && shown.contains("More commits"), "{shown}");
+        app.handle_key(key(KeyCode::End));
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::FileHistory { request_id, anchor, skip: 51, .. } = rx.try_recv().unwrap() else { panic!("next page") };
+        assert_eq!(anchor, Some(oid('a')), "later pages reuse the first anchor");
+        let page = FileHistory { anchor: Some(oid('a')), head: None, commits: vec![commit('c', "root")], has_more: false, next_skip: 52 };
+        assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileHistory(Arc::new(page)))));
+        assert!(screen(&app).contains("ccccccc  root") && !screen(&app).contains("More commits"));
+        app.handle_key(key(KeyCode::Home));
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::FileParents { request_id, commit: asked, .. } = rx.try_recv().unwrap() else { panic!("parents") };
+        assert_eq!(asked, oid('a'));
+        assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileParents(vec![oid('d'), oid('e')]))));
+        assert_eq!(review_page(&app), "parents");
+        assert!(screen(&app).contains("parent 2  eeeeeeee"));
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::InspectFile { source, .. } = rx.try_recv().unwrap() else { panic!("pair against the first parent") };
+        assert_eq!(source, FilePairSource::Commit { commit: oid('a'), parent: Some(oid('d')) });
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(review_page(&app), "commits", "back to the same commit");
+        app.handle_key(key(KeyCode::End));
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::FileParents { request_id, .. } = rx.try_recv().unwrap() else { panic!("parents") };
+        assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileParents(Vec::new()))));
+        let GitRequest::InspectFile { request_id, source, .. } = rx.try_recv().unwrap() else { panic!("root pair") };
+        assert_eq!(source, FilePairSource::Commit { commit: oid('c'), parent: None });
+        assert!(screen(&app).contains("root · in history from HEAD main @ aaaaaaa"), "the result keeps the commit and its history: {}", screen(&app));
+        for _ in 0..4 {
+            app.handle_key(key(KeyCode::Char('q')));
+        }
+        assert_eq!(app.ui.mode, Mode::Normal);
+        assert!(!app.handle_git_result(request_id, Err("late".into())), "closing drops every reply");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_history_errors_retry_and_parents_show_progress() {
+        use antty::git::{FileCommit, FileHistory, GitAnswer, GitRequest};
+        let (mut app, base) = context_app("file-review-retry");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('d')));
+        let GitRequest::FileHead { .. } = rx.try_recv().unwrap() else { panic!("HEAD read") };
+        app.handle_key(key(KeyCode::Char('G')));
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::FileHistory { request_id, .. } = rx.try_recv().unwrap() else { panic!("history request") };
+        assert!(app.handle_git_result(request_id, Err("object store unavailable".into())));
+        let shown = screen_at(&app, 140);
+        assert!(shown.contains("Git history unavailable: object store unavailable") && shown.contains("Enter try again · q back to what to compare"), "{shown}");
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::FileHistory { request_id, anchor: None, skip: 0, .. } = rx.try_recv().unwrap() else { panic!("the same page again") };
+        let oid = antty::context::Oid::parse(&"c".repeat(40)).unwrap();
+        // A scanned page can hold no change to the path and still have more to scan.
+        let empty = FileHistory { anchor: Some(oid.clone()), head: None, has_more: true, next_skip: 50, commits: Vec::new() };
+        assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileHistory(std::sync::Arc::new(empty)))));
+        let shown = screen_at(&app, 140);
+        assert!(shown.contains("No change to this exact path in the commits scanned so far") && shown.contains("> More commits")
+            && shown.contains("Enter load more commits"), "{shown}");
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::FileHistory { request_id, skip: 50, .. } = rx.try_recv().unwrap() else { panic!("the next page") };
+        let at = antty::model::Ts::from_timestamp(1_767_225_600, 0).unwrap();
+        let page = FileHistory {
+            anchor: Some(oid.clone()), head: None, has_more: false, next_skip: 51,
+            commits: vec![FileCommit { oid: oid.clone(), subject: "edit".into(), committed: Some(at), branches: Vec::new() }],
+        };
+        assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileHistory(std::sync::Arc::new(page)))));
+        let date = at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string();
+        assert!(screen_at(&app, 140).contains(&format!("ccccccc  {date}  edit")) && screen_at(&app, 140).contains("Enter open this commit's change"));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(rx.try_recv().unwrap(), GitRequest::FileParents { .. }));
+        assert!(screen_at(&app, 140).contains(&format!("ccccccc  {date}  edit  · reading parents…")));
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_pinned_tree_anchors_history_at_its_commit() {
+        use antty::git::{ContentRef, GitRequest, TreeEntry};
+        let (mut app, base) = context_app("file-review-pinned");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        let oid = antty::context::Oid::parse(&"b".repeat(40)).unwrap();
+        app.spec.source = TreeSource::Pinned {
+            checkout: CheckoutId(app.model.roots[0].path.clone()), commit: oid.clone(), tree: oid.clone(), label: "main".into(),
+        };
+        app.pinned = Some(std::sync::Arc::new(vec![TreeEntry {
+            rel: "main.rs".into(), kind: antty::context::PathKind::Regular, mode: 0o100644,
+            content: ContentRef::GitBlob { repo: base.clone(), oid: oid.clone() },
+        }]));
+        app.rebuild();
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('d')));
+        let shown = screen(&app);
+        assert!(shown.contains("FILES › repo › What to compare") && shown.contains("checkout repo · pinned tree main @ bbbbbbb")
+            && shown.contains("Git history of this exact path from main @ bbbbbbb"), "{shown}");
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Enter));
+        let GitRequest::FileHistory { anchor, .. } = rx.try_recv().unwrap() else { panic!("history request") };
+        assert_eq!(anchor, Some(oid), "the pinned commit, never today's HEAD");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

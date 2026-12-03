@@ -5,6 +5,7 @@ pub mod context;
 pub mod context_panel;
 pub mod detail;
 pub mod diff_view;
+pub mod file_review;
 pub mod gantt_pane;
 pub mod help;
 pub mod history;
@@ -70,6 +71,8 @@ pub enum Mode {
     Compare,
     CompareDetail,
     Moves,
+    /// `d` on a FILES leaf: recorded edits, HEAD → work now and commits of one path.
+    FileReview,
 }
 
 /// One entry in the Detail pane's event/span list, resolved from the selected row.
@@ -198,6 +201,7 @@ pub struct UiState {
     pub linked_activity: Option<compare::LinkedActivity>,
     pub git_moves: Vec<antty::moves::MoveLink>,
     pub moves: Option<moves::MovesView>,
+    pub file_review: Option<file_review::FileReview>,
 }
 
 impl UiState {
@@ -245,6 +249,7 @@ impl UiState {
             linked_activity: None,
             git_moves: Vec::new(),
             moves: None,
+            file_review: None,
         }
     }
 
@@ -367,7 +372,7 @@ pub fn compute_layout(root: Rect, mode: Mode, sidebar: Sidebar, strip: bool) -> 
         (body, None)
     };
 
-    if wide && sidebar.stats_requested() && stats_area.is_none() && context_area.is_none() && !reader && mode != Mode::Moves {
+    if wide && sidebar.stats_requested() && stats_area.is_none() && context_area.is_none() && !reader && !matches!(mode, Mode::Moves | Mode::FileReview) {
         stats_area = Some(take_sidebar(&mut main_area, side_width));
     }
     let main = Layout::horizontal([Constraint::Length(tree_width(root.width)), Constraint::Min(10)]).split(main_area);
@@ -443,13 +448,14 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
             if mode == Mode::Diff { diff_view::render(f, area, app, item) } else { content::render(f, area, app) }
         }
         Mode::Context => context::render(f, layout.picker_area, app),
-        Mode::Compare | Mode::CompareDetail | Mode::Moves => {
+        Mode::Compare | Mode::CompareDetail | Mode::Moves | Mode::FileReview => {
             let area = layout.reader_area;
             f.render_widget(Clear, area);
             match mode {
                 Mode::Compare => compare::render(f, area, app),
                 Mode::CompareDetail => compare::render_pair(f, area, app),
                 Mode::Moves => moves::render(f, area, app),
+                Mode::FileReview => file_review::render(f, area, app),
                 _ => unreachable!(),
             }
         }

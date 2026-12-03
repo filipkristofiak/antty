@@ -23,7 +23,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         f.render_widget(Paragraph::new(text).style(Style::default().fg(Color::Red)), area);
         return;
     }
-    let hints = "Nav (j/k/h/l) | Zoom (+/-) | Now (t) | Fit (f) | Detail (⏎) | Sessions (s) | Help (?) | Quit (:q)";
+    const HINTS: &str = "Nav (j/k/h/l) | Zoom (+/-) | Now (t) | Fit (f) | Detail (⏎) | Sessions (s) | Help (?) | Quit (:q)";
+    // First, so a narrow terminal keeps it: the file-first entry to compare.
+    let file_row = app.ui.mode == super::Mode::Normal && super::file_review::reviewable(app.tree, app.rows.get(app.ui.selected).copied()).is_some();
+    let hints = if file_row { format!("Compare file (d) | {HINTS}") } else { HINTS.to_owned() };
     let mut right = format!(
         "{} · {} sessions · watch:{} · follow:{} · gaps:{}",
         app.view.zoom_label(),
@@ -68,6 +71,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         }
         filtered.push_str(" (F)");
     }
+    if app.ui.view_mode() == super::Mode::FileReview {
+        // The review's header names its checkout and scope; timeline telemetry would compete
+        // with it. Notices and an applied filter still change what the review shows.
+        let notices = [app.ui.evidence_notice.as_deref(), app.ui.status_extra.as_deref(), filtered.strip_prefix(" · ")];
+        let text = notices.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        f.render_widget(Paragraph::new(truncate(&text, width)), area);
+        return;
+    }
     if let Some(query) = &app.ui.search {
         right = format!("/{query} · {right}");
     }
@@ -101,7 +112,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         None => String::new(),
     };
     let width = room.saturating_sub(notice.chars().count());
-    let left = truncate(hints, width);
+    let left = truncate(&hints, width);
     let left_len = left.chars().count();
     let right_len = right.chars().count();
     let mut text = if width == 0 {

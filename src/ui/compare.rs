@@ -103,7 +103,7 @@ impl CompareState {
             return None;
         }
         let row = self.row()?;
-        let entry = match self.pair.as_ref().map(|p| p.side) {
+        let entry = match self.pair.as_ref().map(|p| p.cursor.side) {
             Some(0) => row.a.as_ref(),
             Some(1) => row.b.as_ref(),
             _ => row.b.as_ref().or(row.a.as_ref()),
@@ -155,18 +155,41 @@ impl Counts {
     }
 }
 
-pub struct PairView {
-    pub pending: Option<u64>,
-    pub content: Option<Result<PairContent, String>>,
+/// Position in a read-only pair: which side, text or patch, and the first visible line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairCursor {
     pub scroll: usize,
     pub side: usize,
     pub patch: bool,
+}
+
+impl PairCursor {
+    /// Patch first when there is one; otherwise the side that has a variant.
+    pub fn new(side: usize) -> Self {
+        Self { scroll: 0, side, patch: true }
+    }
+}
+
+pub struct PairView {
+    pub pending: Option<u64>,
+    pub content: Option<Result<PairContent, String>>,
+    pub cursor: PairCursor,
 }
 
 impl PairView {
     pub fn patch_text(&self) -> Option<&str> {
         self.content.as_ref()?.as_ref().ok()?.patch.as_deref()
     }
+}
+
+/// The typed variants and immutable content a read-only pair shows.
+pub(super) struct PairText<'a> {
+    pub entries: [Option<&'a TreeEntry>; 2],
+    pub content: &'a PairContent,
+    /// Endpoint listings for directory variants; `None` names a directory without listing it.
+    pub listings: Option<[&'a [TreeEntry]; 2]>,
+    /// Pane labels: `A`/`B`, or what each side is (`A · HEAD`, `B · work now`).
+    pub roles: [&'a str; 2],
 }
 
 /// Holds a stable row key into the immutable pair, and indices only for the current model revision.
@@ -213,7 +236,7 @@ pub(super) fn clip(text: &str, width: usize) -> &str {
     text
 }
 
-fn ellipsis(text: &str, width: usize) -> String {
+pub(super) fn ellipsis(text: &str, width: usize) -> String {
     if text.width() <= width { text.into() }
     else if width == 0 { String::new() }
     else { format!("{}…", clip(text, width - 1)) }
@@ -225,7 +248,7 @@ pub(super) fn safe(text: &str) -> String {
 
 pub(super) fn path_name(path: &Path) -> String { display_name(path.as_os_str()) }
 
-fn kind(entry: &TreeEntry) -> &'static str {
+pub(super) fn kind(entry: &TreeEntry) -> &'static str {
     match entry.kind {
         PathKind::Regular => "file",
         PathKind::Directory => "dir",
@@ -287,7 +310,7 @@ fn comparison_context(state: &CompareState, pair_view: bool, width: usize) -> Ve
     let pair = state.pair.as_ref().filter(|_| pair_view);
     let mut lines = Vec::new();
     for (i, (label, endpoint, entry)) in [('A', &result.a, &row.a), ('B', &result.b, &row.b)].into_iter().enumerate() {
-        let marker = if pair.is_some_and(|view| view.side == i) { "> " } else { "" };
+        let marker = if pair.is_some_and(|view| view.cursor.side == i) { "> " } else { "" };
         let prefix = format!("{marker}{label} ");
         let title = match endpoint {
             ComparisonEndpoint::Commit { label, commit, .. } => {
@@ -446,7 +469,7 @@ pub(super) fn selection() -> Style {
     Style::default().bg(SELECTED_BG).fg(HIGHLIGHT_FG).add_modifier(Modifier::BOLD)
 }
 
-fn variant_title(entry: Option<&TreeEntry>) -> String {
+pub(super) fn variant_title(entry: Option<&TreeEntry>) -> String {
     entry.map_or_else(|| "absent".into(), |e| format!("{} [{}] {:06o}", path_name(&e.rel), kind(e), e.mode))
 }
 
@@ -465,20 +488,21 @@ fn children<'a>(dir: &'a Path, entries: &'a [TreeEntry]) -> impl Iterator<Item =
     entries.iter().filter(move |entry| entry.rel.parent() == Some(dir))
 }
 
-fn variant_len(entry: Option<&TreeEntry>, content: &ContentState, entries: &[TreeEntry]) -> usize {
+fn variant_len(entry: Option<&TreeEntry>, content: &ContentState, listing: Option<&[TreeEntry]>) -> usize {
     match (entry, content) {
-        (Some(e), _) if e.kind == PathKind::Directory => children(&e.rel, entries).count().max(1),
+        (Some(e), _) if e.kind == PathKind::Directory => listing.map_or(1, |entries| children(&e.rel, entries).count().max(1)),
         (Some(e), ContentState::Text(text)) if e.kind == PathKind::Regular => text.lines().count().max(1),
         _ => 1,
     }
 }
 
-fn variant_lines(entry: Option<&TreeEntry>, content: &ContentState, entries: &[TreeEntry], scroll: usize, height: u16) -> Vec<Line<'static>> {
+fn variant_lines(entry: Option<&TreeEntry>, content: &ContentState, listing: Option<&[TreeEntry]>, scroll: usize, height: u16) -> Vec<Line<'static>> {
     let message = |s: String| if scroll == 0 { vec![Line::from(s)] } else { Vec::new() };
     let Some(entry) = entry else { return message("Absent at this endpoint".into()) };
     match (&entry.content, entry.kind, content) {
         (ContentRef::Gitlink(oid), _, _) => message(format!("Submodule commit {}", oid.as_str())),
         (_, PathKind::Directory, _) => {
+            let Some(entries) = listing else { return message("Directory at this endpoint (not a file)".into()) };
             let mut children = children(&entry.rel, entries).peekable();
             if children.peek().is_none() { return message("Directory (no children in endpoint)".into()); }
             children.skip(scroll).take(usize::from(height))
@@ -492,15 +516,48 @@ fn variant_lines(entry: Option<&TreeEntry>, content: &ContentState, entries: &[T
     }
 }
 
+/// Lines the cursor can scroll through: the patch, or the selected side's text or listing.
+pub(super) fn text_len(cursor: PairCursor, text: &PairText) -> usize {
+    if cursor.patch && let Some(patch) = &text.content.patch {
+        return patch.lines().count();
+    }
+    variant_len(text.entries[cursor.side], &text.content.sides[cursor.side], text.listings.map(|l| l[cursor.side]))
+}
+
+/// The patch, or both sides (the selected one scrolled), side by side when `wide`.
+pub(super) fn render_text(f: &mut Frame, area: Rect, wide: bool, cursor: PairCursor, text: &PairText) {
+    if cursor.patch && let Some(patch) = &text.content.patch {
+        let lines: Vec<_> = patch.lines().skip(cursor.scroll).take(usize::from(area.height)).map(|line| {
+            let style = match line.as_bytes().first() {
+                Some(b'+') => Style::default().fg(ratatui::style::Color::Green),
+                Some(b'-') => Style::default().fg(ratatui::style::Color::Red),
+                _ => Style::default(),
+            };
+            Line::styled(safe(line), style)
+        }).collect();
+        f.render_widget(Paragraph::new(lines), area);
+        return;
+    }
+    let [left, _, right] = if wide {
+        Layout::horizontal([Constraint::Percentage(49), Constraint::Length(2), Constraint::Min(0)]).areas(area)
+    } else {
+        Layout::vertical([Constraint::Percentage(50), Constraint::Length(1), Constraint::Min(0)]).areas(area)
+    };
+    for (i, region) in [left, right].into_iter().enumerate() {
+        let [label, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(region);
+        f.render_widget(Paragraph::new(Line::from(format!("{} {}", if cursor.side == i { '>' } else { ' ' }, text.roles[i])).bold()), label);
+        let scroll = if cursor.side == i { cursor.scroll } else { 0 };
+        let lines = variant_lines(text.entries[i], &text.content.sides[i], text.listings.map(|l| l[i]), scroll, body.height);
+        f.render_widget(Paragraph::new(lines), body);
+    }
+}
+
 pub fn pair_lines(state: &CompareState) -> usize {
     let Some(pair) = &state.pair else { return 0 };
     let Some(Ok(content)) = &pair.content else { return 0 };
-    if pair.patch && let Some(patch) = &content.patch {
-        return patch.lines().count();
-    }
     let (Some(result), Some(row)) = (state.ready(), state.row()) else { return 0 };
-    let entry = if pair.side == 0 { row.a.as_ref() } else { row.b.as_ref() };
-    variant_len(entry, &content.sides[pair.side], result.entries(pair.side))
+    let text = PairText { entries: [row.a.as_ref(), row.b.as_ref()], content, listings: Some([result.entries(0), result.entries(1)]), roles: ["A", "B"] };
+    text_len(pair.cursor, &text)
 }
 
 pub fn render_pair(f: &mut Frame, area: Rect, app: &AppRef) {
@@ -513,7 +570,7 @@ pub fn render_pair(f: &mut Frame, area: Rect, app: &AppRef) {
     let headings = [0, 1].map(|i| {
         let side = if i == 0 { 'A' } else { 'B' };
         let endpoint = if i == 0 { &result.a } else { &result.b };
-        Line::from(format!("{} {side} {}: {}", if pair.side == i { '>' } else { ' ' }, endpoint_text(endpoint), variant_title(entries[i]))).bold()
+        Line::from(format!("{} {side} {}: {}", if pair.cursor.side == i { '>' } else { ' ' }, endpoint_text(endpoint), variant_title(entries[i]))).bold()
     });
     let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
     f.render_widget(Paragraph::new(headings.to_vec()), head);
@@ -523,7 +580,7 @@ pub fn render_pair(f: &mut Frame, area: Rect, app: &AppRef) {
         Some(Ok(content)) => content,
     };
     let [note_area, text] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(body);
-    let patch = content.patch.as_ref().filter(|_| pair.patch);
+    let patch = content.patch.as_ref().filter(|_| pair.cursor.patch);
     let note = if patch.is_some() {
         "Pinned patch · Tab for endpoint text"
     } else if has_patch {
@@ -537,29 +594,8 @@ pub fn render_pair(f: &mut Frame, area: Rect, app: &AppRef) {
     } else {
         f.render_widget(Paragraph::new(format!("{state} · {note}")), note_area);
     }
-    if let Some(patch) = patch {
-        let lines: Vec<_> = patch.lines().skip(pair.scroll).take(usize::from(text.height)).map(|line| {
-            let style = match line.as_bytes().first() {
-                Some(b'+') => Style::default().fg(ratatui::style::Color::Green),
-                Some(b'-') => Style::default().fg(ratatui::style::Color::Red),
-                _ => Style::default(),
-            };
-            Line::styled(safe(line), style)
-        }).collect();
-        f.render_widget(Paragraph::new(lines), text);
-        return;
-    }
-    let wide = area.width >= 100;
-    let [left, _, right] = if wide {
-        Layout::horizontal([Constraint::Percentage(49), Constraint::Length(2), Constraint::Min(0)]).areas(text)
-    } else {
-        Layout::vertical([Constraint::Percentage(50), Constraint::Length(1), Constraint::Min(0)]).areas(text)
-    };
-    for (i, region) in [left, right].into_iter().enumerate() {
-        let [label, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(region);
-        f.render_widget(Paragraph::new(Line::from(format!("{} {}", if pair.side == i { '>' } else { ' ' }, if i == 0 { 'A' } else { 'B' })).bold()), label);
-        f.render_widget(Paragraph::new(variant_lines(entries[i], &content.sides[i], result.entries(i), if pair.side == i { pair.scroll } else { 0 }, body.height)), body);
-    }
+    let text_view = PairText { entries, content, listings: Some([result.entries(0), result.entries(1)]), roles: ["A", "B"] };
+    render_text(f, text, area.width >= 100, pair.cursor, &text_view);
 }
 
 #[cfg(test)]
@@ -648,7 +684,7 @@ mod tests {
             checkout: CheckoutId("/repo".into()), id: uuid::Uuid::nil(),
             started_at: at(0), finished_at: at(1), context: EventContext::Unknown,
         };
-        state.pair = Some(PairView { pending: Some(3), content: None, side: 1, patch: true, scroll: 0 });
+        state.pair = Some(PairView { pending: Some(3), content: None, cursor: PairCursor::new(1) });
         let shown = comparison_context(&state, true, 32).join("\n");
         assert!(shown.contains("> B work @"));
         assert!(shown.contains(" └ packages\n   └ auth\n     └ index.rs [file]"));
@@ -656,7 +692,7 @@ mod tests {
         assert!(shown.contains("Loading pinned content"));
         assert!(!shown.contains("Git similarity"));
 
-        state.pair.as_mut().unwrap().side = 0;
+        state.pair.as_mut().unwrap().cursor.side = 0;
         let shown = comparison_context(&state, true, 32).join("\n");
         assert!(shown.starts_with("> A main @") && !shown.contains("> B"));
     }

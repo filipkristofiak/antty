@@ -9,13 +9,14 @@ use antty::tree::{FileOwner, NodeKey, Row};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::App;
-use crate::ui::compare::{self, CompareState, LinkedActivity, PairView};
+use crate::ui::compare::{self, CompareState, LinkedActivity, PairCursor, PairView};
 use crate::ui::{self, Mode};
 
 const READ_ONLY: &str = "read-only; :edit-live opens the live file explicitly";
 
 impl App {
-    fn drift_request(&mut self, request: impl FnOnce(u64) -> GitRequest) -> Result<u64, String> {
+    /// Send one worker query under a fresh request ID; its reply is routed by that ID.
+    pub(super) fn send_query(&mut self, request: impl FnOnce(u64) -> GitRequest) -> Result<u64, String> {
         let tx = self.git_tx.as_ref().ok_or("Git queries unavailable")?;
         self.git_next += 1;
         tx.send(request(self.git_next)).map_err(|_| "Git queries unavailable")?;
@@ -32,7 +33,7 @@ impl App {
         let nested = self.model.nested_roots(root);
         let watch = self.observer.as_ref().map(|o| o.capture_watch.clone());
         let endpoints = specs.clone();
-        let request_id = match self.drift_request(|request_id| GitRequest::Compare { request_id, checkout, endpoints, nested, watch }) {
+        let request_id = match self.send_query(|request_id| GitRequest::Compare { request_id, checkout, endpoints, nested, watch }) {
             Ok(id) => id,
             Err(error) => { self.ui.flash = Some(error); return; }
         };
@@ -111,12 +112,12 @@ impl App {
         let row = view.selected;
         let Some(relation) = result.relations.get(row) else { return };
         let side = usize::from(relation.a.is_none());
-        let pending = self.drift_request(|request_id| GitRequest::InspectPair { request_id, comparison: result, row });
+        let pending = self.send_query(|request_id| GitRequest::InspectPair { request_id, comparison: result, row });
         let (pending, content) = match pending {
             Ok(id) => (Some(id), None),
             Err(error) => (None, Some(Err(error))),
         };
-        self.ui.compare.as_mut().unwrap().pair = Some(PairView { pending, content, side, patch: true, scroll: 0 });
+        self.ui.compare.as_mut().unwrap().pair = Some(PairView { pending, content, cursor: PairCursor::new(side) });
         self.ui.mode = Mode::CompareDetail;
     }
 
@@ -183,12 +184,10 @@ impl App {
                     self.ui.flash = Some(if pair.pending.is_some() { "Loading pinned content" } else { "No pinned text patch" }.into());
                 }
             }
-            KeyCode::Tab if pair.patch_text().is_some() => { pair.patch = !pair.patch; pair.scroll = 0; }
-            KeyCode::Char('h') | KeyCode::Left => { pair.side = 0; if !pair.patch || pair.patch_text().is_none() { pair.scroll = 0; } }
-            KeyCode::Char('l') | KeyCode::Right => { pair.side = 1; if !pair.patch || pair.patch_text().is_none() { pair.scroll = 0; } }
             _ => {
-                let page = compare_page(self.layout.reader_area.height, self.layout.reader_area.width, pair);
-                pair.scroll = navigate(key, pair.scroll, max, page);
+                let has_patch = pair.patch_text().is_some();
+                let page = compare_page(self.layout.reader_area.height, self.layout.reader_area.width, pair.cursor, has_patch);
+                pair_cursor_key(key, &mut pair.cursor, has_patch, max, page);
             }
         }
         false
@@ -301,12 +300,22 @@ impl App {
     }
 }
 
-fn compare_page(height: u16, width: u16, pair: &PairView) -> u16 {
+pub(super) fn compare_page(height: u16, width: u16, cursor: PairCursor, has_patch: bool) -> u16 {
     let text = height.saturating_sub(6);
-    if width >= 100 || pair.patch && pair.patch_text().is_some() { text / 2 } else { text / 4 }
+    if width >= 100 || cursor.patch && has_patch { text / 2 } else { text / 4 }
 }
 
-fn navigate(key: KeyEvent, current: usize, last: usize, page: u16) -> usize {
+/// Side, patch/text and scrolling keys of a read-only pair reader.
+pub(super) fn pair_cursor_key(key: KeyEvent, cursor: &mut PairCursor, has_patch: bool, max: usize, page: u16) {
+    match key.code {
+        KeyCode::Tab if has_patch => { cursor.patch = !cursor.patch; cursor.scroll = 0; }
+        KeyCode::Char('h') | KeyCode::Left => { cursor.side = 0; if !cursor.patch || !has_patch { cursor.scroll = 0; } }
+        KeyCode::Char('l') | KeyCode::Right => { cursor.side = 1; if !cursor.patch || !has_patch { cursor.scroll = 0; } }
+        _ => cursor.scroll = navigate(key, cursor.scroll, max, page),
+    }
+}
+
+pub(super) fn navigate(key: KeyEvent, current: usize, last: usize, page: u16) -> usize {
     let page = usize::from(page.max(1));
     match key.code {
         KeyCode::Char('j') | KeyCode::Down => current.saturating_add(1).min(last),

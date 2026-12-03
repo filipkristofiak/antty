@@ -2,6 +2,7 @@ mod cli;
 mod commands;
 mod delta;
 mod drift;
+mod file_review;
 mod historical;
 mod editor;
 mod keys;
@@ -194,6 +195,7 @@ impl App {
             other => other,
         };
         self.finish_row_update(relocated_row);
+        self.refresh_file_review();
     }
 
     fn rebuild_projection(&mut self) {
@@ -761,7 +763,7 @@ impl App {
             Mode::Detail | Mode::Diff | Mode::Content if historical => (Git, Some("History")),
             Mode::Detail | Mode::Diff => (Keys, Some("Detail & diffs")),
             Mode::Content | Mode::Context => (Git, Some("Branches & tree source")),
-            Mode::Compare | Mode::CompareDetail | Mode::Moves => (Git, Some("Compare & moves")),
+            Mode::Compare | Mode::CompareDetail | Mode::Moves | Mode::FileReview => (Git, Some("Compare & moves")),
             Mode::Picker | Mode::Actions => (Keys, Some("Pickers & filters")),
             Mode::Stats => (Keys, Some("Stats")),
             Mode::Normal if historical => (Git, Some("History")),
@@ -1153,6 +1155,7 @@ fn main() -> anyhow::Result<()> {
     let mut sources = Vec::new();
     let harnesses =
         [(Harness::Omp, &args.omp_dir), (Harness::Claude, &args.claude_dir), (Harness::Codex, &args.codex_dir)];
+    model.harness_roots = harnesses.iter().map(|(harness, dir)| (*harness, (*dir).clone())).collect();
     for root in &roots {
         for (harness, dir) in &harnesses {
             sources.push(sessions::TailSource {

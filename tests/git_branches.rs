@@ -1018,11 +1018,19 @@ fn phase3_inherited_git_selectors_cannot_redirect_a_query() {
         let (tx, rx) = mpsc::sync_channel(8);
         let worker = git::spawn_queries(tx);
         let reply = query(&worker, &rx, GitRequest::ResolveTree {
-            request_id: 1, checkout: CheckoutId(repo.into()), revision: "main".into(),
+            request_id: 1, checkout: CheckoutId(PathBuf::from(&repo)), revision: "main".into(),
         }, 1).unwrap();
         let GitAnswer::Tree { entries, .. } = reply else { panic!("tree expected") };
         assert!(entries.iter().any(|e| e.rel == Path::new("a.txt")));
         assert!(!entries.iter().any(|e| e.rel == Path::new("wrong.txt")));
+        // An inherited global pathspec mode would make `--literal-pathspecs` fail outright.
+        let history = match query(&worker, &rx, GitRequest::FileHistory {
+            request_id: 2, checkout: CheckoutId(PathBuf::from(&repo)), rel: "a.txt".into(), anchor: None, skip: 0,
+        }, 2) {
+            Ok(GitAnswer::FileHistory(page)) => page,
+            other => panic!("file history expected: {:?}", other.err()),
+        };
+        assert_eq!(history.commits.len(), 1);
         return;
     }
     let tmp = TempDir::new("selector");
@@ -1039,7 +1047,8 @@ fn phase3_inherited_git_selectors_cannot_redirect_a_query() {
         .env("GIT_DIR", wrong.join(".git")).env("GIT_WORK_TREE", &wrong)
         .env("GIT_INDEX_FILE", wrong.join(".git/index")).env("GIT_OBJECT_DIRECTORY", wrong.join(".git/objects"))
         .env("GIT_CONFIG_COUNT", "1").env("GIT_CONFIG_KEY_0", "not-a-config-key")
-        .env("GIT_CONFIG_VALUE_0", "must be ignored").output().unwrap();
+        .env("GIT_CONFIG_VALUE_0", "must be ignored").env("GIT_GLOB_PATHSPECS", "1").env("GIT_ICASE_PATHSPECS", "1")
+        .output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
 }
@@ -1192,4 +1201,287 @@ fn phase4_nonchronological_commit_dates_never_choose_the_tree() {
     assert_eq!(history::base_need(&model, &checkout, utc("10:05:00")).1, BaseNeed::Commit(first));
     assert_eq!(history::base_need(&model, &checkout, utc("10:25:00")).1, BaseNeed::Commit(second));
     assert_eq!(history::base_need(&model, &checkout, utc("10:15:00")).1, BaseNeed::Unavailable, "between observations");
+}
+
+// ---------------------------------------------------------------------------
+// Compare file: one path at HEAD vs work now, commit vs parent, exact-path history
+// ---------------------------------------------------------------------------
+
+fn file_pair(
+    worker: &std::sync::mpsc::Sender<git::GitRequest>, rx: &Receiver<Msg>, root: &Path, rel: &str, source: git::FilePairSource, id: u64,
+) -> Result<std::sync::Arc<git::FilePair>, String> {
+    let request = git::GitRequest::InspectFile {
+        request_id: id, checkout: CheckoutId(root.to_path_buf()), rel: rel.into(), source, nested: Vec::new(), watch: None,
+    };
+    match query(worker, rx, request, id)? {
+        git::GitAnswer::FilePair(pair) => Ok(pair),
+        _ => panic!("file pair expected"),
+    }
+}
+
+fn file_history(
+    worker: &std::sync::mpsc::Sender<git::GitRequest>, rx: &Receiver<Msg>, root: &Path, rel: &str, anchor: Option<Oid>, skip: usize, id: u64,
+) -> std::sync::Arc<git::FileHistory> {
+    let request = git::GitRequest::FileHistory { request_id: id, checkout: CheckoutId(root.to_path_buf()), rel: rel.into(), anchor, skip };
+    match query(worker, rx, request, id) {
+        Ok(git::GitAnswer::FileHistory(page)) => page,
+        other => panic!("history page expected: {:?}", other.err()),
+    }
+}
+
+fn text(state: &ContentState) -> Option<&str> {
+    match state {
+        ContentState::Text(text) => Some(text),
+        _ => None,
+    }
+}
+
+#[test]
+fn file_review_head_work_pairs_are_typed_bounded_and_read_only() {
+    use antty::compare::{DriftKind, FileStatus};
+    use antty::context::ContentUnavailable;
+    use git::FilePairSource::HeadWork;
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new("file-review-head");
+    let repo = tmp.0.join("repo");
+    std::fs::create_dir_all(repo.join("real")).unwrap();
+    git(&repo, &["init", "-q"]);
+    for (rel, body) in [("dirty.txt", "one\n"), ("same.txt", "same\n"), (".gitignore", "*.log\n"), ("tool.sh", "#!/bin/sh\n"),
+        ("cfg", "file\n"), ("real/inner.txt", "inner\n"), ("big.txt", "small\n"), ("a*b?.txt", "glob-1\n"),
+        ("axbz.txt", "sibling\n"), ("deleted.txt", "gone soon\n")] {
+        std::fs::write(repo.join(rel), body).unwrap();
+    }
+    std::fs::write(repo.join("bin.dat"), [0u8, 1, 2]).unwrap();
+    std::os::unix::fs::symlink("same.txt", repo.join("link")).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "A"]);
+    let head = oid(&repo, "HEAD");
+    std::fs::write(repo.join("dirty.txt"), "two\n").unwrap();
+    std::fs::write(repo.join("new.txt"), "untracked\n").unwrap();
+    std::fs::write(repo.join("ignored.log"), "ignored\n").unwrap();
+    std::fs::write(repo.join("bin.dat"), [0u8, 1, 3]).unwrap();
+    std::fs::set_permissions(repo.join("tool.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_file(repo.join("cfg")).unwrap();
+    std::fs::create_dir(repo.join("cfg")).unwrap();
+    std::fs::write(repo.join("cfg/x.toml"), "x\n").unwrap();
+    std::fs::remove_file(repo.join("link")).unwrap();
+    std::os::unix::fs::symlink("dirty.txt", repo.join("link")).unwrap();
+    std::fs::rename(repo.join("real"), repo.join("real2")).unwrap();
+    std::os::unix::fs::symlink("real2", repo.join("real")).unwrap();
+    std::fs::write(repo.join("big.txt"), "z".repeat((1 << 20) + 1)).unwrap();
+    std::fs::write(repo.join("unrelated.bin"), vec![7u8; 3 << 20]).unwrap();
+    std::fs::write(repo.join("a*b?.txt"), "glob-2\n").unwrap();
+    std::fs::remove_file(repo.join("deleted.txt")).unwrap();
+    let before = repo_state(&repo);
+
+    let (tx, rx) = mpsc::sync_channel(8);
+    let worker = git::spawn_queries(tx);
+    let mut id = 0;
+    let mut pair = |rel: &str| {
+        id += 1;
+        file_pair(&worker, &rx, &repo, rel, HeadWork, id).unwrap()
+    };
+    let dirty = pair("dirty.txt");
+    assert_eq!(dirty.status, FileStatus::Changed(vec![DriftKind::Content]));
+    assert_eq!(dirty.endpoints[0], git::FileEndpoint::Head(HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: Some(head) }));
+    assert!(dirty.content.patch.as_deref().is_some_and(|p| p.contains("-one\n+two\n")));
+    assert_eq!(pair("same.txt").status, FileStatus::Identical);
+    let new = pair("new.txt");
+    assert_eq!((new.status.clone(), text(&new.content.sides[1])), (FileStatus::Added, Some("untracked\n")));
+    let ignored = pair("ignored.log");
+    assert_eq!(ignored.status, FileStatus::OutsideCapture("ignored or excluded"), "present but ignored is not a deletion");
+    assert_eq!(*ignored.content.sides[1], ContentState::Unavailable(ContentUnavailable::NotCaptured));
+    let binary = pair("bin.dat");
+    assert_eq!(binary.status, FileStatus::Changed(vec![DriftKind::Content]), "raw bytes decide, not a text hunk");
+    assert_eq!(*binary.content.sides[1], ContentState::Unavailable(ContentUnavailable::Binary));
+    let mode = pair("tool.sh");
+    assert_eq!((mode.status.clone(), mode.content.patch.is_none()), (FileStatus::Changed(vec![DriftKind::Mode]), true));
+    let replaced = pair("cfg");
+    assert_eq!(replaced.status, FileStatus::Changed(vec![DriftKind::Type]));
+    assert_eq!(replaced.entries[1].as_ref().map(|e| e.kind), Some(PathKind::Directory));
+    let link = pair("link");
+    assert_eq!(link.status, FileStatus::Changed(vec![DriftKind::Content]));
+    assert_eq!([text(&link.content.sides[0]), text(&link.content.sides[1])], [Some("same.txt"), Some("dirty.txt")], "targets, never followed");
+    assert_eq!(pair("real/inner.txt").status, FileStatus::Deleted, "no path through a symlinked ancestor");
+    let big = pair("big.txt");
+    assert_eq!(big.status, FileStatus::Changed(vec![DriftKind::UnknownContent]));
+    assert_eq!(*big.content.sides[1], ContentState::Unavailable(ContentUnavailable::TooLarge));
+    assert_eq!(pair("a*b?.txt").status, FileStatus::Changed(vec![DriftKind::Content]));
+    assert_eq!(pair("axbz.txt").status, FileStatus::Identical, "a pathspec glob never reaches a sibling");
+    assert_eq!(pair("absent.txt").status, FileStatus::AbsentBoth);
+    assert_eq!(pair("deleted.txt").status, FileStatus::Deleted);
+
+    std::fs::write(repo.join("dirty.txt"), "three\n").unwrap();
+    assert!(dirty.content.patch.as_deref().is_some_and(|p| p.contains("+two\n") && !p.contains("three")), "the pair is immutable");
+    assert_eq!(repo_state(&repo), before, "queries leave HEAD, refs, index and objects untouched");
+}
+
+#[test]
+fn file_review_unborn_detached_non_git_and_missing_objects() {
+    use antty::compare::{DriftKind, FileStatus};
+    use antty::context::ContentUnavailable;
+    use git::FilePairSource::HeadWork;
+    let tmp = TempDir::new("file-review-heads");
+    let (tx, rx) = mpsc::sync_channel(8);
+    let worker = git::spawn_queries(tx);
+
+    let unborn = tmp.0.join("unborn");
+    std::fs::create_dir_all(&unborn).unwrap();
+    git(&unborn, &["init", "-q"]);
+    std::fs::write(unborn.join("x.txt"), "first\n").unwrap();
+    let pair = file_pair(&worker, &rx, &unborn, "x.txt", HeadWork, 1).unwrap();
+    assert_eq!(pair.endpoints[0], git::FileEndpoint::Head(HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: None }));
+    assert_eq!(pair.status, FileStatus::Added, "a verified unborn HEAD is an empty baseline");
+    let history = file_history(&worker, &rx, &unborn, "x.txt", None, 0, 2);
+    assert_eq!((history.anchor.clone(), history.commits.len()), (None, 0));
+
+    let repo = repo_with_branches(&tmp.0);
+    git(&repo, &["switch", "-q", "--detach", "feature"]);
+    let pair = file_pair(&worker, &rx, &repo, "a.txt", HeadWork, 3).unwrap();
+    assert_eq!(pair.endpoints[0], git::FileEndpoint::Head(HeadState::Detached(oid(&repo, "feature"))));
+    assert_eq!(pair.status, FileStatus::Identical);
+
+    let plain = tmp.0.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("x.txt"), "x\n").unwrap();
+    let err = file_pair(&worker, &rx, &plain, "x.txt", HeadWork, 4).unwrap_err();
+    assert!(err.contains("Not a Git checkout"), "{err}");
+
+    let blob = git(&repo, &["rev-parse", "HEAD:a.txt"]);
+    let blob = blob.trim();
+    std::fs::remove_file(repo.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    // A fresh worker: blobs already read stay valid by object ID, so a cache may still hold them.
+    let (tx, fresh) = mpsc::sync_channel(8);
+    let worker = git::spawn_queries(tx);
+    let pair = file_pair(&worker, &fresh, &repo, "a.txt", HeadWork, 5).unwrap();
+    assert_eq!(pair.status, FileStatus::Changed(vec![DriftKind::UnknownContent]), "a missing object is never equal");
+    assert_eq!(*pair.content.sides[0], ContentState::Unavailable(ContentUnavailable::Unreadable));
+}
+
+#[test]
+fn file_review_history_is_exact_path_from_one_anchor_with_actual_parents() {
+    use antty::compare::FileStatus;
+    use git::FilePairSource::Commit;
+    let tmp = TempDir::new("file-review-history");
+    let repo = tmp.0.join("repo");
+    std::fs::create_dir_all(repo.join("d")).unwrap();
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    git(&repo, &["init", "-q"]);
+    let commit = |files: &[(&str, &str)], message: &str| {
+        for (rel, body) in files {
+            std::fs::write(repo.join(rel), body).unwrap();
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", message]);
+        oid(&repo, "HEAD")
+    };
+    let root = commit(&[("f.txt", "1\n"), ("d/x", "x\n"), ("sub/s.txt", "s1\n")], "R");
+    let second = commit(&[("f.txt", "2\n")], "2");
+    commit(&[("other.txt", "o\n")], "3");
+    git(&repo, &["switch", "-qc", "side"]);
+    let sibling = commit(&[("f.txt", "side\n")], "S");
+    git(&repo, &["switch", "-q", "main"]);
+    let fourth = commit(&[("f.txt", "4\n")], "4");
+    git(&repo, &["switch", "-qc", "m2"]);
+    let m2 = commit(&[("f.txt", "m2\n")], "M2");
+    git(&repo, &["switch", "-q", "main"]);
+    let fifth = commit(&[("f.txt", "5\n"), ("sub/s.txt", "s2\n")], "5");
+    git(&repo, &["merge", "-q", "-s", "ours", "--no-commit", "--no-ff", "m2"]);
+    let merge = commit(&[("f.txt", "merged\n")], "M");
+    let below = commit(&[("d/x", "y\n")], "6");
+    std::fs::remove_dir_all(repo.join("d")).unwrap();
+    let typed = commit(&[("d", "file-d\n")], "7");
+    let glob = commit(&[("a*b.txt", "a\n"), ("axb.txt", "a\n")], "8");
+    commit(&[("axb.txt", "b\n")], "9");
+    let before = repo_state(&repo);
+
+    let (tx, rx) = mpsc::sync_channel(8);
+    let worker = git::spawn_queries(tx);
+    let page = file_history(&worker, &rx, &repo, "f.txt", None, 0, 1);
+    let oids: Vec<Oid> = page.commits.iter().map(|c| c.oid.clone()).collect();
+    assert_eq!(page.anchor, Some(oid(&repo, "HEAD")));
+    assert!(!page.has_more);
+    assert_eq!(oids.first(), Some(&merge), "topological, newest first");
+    assert_eq!(oids.last(), Some(&root));
+    let mut found = oids.clone();
+    found.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+    let mut expected = vec![merge.clone(), fifth.clone(), m2.clone(), fourth, second.clone(), root.clone()];
+    expected.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(found, expected, "reachable from HEAD only: the unmerged sibling {sibling:?} is not listed");
+    assert_eq!(page.commits[0].subject, "M");
+    let root_time: i64 = git(&repo, &["show", "-s", "--format=%ct", root.as_str()]).trim().parse().unwrap();
+    let committed = page.commits.iter().find(|c| c.oid == root).unwrap().committed;
+    assert_eq!(committed.map(|t| t.timestamp()), Some(root_time), "each commit carries its committer date");
+    let head = git::GitRequest::FileHead { request_id: 99, checkout: CheckoutId(repo.clone()) };
+    match query(&worker, &rx, head, 99) {
+        Ok(git::GitAnswer::Head(HeadState::Symbolic { commit, .. })) => assert_eq!(commit, Some(oid(&repo, "HEAD"))),
+        other => panic!("the checkout's HEAD: {:?}", other.err()),
+    }
+    let tips = |oid: &Oid| page.commits.iter().find(|c| c.oid == *oid).unwrap().branches.clone();
+    assert_eq!((tips(&m2), tips(&merge)), (vec!["m2".to_string()], Vec::new()), "local branch tips pointing there now");
+
+    let parents = match query(&worker, &rx, git::GitRequest::FileParents { request_id: 2, checkout: CheckoutId(repo.clone()), commit: merge.clone() }, 2) {
+        Ok(git::GitAnswer::FileParents(parents)) => parents,
+        _ => panic!("parents expected"),
+    };
+    assert_eq!(parents, vec![fifth.clone(), m2.clone()], "header order");
+    let first = file_pair(&worker, &rx, &repo, "f.txt", Commit { commit: merge.clone(), parent: Some(fifth) }, 3).unwrap();
+    let other = file_pair(&worker, &rx, &repo, "f.txt", Commit { commit: merge.clone(), parent: Some(m2) }, 4).unwrap();
+    assert_eq!([text(&first.content.sides[0]), text(&other.content.sides[0])], [Some("5\n"), Some("m2\n")]);
+    assert_eq!(text(&first.content.sides[1]), Some("merged\n"));
+    let added = file_pair(&worker, &rx, &repo, "f.txt", Commit { commit: root.clone(), parent: None }, 5).unwrap();
+    assert_eq!((added.status.clone(), added.endpoints[0].clone()), (FileStatus::Added, git::FileEndpoint::BeforeRoot));
+    assert!(added.content.patch.as_deref().is_some_and(|p| p.contains("+1\n")));
+    assert!(file_pair(&worker, &rx, &repo, "f.txt", Commit { commit: second, parent: None }, 6).is_err(), "only a verified root has no parent");
+    let deleted = file_pair(&worker, &rx, &repo, "d/x", Commit { commit: typed.clone(), parent: Some(below.clone()) }, 7).unwrap();
+    assert_eq!(deleted.status, FileStatus::Deleted);
+
+    let d = file_history(&worker, &rx, &repo, "d", None, 0, 8);
+    assert_eq!(d.commits.iter().map(|c| c.oid.clone()).collect::<Vec<_>>(), vec![typed], "descendant-only commits are not file changes");
+    let star = file_history(&worker, &rx, &repo, "a*b.txt", None, 0, 9);
+    assert_eq!(star.commits.iter().map(|c| c.oid.clone()).collect::<Vec<_>>(), vec![glob], "the path is literal");
+    let sub = file_history(&worker, &rx, &repo.join("sub"), "s.txt", None, 0, 10);
+    // The `-s ours` merge differs from its second parent at sub/s.txt, so full history keeps it.
+    let subjects: Vec<&str> = sub.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(subjects, ["M", "5", "R"], "checkout-relative path in a subdirectory checkout");
+    let same = file_pair(&worker, &rx, &repo.join("sub"), "s.txt", git::FilePairSource::HeadWork, 11).unwrap();
+    assert_eq!(same.status, FileStatus::Identical);
+    assert_eq!(repo_state(&repo), before, "history and pairs never write");
+}
+
+#[test]
+fn file_review_history_pages_from_a_fixed_anchor_and_shallow_parents_are_unavailable() {
+    let tmp = TempDir::new("file-review-pages");
+    let repo = tmp.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    for i in 0..55 {
+        std::fs::write(repo.join("p.txt"), format!("{i}\n")).unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", &format!("p{i}")]);
+    }
+    let (tx, rx) = mpsc::sync_channel(8);
+    let worker = git::spawn_queries(tx);
+    let first = file_history(&worker, &rx, &repo, "p.txt", None, 0, 1);
+    assert_eq!((first.commits.len(), first.has_more), (50, true));
+    std::fs::write(repo.join("p.txt"), "moved\n").unwrap();
+    git(&repo, &["commit", "-qam", "after discovery"]);
+    let second = file_history(&worker, &rx, &repo, "p.txt", first.anchor.clone(), first.next_skip, 2);
+    assert_eq!((second.commits.len(), second.has_more), (5, false));
+    let mut all: Vec<&str> = first.commits.iter().chain(&second.commits).map(|c| c.subject.as_str()).collect();
+    assert!(!all.contains(&"after discovery"), "later pages keep the first anchor");
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 55, "no duplicates, nothing skipped");
+
+    let shallow = tmp.0.join("shallow");
+    git(&tmp.0, &["clone", "-q", "--depth", "1", &format!("file://{}", repo.display()), shallow.to_str().unwrap()]);
+    let head = oid(&shallow, "HEAD");
+    let parents = match query(&worker, &rx, git::GitRequest::FileParents { request_id: 3, checkout: CheckoutId(shallow.clone()), commit: head.clone() }, 3) {
+        Ok(git::GitAnswer::FileParents(parents)) => parents,
+        _ => panic!("parents expected"),
+    };
+    assert_eq!(parents.len(), 1, "the header names a parent the clone does not have");
+    let err = file_pair(&worker, &rx, &shallow, "p.txt", git::FilePairSource::Commit { commit: head, parent: Some(parents[0].clone()) }, 4).unwrap_err();
+    assert!(err.contains("unavailable"), "a missing parent is not a root: {err}");
 }

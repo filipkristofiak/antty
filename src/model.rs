@@ -295,6 +295,9 @@ pub struct Model {
     /// Session roots for formats with session-specific directories; other layouts are
     /// excluded because `session_dir_split` cannot associate their paths with a session.
     pub session_roots: Vec<PathBuf>,
+    /// Each harness's session directory, to name the harness a participant's log came from.
+    #[serde(skip)]
+    pub harness_roots: Vec<(crate::sessions::Harness, PathBuf)>,
     /// Latest entry in a participant's activity sequence; anchors the next interval.
     pub last_entry_ts: HashMap<usize, (Ts, TimeEvidence)>,
 }
@@ -353,6 +356,7 @@ impl Model {
             transcript_times: Vec::new(),
             other_snapshots: HashMap::new(),
             session_roots: Vec::new(),
+            harness_roots: Vec::new(),
             last_entry_ts: HashMap::new(),
         }
     }
@@ -408,6 +412,14 @@ impl Model {
 
     pub fn call(&self, who: ParticipantId, id: &str) -> Option<&Call> {
         self.calls.get(&(who.0, id.to_owned()))
+    }
+
+    /// The harness whose session directory holds `log`; the most specific directory wins.
+    pub fn harness_of(&self, log: &Path) -> Option<crate::sessions::Harness> {
+        self.harness_roots.iter()
+            .filter(|(_, root)| !root.as_os_str().is_empty() && log.starts_with(root))
+            .max_by_key(|(_, root)| root.components().count())
+            .map(|(harness, _)| *harness)
     }
 
     /// For `abs` = `<session root>/<any project dir>/<session stem>/<rest>`, the session whose

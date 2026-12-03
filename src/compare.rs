@@ -247,6 +247,53 @@ fn same(x: Ident, y: Ident, blobs: &HashMap<Oid, BlobFact>) -> Option<bool> {
     }
 }
 
+/// Typed differences between two present variants of one path; empty when identical. Two
+/// directories never differ here: their children are related on their own.
+fn variant_changes(a: &Side, ea: &TreeEntry, b: &Side, eb: &TreeEntry, blobs: &HashMap<Oid, BlobFact>) -> Vec<DriftKind> {
+    let mut changes = Vec::new();
+    if ea.kind != eb.kind {
+        changes.push(DriftKind::Type);
+    } else if ea.kind != PathKind::Directory {
+        if ea.mode != eb.mode {
+            changes.push(DriftKind::Mode);
+        }
+        match same(ident(a, ea), ident(b, eb), blobs) {
+            Some(true) => {}
+            Some(false) => changes.push(DriftKind::Content),
+            None => changes.push(DriftKind::UnknownContent),
+        }
+    }
+    changes
+}
+
+/// How one path's typed variant changed between two endpoints holding at most that entry each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileStatus {
+    AbsentBoth,
+    Identical,
+    Added,
+    Deleted,
+    /// Content, mode, type or unknown content. No text hunk is not the same as unchanged.
+    Changed(Vec<DriftKind>),
+    /// A directory at both endpoints: descendants may differ, but no file changed here.
+    Directories,
+    /// Present in the working tree but outside the bounded capture (ignored, nested, metadata).
+    OutsideCapture(&'static str),
+}
+
+pub fn file_status(a: &Side, b: &Side, blobs: &HashMap<Oid, BlobFact>) -> FileStatus {
+    match (a.entries.first(), b.entries.first()) {
+        (None, None) => FileStatus::AbsentBoth,
+        (Some(_), None) => FileStatus::Deleted,
+        (None, Some(_)) => FileStatus::Added,
+        (Some(ea), Some(eb)) if ea.kind == PathKind::Directory && eb.kind == PathKind::Directory => FileStatus::Directories,
+        (Some(ea), Some(eb)) => {
+            let changes = variant_changes(a, ea, b, eb, blobs);
+            if changes.is_empty() { FileStatus::Identical } else { FileStatus::Changed(changes) }
+        }
+    }
+}
+
 /// Bytes of `entry` when known: retained capture bytes or a loaded blob. Empty content is no
 /// evidence of identity, so it never takes part in exact-byte matching.
 fn known_bytes(side: &Side, entry: &TreeEntry, blobs: &HashMap<Oid, BlobFact>) -> Option<Arc<[u8]>> {
@@ -287,21 +334,10 @@ pub fn relate(a: &Side, b: &Side, renames: &[(PathBuf, PathBuf, u8)], blobs: &Ha
             }
             continue;
         };
-        let mut changes = Vec::new();
-        if ea.kind != eb.kind {
-            changes.push(DriftKind::Type);
-        } else if ea.kind == PathKind::Directory {
+        if ea.kind == PathKind::Directory && eb.kind == PathKind::Directory {
             continue;
-        } else {
-            if ea.mode != eb.mode {
-                changes.push(DriftKind::Mode);
-            }
-            match same(ident(a, ea), ident(b, eb), blobs) {
-                Some(true) => {}
-                Some(false) => changes.push(DriftKind::Content),
-                None => changes.push(DriftKind::UnknownContent),
-            }
         }
+        let changes = variant_changes(a, ea, b, eb, blobs);
         if changes.is_empty() {
             unchanged += 1;
         } else {

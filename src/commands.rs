@@ -179,6 +179,9 @@ impl App {
         if self.is_drift_reply(request_id) {
             return self.handle_drift_reply(request_id, result);
         }
+        if self.is_file_review_reply(request_id) {
+            return self.handle_file_review_reply(request_id, result);
+        }
         let Some((pending, op)) = self.git_pending.take() else { return false };
         if pending != request_id {
             self.git_pending = Some((pending, op));

@@ -29,6 +29,9 @@ use crate::watch::{self, FsKind, GitignoreSet, RawFs};
 use crate::worktree::{self, GitLayout};
 
 mod compare_queries;
+mod file_queries;
+
+pub use file_queries::{FileCommit, FileEndpoint, FileHistory, FilePair, FilePairSource};
 
 const MAX_PENDING: usize = 4096;
 const RECONCILE_EVERY: Duration = Duration::from_secs(1);
@@ -96,6 +99,18 @@ pub enum GitRequest {
     /// The tree of a commit recorded as HEAD; never resolves a name, so refs moving later
     /// cannot change what an instant shows.
     LoadHistoricalTree { request_id: u64, checkout: CheckoutId, commit: Oid },
+    /// One path at two immutable endpoints: HEAD vs a bounded capture of just that path now,
+    /// or a commit against one of its actual parents.
+    InspectFile {
+        request_id: u64, checkout: CheckoutId, rel: PathBuf, source: FilePairSource,
+        nested: Vec<PathBuf>, watch: Option<CaptureWatch>,
+    },
+    /// Commits reachable from `anchor` (live HEAD when `None`) that change the exact path.
+    FileHistory { request_id: u64, checkout: CheckoutId, rel: PathBuf, anchor: Option<Oid>, skip: usize },
+    /// A commit's parents in header order, read from the raw commit object.
+    FileParents { request_id: u64, checkout: CheckoutId, commit: Oid },
+    /// The checkout's HEAD now, read once when Compare file chooses it.
+    FileHead { request_id: u64, checkout: CheckoutId },
 }
 
 #[derive(Clone)]
@@ -105,6 +120,10 @@ pub enum GitAnswer {
     Capture(Arc<WorkingCapture>),
     Comparison(Arc<CompareResult>),
     Pair(PairContent),
+    FilePair(Arc<FilePair>),
+    FileHistory(Arc<FileHistory>),
+    FileParents(Vec<Oid>),
+    Head(HeadState),
 }
 
 const TREE_CACHE: usize = 32;
@@ -178,6 +197,21 @@ pub fn spawn_queries(tx: SyncSender<Msg>) -> Sender<GitRequest> {
                     request_id, compare_queries::inspect_pair(&mut cache, &comparison, row).map(GitAnswer::Pair),
                 ),
                 GitRequest::LoadHistoricalTree { request_id, checkout, commit } => (request_id, historical_tree(&mut cache, &checkout.0, commit)),
+                GitRequest::InspectFile { request_id, checkout, rel, source, nested, watch } => (
+                    request_id,
+                    file_queries::inspect_file(&mut cache, &checkout, &rel, source, &nested, watch.as_ref())
+                        .map(|pair| GitAnswer::FilePair(Arc::new(pair))),
+                ),
+                GitRequest::FileHistory { request_id, checkout, rel, anchor, skip } => (
+                    request_id,
+                    file_queries::file_history(&checkout.0, &rel, anchor, skip).map(|page| GitAnswer::FileHistory(Arc::new(page))),
+                ),
+                GitRequest::FileParents { request_id, checkout, commit } => (
+                    request_id, file_queries::commit_parents(&checkout.0, &commit).map(GitAnswer::FileParents),
+                ),
+                GitRequest::FileHead { request_id, checkout } => (
+                    request_id, file_queries::checkout_head(&checkout.0).map(GitAnswer::Head),
+                ),
             };
             if tx.send(Msg::GitResult { request_id, result }).is_err() {
                 return;
@@ -300,6 +334,8 @@ fn git_command(root: &Path, args: &[&str]) -> Command {
         "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG", "GIT_CONFIG_COUNT",
         "GIT_CONFIG_PARAMETERS", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_SHALLOW_FILE",
+        // Pathspecs stay literal (`--literal-pathspecs`); these would conflict or reinterpret them.
+        "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
     ] {
         command.env_remove(name);
     }
@@ -385,6 +421,35 @@ struct GitState {
     index: Vec<u8>,
 }
 
+/// HEAD of a Git checkout: a symbolic ref (verified unborn when its ref is missing) or detached.
+fn read_head(root: &Path, git: &GitLayout) -> Result<HeadState, String> {
+    let symbolic = read_git(root, &["symbolic-ref", "-q", "HEAD"])?;
+    let commit = || -> Result<Oid, String> {
+        let out = require_git(root, &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"])?;
+        std::str::from_utf8(&out).ok().and_then(|s| Oid::parse(s.trim()))
+            .ok_or_else(|| "Git returned an invalid HEAD object ID".into())
+    };
+    Ok(match symbolic.status.code() {
+        Some(0) => {
+            let full_ref = String::from_utf8(symbolic.stdout).map_err(|_| "Git returned a non-UTF-8 HEAD ref")?;
+            let full_ref = full_ref.trim_end_matches('\n');
+            if !full_ref.starts_with("refs/") || !full_ref.split('/').all(|s| !s.is_empty() && s != "." && s != "..") {
+                return Err("Git returned an invalid symbolic HEAD ref".into());
+            }
+            ref_lock(git, full_ref)?;
+            let exists = read_git(root, &["show-ref", "--exists", full_ref])?;
+            let commit = match exists.status.code() {
+                Some(0) => Some(commit()?),
+                Some(2) => None, // verified missing ref, not an arbitrary rev-parse failure
+                _ => return Err(git_error("show-ref", &exists)),
+            };
+            HeadState::Symbolic { full_ref: full_ref.to_owned(), commit }
+        }
+        Some(1) => HeadState::Detached(commit()?),
+        _ => return Err(git_error("symbolic-ref", &symbolic)),
+    })
+}
+
 impl GitState {
     fn probe(root: &Path) -> Result<Self, String> {
         let layout = checkout_layout(root)?;
@@ -392,31 +457,7 @@ impl GitState {
             return Ok(Self { layout, head: HeadState::NonGit, index: Vec::new() });
         };
         basic_locks(git)?;
-        let symbolic = read_git(root, &["symbolic-ref", "-q", "HEAD"])?;
-        let commit = || -> Result<Oid, String> {
-            let out = require_git(root, &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"])?;
-            std::str::from_utf8(&out).ok().and_then(|s| Oid::parse(s.trim()))
-                .ok_or_else(|| "Git returned an invalid HEAD object ID".into())
-        };
-        let head = match symbolic.status.code() {
-            Some(0) => {
-                let full_ref = String::from_utf8(symbolic.stdout).map_err(|_| "Git returned a non-UTF-8 HEAD ref")?;
-                let full_ref = full_ref.trim_end_matches('\n');
-                if !full_ref.starts_with("refs/") || !full_ref.split('/').all(|s| !s.is_empty() && s != "." && s != "..") {
-                    return Err("Git returned an invalid symbolic HEAD ref".into());
-                }
-                ref_lock(git, full_ref)?;
-                let exists = read_git(root, &["show-ref", "--exists", full_ref])?;
-                let commit = match exists.status.code() {
-                    Some(0) => Some(commit()?),
-                    Some(2) => None, // verified missing ref, not an arbitrary rev-parse failure
-                    _ => return Err(git_error("show-ref", &exists)),
-                };
-                HeadState::Symbolic { full_ref: full_ref.to_owned(), commit }
-            }
-            Some(1) => HeadState::Detached(commit()?),
-            _ => return Err(git_error("symbolic-ref", &symbolic)),
-        };
+        let head = read_head(root, git)?;
         let index = require_git(root, &["ls-files", "--stage", "-z", "--", "."])?;
         basic_locks(git)?;
         if let HeadState::Symbolic { full_ref, .. } = &head {

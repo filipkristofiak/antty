@@ -183,6 +183,22 @@ commits). These findings from the last critique wait for real use before anythin
 - [ ] A commit-page error hides already-loaded rows; a failed parent lookup is only a brief status
   message.
 
+### 3.8 Estimate branches from the reflog
+
+Activity from before antty recorded a checkout has no branch (`?`, unassigned lane). Git's
+HEAD reflog (per worktree) records every switch and commit with a timestamp, so it can
+estimate the branch at an older instant.
+
+- [ ] Rebuild per-checkout HEAD intervals from `checkout: moving from X to Y` and commit
+  entries; read-only, never across worktrees.
+- [ ] Show the result as an estimate, distinct from observed evidence: `≈ main` in cells,
+  Detail, Context and lanes, with a key or legend saying it comes from the reflog.
+- [ ] Observed intervals always win; estimates fill only the time outside recorded coverage
+  and never provide snapshot baselines or `:history` trees.
+- [ ] Say where it cannot reach: reflog entries expire (90 days by default), fresh clones
+  and other machines have none, uncommitted work and stashes leave no trace, and renamed or
+  deleted branches keep their old names.
+
 ## 4. More mouse support (consideration)
 
 - [ ] Consider horizontal timeline scrolling with a carefully chosen modifier,
@@ -243,6 +259,21 @@ that doc with mockups:
 - [ ] One lens for the session picker, action filter and stats range, applied
   to the tree, Gantt and stats together.
 - [ ] Show folded sessions that touched the selected file as rows.
+
+## 7. formid: a background recorder (working name)
+
+Branch attribution covers only time when antty is open with its watcher. A background
+service would record checkout state for every project with agent sessions, so history is
+already there when antty opens. It discovers projects the way formi does, hence the name.
+
+- [ ] A headless binary that writes the same `<state-dir>/contexts/` journals antty reads;
+  no UI, started at login (launchd on macOS, a systemd user unit on Linux).
+- [ ] Watch a project only while it has a live session (formi's live poll already sees
+  them), and stop after it goes idle, to bound watchers and disk use.
+- [ ] One writer per checkout journal: antty defers to a running formid instead of
+  recording the same checkout twice.
+- [ ] Install/uninstall and status commands; formi and antty show when formid is not
+  running, so missing coverage has a visible reason.
 
 ## Done
 

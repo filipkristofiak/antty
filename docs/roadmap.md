@@ -138,7 +138,7 @@ rendering. Branch management is out of scope.
 
 - [ ] `$`/`t` in history go to now (documented in help); change `$` to the last recorded instant only if users repeatedly lose the interval they were investigating.
 - [ ] Narrow terminals: Compare pair headings, linked-activity paths, strip counts while a tree resolves, and the missing `:tree work` hint on an empty scope. Fix specific cases that block identifying a choice or resetting, without adding permanent rows.
-- [ ] A second `D` run can show the previous delta output above the new patch. Establish which terminal/pager combinations are affected before changing the terminal handoff.
+- [x] A second `D` run could show the previous delta output above the new patch; the terminal is now cleared before a piped pager starts.
 - [ ] Monochrome selection glyph, pinned evidence in full-screen Diff, Normal-mode hints under overlays: revisit when users report losing selection or provenance.
 
 ### 3.6 Selection context panel
@@ -162,6 +162,26 @@ timing and uncertainty, not at locating a moved file.
 ![Timeline-only Context beside Detail, showing the callback between the last main and first feat/auth observations, then the later file read](img/context-panel-timeline-only.png)
 
 [SVG source](img/context-panel-timeline-only.svg)
+
+### 3.7 Compare file — follow-ups pending use
+
+`d` on a FILES leaf ships with three switchable answers (recorded changes, disk vs HEAD,
+commits). These findings from the last critique wait for real use before anything changes:
+
+- [ ] Narrow endpoint text (80×24): the second endpoint gets no rows, so `h/l` moves the marker
+  but only A's text shows.
+- [ ] Menu `Enter` re-opens an answer fresh while its number resumes it; decide one meaning, and
+  give the Disk result an explicit re-read.
+- [ ] Answer line wording: `changed` where the result says `content unknown`; a deep answer's
+  `› root …` hides `reading…`/`failed`.
+- [ ] 80 columns: keep a state per answer when labels shorten; rank `Tab` above scroll/wrap hints;
+  keep endpoint SHAs and sides.
+- [ ] Hierarchy: one verdict and one provenance line lead each reader; answer states on the menu
+  rows instead of a second list; limits and log identity readable, not dim.
+- [ ] A switched-away Recorded answer doesn't signal new records; reads are counted but can't be
+  opened.
+- [ ] A commit-page error hides already-loaded rows; a failed parent lookup is only a brief status
+  message.
 
 ## 4. More mouse support (consideration)
 

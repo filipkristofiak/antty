@@ -478,9 +478,15 @@ pub fn is_linked_worktree(root: &Path) -> bool {
     matches!(checkout_layout(root), Ok(Some(layout)) if layout.git_dir != layout.common_dir)
 }
 
+/// Git holds its lock files for milliseconds during routine commands (`git status`
+/// refreshing the index, `pack-refs`); a probe waits that long before giving up.
+const LOCK_PRESENT: &str = "Git lock present";
+const LOCK_WAIT: Duration = Duration::from_millis(200);
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
 fn unlocked(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
-        Ok(_) => Err(format!("Git lock present: {}", path.display())),
+        Ok(_) => Err(format!("{LOCK_PRESENT}: {}", path.display())),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(format!("cannot check Git lock {}: {err}", path.display())),
     }
@@ -544,7 +550,19 @@ fn read_head(root: &Path, git: &GitLayout) -> Result<HeadState, String> {
 }
 
 impl GitState {
+    /// The checkout's Git state, waiting out a briefly held lock; a lock still present
+    /// after `LOCK_WAIT` is an error, which the observer records as a gap.
     fn probe(root: &Path) -> Result<Self, String> {
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match Self::probe_once(root) {
+                Err(why) if why.starts_with(LOCK_PRESENT) && Instant::now() < deadline => std::thread::sleep(LOCK_POLL),
+                result => return result,
+            }
+        }
+    }
+
+    fn probe_once(root: &Path) -> Result<Self, String> {
         let layout = checkout_layout(root)?;
         let Some(git) = &layout else {
             return Ok(Self { layout, head: HeadState::NonGit, index: Vec::new() });

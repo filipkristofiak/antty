@@ -219,6 +219,32 @@ fn phase1_stat_only_refresh_and_packed_refs_keep_the_interval() {
 }
 
 #[test]
+fn phase1_brief_git_locks_are_waited_out_and_held_ones_fail() {
+    use git::FilePairSource::HeadWork;
+    let tmp = TempDir::new("locks");
+    let (tx, rx) = mpsc::sync_channel(8);
+    let worker = git::spawn_queries(tx);
+    let repo = repo_with_branches(&tmp.0);
+    let lock = repo.join(".git/packed-refs.lock");
+
+    std::fs::write(&lock, "").unwrap();
+    let release = {
+        let lock = lock.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            std::fs::remove_file(lock).unwrap();
+        })
+    };
+    let pair = file_pair(&worker, &rx, &repo, "a.txt", HeadWork, 1);
+    release.join().unwrap();
+    assert!(pair.is_ok(), "a lock released within the wait is routine Git work: {:?}", pair.err());
+
+    std::fs::write(&lock, "").unwrap();
+    let err = file_pair(&worker, &rx, &repo, "a.txt", HeadWork, 2).unwrap_err();
+    assert!(err.contains("Git lock present"), "a lock held past the wait still fails: {err}");
+}
+
+#[test]
 fn phase1_unborn_rename_and_detached_heads_are_distinct_evidence() {
     let tmp = TempDir::new("heads");
     let repo = tmp.0.join("repo");

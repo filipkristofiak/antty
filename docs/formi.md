@@ -180,8 +180,10 @@ inside a fold.
   unrelated projects never merge (`antty::stats::Tally`). Adds `share`: the
   selection's share of all calls.
   The `disk` row sums the indexed sessions' log and artifact sizes.
+  `tokens` and `cost` sum model responses from the selected sessions. The cost uses recorded
+  prices when available; `~` marks totals with estimates or unpriced responses.
 - **Dashboard `I`:** left column is selection vs all (projects, sessions per
-  harness, calls, files, agent time, prompts, disk, share, tool mix); right column
+  harness, calls, files, agent time, prompts, disk, tokens, cost, share, tool mix); right column
   is projects ranked by calls and a fixed "last 7 days" block. `v` switches
   everything except the 7-day block between all time (default) and the visible
   timeline range: sessions count when their bars reach into it, and the stats panel follows too.

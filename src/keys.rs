@@ -1051,6 +1051,21 @@ mod tests {
                 end: None,
                 main,
             });
+            if i == 0 {
+                app.model.record_usage(
+                    main,
+                    "response".into(),
+                    antty::model::Usage {
+                        at,
+                        time_evidence: TimeEvidence::Recorded,
+                        model: None,
+                        tokens: antty::model::Tokens { input: 10, output: 20, cache_read: 30, cache_write: 40 },
+                        cache_write_1h: 0,
+                        reported_usd: Some(1.2),
+                        cwd: None,
+                    },
+                );
+            }
             let count = if i == 5 { 0 } else { i + 1 };
             for _ in 0..count {
                 app.model.push_event(event(main, at));
@@ -1093,6 +1108,9 @@ mod tests {
         expected.push(("+16 more 12.4 (198)".into(), Some(Color::DarkGray)));
         expected.push(all.clone());
         assert_eq!(bars(&render_buffer(&app, size.width, size.height), rail, "Events by session", 1), expected);
+        let wide = text(&render_buffer(&app, size.width, size.height), rail);
+        assert!(wide.lines().any(|line| line.starts_with("tokens") && line.trim_end().ends_with("100")), "{wide}");
+        assert!(wide.lines().any(|line| line.starts_with("cost") && line.trim_end().ends_with("$1.20")), "{wide}");
 
         let popup = antty::tui::centered_rect(80, 80, size).inner(ratatui::layout::Margin::new(1, 1));
         let header = "Events by session · 206 events · 10.7/active session";
@@ -1102,6 +1120,15 @@ mod tests {
         expected.push(("⋯ 8 older 16.5 (132)".into(), Some(Color::DarkGray)));
         expected.push(all.clone());
         assert_eq!(bars(&render_buffer(&app, size.width, size.height), popup, header, 0), expected);
+        let narrow = Rect::new(0, 0, 120, 30);
+        app.update_layout(narrow);
+        assert!(app.layout.stats_area.is_none());
+        let popup_inner = antty::tui::centered_rect(80, 80, narrow).inner(ratatui::layout::Margin::new(1, 1));
+        let narrow_popup = text(&render_buffer(&app, narrow.width, narrow.height), popup_inner);
+        for marker in ["input", "cache rd", "cache wr", "output", "recorded", "est.", "Events by session"] {
+            assert!(narrow_popup.contains(marker), "missing {marker}:\n{narrow_popup}");
+        }
+        app.update_layout(size);
 
         for _ in 0..30 {
             app.handle_key(key(KeyCode::Char('k')));
@@ -1769,6 +1796,9 @@ mod tests {
             let screen = screen_at_size(&app, 140, 31);
             assert!(screen.contains("Context · detail item"));
             assert!(screen.contains("Stats · tree row"));
+            let rail = app.layout.stats_area.unwrap().inner(ratatui::layout::Margin::new(1, 1));
+            let stats = text(&render_buffer(&app, 140, 31), rail);
+            assert!(stats.find("cost").unwrap() < stats.find("Events by session").unwrap());
             assert!(!screen.contains("i hide"));
             app.ui.stats_window = true;
             assert!(screen_at_size(&app, 140, 31).contains("Stats · tree row · range"));

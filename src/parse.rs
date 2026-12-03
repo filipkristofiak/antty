@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::context::{ContentFacts, ContentState, ContentUnavailable, EventContext, TimeEvidence};
 use crate::model::{
     self, ActivityInterval, EventDetail, FileEvent, Model, ParticipantId, ParticipantKind, Pending, ProjectRoot,
-    Prompt, Scope, TouchKind, TouchSource, Ts,
+    Prompt, Scope, Tokens, TouchKind, TouchSource, Ts, Usage,
 };
 use crate::shell::{ShellCall, push_shell};
 
@@ -156,6 +156,10 @@ pub(crate) fn recorded_cwd(values: &[&Value]) -> Option<PathBuf> {
             path.is_absolute().then_some(path)
         })
     })
+}
+
+pub(crate) fn u64_at(v: &Value, key: &str) -> u64 {
+    v.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
 pub(crate) fn locating_cwd<'a>(model: &'a Model, who: ParticipantId, cwd: Option<&'a Path>) -> &'a Path {
@@ -576,6 +580,31 @@ fn ingest_assistant(model: &mut Model, who: ParticipantId, v: &Value, msg: &Valu
         push_raw_interval(model, who, start.0, end.0, interval_evidence(start, end));
     }
     let (entry_ts, time_evidence) = timestamp(entry_time(v).or(start_ms), || end_ms.unwrap_or_else(chrono::Utc::now));
+    let u = &msg["usage"];
+    if u.is_object() {
+        let key = v["id"]
+            .as_str()
+            .or_else(|| msg["responseId"].as_str())
+            .map_or_else(|| format!("at:{}", entry_ts.timestamp_millis()), str::to_owned);
+        model.record_usage(
+            who,
+            key,
+            Usage {
+                at: entry_ts,
+                time_evidence,
+                model: msg["model"].as_str().map(str::to_owned),
+                tokens: Tokens {
+                    input: u64_at(u, "input"),
+                    output: u64_at(u, "output"),
+                    cache_read: u64_at(u, "cacheRead"),
+                    cache_write: u64_at(u, "cacheWrite"),
+                },
+                cache_write_1h: u64_at(&u["cttl"], "ephemeral1h"),
+                reported_usd: u.pointer("/cost/total").and_then(Value::as_f64),
+                cwd: recorded_cwd(&[msg, v]),
+            },
+        );
+    }
     let Some(content) = msg.get("content").and_then(|c| c.as_array()) else {
         return;
     };
@@ -1044,6 +1073,30 @@ mod tests {
         });
         model.participants[who.0].session = Some(idx);
         (model, who)
+    }
+
+    #[test]
+    fn omp_usage_counts_a_multi_tool_response_once() {
+        let (mut model, who) = model_with_main(root());
+        let assistant = serde_json::json!({
+            "type":"message","id":"r1","timestamp":"2026-01-01T00:00:00Z",
+            "message":{"role":"assistant","model":"claude-opus-5-5","cwd":"/project",
+                "usage":{"input":4,"output":280,"cacheRead":17047,"cacheWrite":9552,
+                    "cttl":{"ephemeral1h":9552},"cost":{"total":0.0854414}},
+                "content":[
+                    {"type":"toolCall","id":"t1","name":"bash"},
+                    {"type":"toolCall","id":"t2","name":"read"}
+                ]}
+        });
+        ingest(&mut model, who, &assistant, 30);
+        ingest(&mut model, who, &assistant, 30);
+        assert_eq!(model.usage.len(), 1);
+        let u = &model.usage[&(who.0, "r1".into())];
+        assert_eq!(u.tokens, Tokens { input: 4, output: 280, cache_read: 17047, cache_write: 9552 });
+        assert_eq!(u.cache_write_1h, 9552);
+        assert_eq!(u.reported_usd, Some(0.0854414));
+        assert_eq!(u.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(u.cwd.as_deref(), Some(Path::new("/project")));
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod index;
 pub mod model;
 pub mod moves;
 mod parse;
+pub mod pricing;
 pub mod projection;
 mod remote;
 pub mod search;

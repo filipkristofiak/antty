@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use antty::sessions::Harness;
 use antty::timeline::Column;
 use antty::tui::{
-    CURSOR_BG, HIGHLIGHT_FG, SELECTED_BG, STATS_MIN_WIDTH, StatsView, bar_lines, bytes, compact, fit_head, fmt_span,
-    fold_glyph, render_stats_panel, sidebar_width, tree_width, truncate,
+    CURSOR_BG, HIGHLIGHT_FG, SELECTED_BG, STATS_MIN_WIDTH, StatsView, bar_lines, bytes, compact, compact_u64,
+    cost_cell, fit_head, fmt_span, fold_glyph, render_stats_panel, sidebar_width, tree_width, truncate,
 };
 use ratatui::Frame;
 use ratatui::style::{Color, Modifier, Style};
@@ -309,13 +309,15 @@ fn dashboard(f: &mut Frame, app: &App) {
             compact(d.all.sessions[i])
         )));
     }
-    let tail: [KpiRow; 6] = [
+    let tail: [KpiRow; 8] = [
         ("calls", |s| compact(s.stats.calls)),
         ("read", |s| compact(s.stats.files_read)),
         ("written", |s| compact(s.stats.files_written)),
         ("agent", |s| s.stats.agent_secs.map_or_else(|| "–".into(), |x| fmt_span(chrono::Duration::seconds(x)))),
         ("prompts", |s| s.stats.prompts.map_or_else(|| "–".into(), compact)),
         ("disk", |s| s.stats.disk.map_or_else(|| "–".into(), bytes)),
+        ("tokens", |s| s.stats.usage.as_ref().map_or_else(|| "–".into(), |u| compact_u64(u.tokens.total()))),
+        ("cost", |s| s.stats.usage.as_ref().map_or_else(|| "–".into(), cost_cell)),
     ];
     for (name, value) in tail {
         lines.push(Line::from(format!("{name:<10}{:>9}{:>9}", value(sel), value(&d.all))));

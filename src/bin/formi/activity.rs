@@ -48,6 +48,7 @@ fn thin(model: &Model, cwd: &Path) -> Model {
     thin.spans = model.spans.clone();
     thin.prompts = model.prompts.clone();
     thin.tool_calls = model.tool_calls.clone();
+    thin.usage = model.usage.clone();
     thin.file_participant = model.file_participant.clone();
     thin.events = model
         .events

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Model, Scope};
 use crate::sessions::{Harness, TailSource};
 
-const FORMAT: u32 = 4;
+const FORMAT: u32 = 5;
 const TAIL_BYTES: u64 = 256;
 
 #[derive(Clone)]
@@ -182,7 +182,7 @@ fn remap(mut model: Model, cached: &[PathBuf], current: &[PathBuf]) -> Option<Mo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Call, EventDetail, FileEvent, Pending, TouchKind, TouchSource};
+    use crate::model::{Call, EventDetail, FileEvent, Pending, Tokens, TouchKind, TouchSource, Usage};
     use crate::sessions::TailState;
     use std::collections::HashMap;
 
@@ -235,6 +235,19 @@ mod tests {
                 cwd: None,
             },
         );
+        model.record_usage(
+            Model::YOU,
+            "r1".into(),
+            Usage {
+                at: model.events[0].start,
+                time_evidence: crate::context::TimeEvidence::Recorded,
+                model: Some("gpt-6.2-sol".into()),
+                tokens: Tokens { input: 5, output: 12, ..Tokens::default() },
+                cache_write_1h: 0,
+                reported_usd: Some(0.01),
+                cwd: None,
+            },
+        );
         model.session_filter.insert(42);
         let sources = vec![TailSource {
             harness: Harness::Omp,
@@ -250,6 +263,9 @@ mod tests {
         assert_eq!(loaded.events[0].scope, Scope::Project(0));
         assert_eq!(loaded.calls[&(0, "c1".into())].input, "a.rs");
         assert_eq!(loaded.pending_tools[&(0, "c2".into())].args["path"], "b.rs");
+        let usage = &loaded.usage[&(0, "r1".into())];
+        assert_eq!(usage.tokens.total(), 17);
+        assert_eq!(usage.reported_usd, Some(0.01));
         assert!(loaded.session_filter.is_empty());
         assert_eq!(resumed[0].files[0].offset, bytes.len() as u64);
         // Appends do not invalidate a complete-line prefix.

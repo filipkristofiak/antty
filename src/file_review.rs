@@ -248,8 +248,12 @@ impl App {
     fn open_commit(&mut self, commit: Oid, parents: Vec<Oid>) {
         let context = self.ui.file_review.as_ref().and_then(|file| {
             let source = file.target.as_ref().map(|t| &t.source)?;
+            let header = match &file.head {
+                Some(HeadFact::Known(Ok((head, _)))) => Some(head),
+                _ => None,
+            };
             file.pages.iter().rev().find_map(|page| match page {
-                Page::Commits(list) => list.commits.iter().find(|c| c.oid == commit).map(|c| review::commit_context(list, source, c)),
+                Page::Commits(list) => list.commits.iter().find(|c| c.oid == commit).map(|c| review::commit_context(list, source, c, header)),
                 _ => None,
             })
         });
@@ -397,7 +401,7 @@ impl App {
                         let selected = file.recorded.keys.first().cloned();
                         file.pages.push(Page::Recorded { cursor: 0, selected });
                     }
-                    1 => self.request_file_pair(FilePairSource::HeadWork, None),
+                    1 => self.request_file_pair(FilePairSource::HeadWork, Some(review::HEAD_WORK_SCOPE.into())),
                     _ => self.open_file_history(),
                 }
             }

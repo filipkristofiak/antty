@@ -363,8 +363,8 @@ commit touching the path is not evidence that an agent authored it.
 The top of every Compare file page says where you are. The breadcrumb
 (`FILES › repo › Recorded changes › 10:14:00 write`) shows the path through the pages, and the
 footer names where `q` returns. Once a checkout is chosen, the next line names it and what it
-shows: `checkout repo · HEAD main @ fd8da43 · read 10:31:02` (read when chosen, and again when a
-later Git query reads it), the pinned tree, or the `:history` instant and the HEAD recorded
+shows: `checkout repo · HEAD main @ fd8da43 · as of 2026-12-03 10:31:02 UTC+00:00` (read when
+chosen, and again when a later Git query reads it), the pinned tree, or the `:history` instant and the HEAD recorded
 there. Below that, the file's recorded activity in that checkout sits on its own time scale, each
 event at its completion: `█` edit, `r` read, `?` author not established, `+` several changes in
 one cell, and `▲` the recorded change you have selected or opened. The records one tool call
@@ -375,13 +375,18 @@ checkout line (`2 new since opened`) rather than drawn.
 
 Recorded changes carry their date and UTC offset in the heading (each row carries its month and
 day when they span several days). Rows name the harness and session (`agent (omp · Extract
-auth)`), the branch the change was observed on, and `same tool call` for a further record of a
-call already listed; the heading counts changes and, when they differ, records (`4 edits (5
-records)`). A recorded patch spells this out (`by agent · omp session Extract auth · observed on
-branch main`) under a dated heading and adds, dimmed, the tool call and log file or the watcher
-observation it came from. Commit rows carry the commit date and, on a second line, local branch
-tips; a commit's result repeats its subject, date and the history it was found in. The work side
-of HEAD → work now is one read with its date, not a live view.
+auth)`) and the branch the change was observed on. The first record of a tool call that left
+several says so (`2 records in this call`); the others say `same tool call`. The heading counts
+changes and, when they differ, records (`4 edits (5 records)`). A watcher record matched to an
+author only because it fell inside one tool-call window says `matched by tool-call window`. A
+recorded patch spells this out (`by agent · omp session Extract auth · observed on branch
+main`, or `attributed to agent by its tool-call window`) under a dated heading and adds, dimmed,
+the tool call and log file or the watcher observation it came from. Every clock carries its date
+and UTC offset. Commit rows carry the commit date and, on a second line, local branch tips; a
+commit's result repeats its subject and date, and names the history it was found in when that is
+not the HEAD on the checkout line. *HEAD → captured work* compares HEAD with one dated read of
+the file (`work captured … · not live`) and says so: recorded edits can exist even when the two
+match. Result endpoints show kind and mode only when they changed.
 
 ![Animated antty walkthrough: select auth.rs, press d, choose the checkout, read the checkout and HEAD header and the file's activity strip, open a dated recorded edit with its session and tool call, compare HEAD with one read of the file, and inspect the root commit in HEAD's history](demo/file-review.gif)
 

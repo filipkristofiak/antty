@@ -51,7 +51,7 @@ Wait+Screen@20s /Choose a checkout for src\/auth\.rs/
 Sleep 2.6s
 Enter
 Wait+Screen@20s /Commits affecting this path/
-Wait+Screen@20s /checkout repo · HEAD main @ [0-9a-f]{7} · read/
+Wait+Screen@20s /checkout repo · HEAD main @ [0-9a-f]{7} · as of /
 Hide
 Ctrl+b
 Type ":"
@@ -96,14 +96,15 @@ Sleep 500ms
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '3/5  Uncommitted  ·  HEAD → work, one dated read of this path, not live'`
+Type@1ms `set-option -g 'status-format[0]' '3/5  HEAD → captured work  ·  two endpoints: recorded edits can exist even when they match'`
 Enter
 Sleep 300ms
 Show
 Type "j"
 Sleep 600ms
 Enter
-Wait+Screen@20s /unchanged · No text changes/
+Wait+Screen@20s /HEAD → captured work · unchanged/
+Wait+Screen@20s /recorded edits can exist even when these two match/
 Wait+Screen@20s /not live/
 Sleep 3s
 Type "q"
@@ -126,7 +127,7 @@ Sleep 3s
 Enter
 Wait+Screen@20s /before root commit/
 Wait+Screen@20s /\+main-baseline/
-Wait+Screen@20s /in history from HEAD main/
+Wait+Screen@20s /A: auth in src · committed 2026-01-01/
 Sleep 3s
 Type@350ms "qqqq"
 Wait+Screen@20s /Compare file \(d\)/

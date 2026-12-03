@@ -3307,7 +3307,8 @@ mod tests {
         assert!(plot(&menu).contains('+') && menu.contains("+ several"), "two changes completing together share a cell: {menu}");
         assert!(screen_at(&app, 140).contains("(5 records)"), "{}", screen_at(&app, 140));
         app.handle_key(key(KeyCode::Enter));
-        assert!(screen_at(&app, 140).contains("· same tool call"), "{}", screen_at(&app, 140));
+        let shown = screen_at(&app, 140);
+        assert!(shown.contains("· same tool call") && shown.contains("· 2 records in this call"), "{shown}");
         let newest = strip_line(&app);
         let column = |line: &str| line[..line.find(&end).unwrap()].chars().count();
         assert_eq!(column(&newest), column(&menu), "the plot keeps its width from page to page");
@@ -3367,7 +3368,8 @@ mod tests {
     fn file_review_never_invents_a_baseline_or_an_author() {
         use antty::context::{AttributionEvidence, ContentFacts, ContentState, ObservationEvidence};
         let (mut app, base) = context_app("file-review-baseline");
-        for (seq, at, attribution) in [(1, 100, AttributionEvidence::Unattributed), (2, 200, AttributionEvidence::TransitionUncertain)] {
+        let window = (3, 0, AttributionEvidence::WindowMatched);
+        for (seq, at, attribution) in [(1, 100, AttributionEvidence::Unattributed), (2, 200, AttributionEvidence::TransitionUncertain), window] {
             app.model.push_event(FileEvent {
                 who: Model::YOU, rel: "main.rs".into(), scope: Scope::Project(0), kind: TouchKind::Write,
                 source: TouchSource::Watcher, start: ts(at), end: ts(at), tool_call_id: None,
@@ -3386,7 +3388,8 @@ mod tests {
         app.handle_key(key(KeyCode::Enter));
         let shown = screen(&app);
         assert!(shown.contains("fs modified  author uncertain (checkout was switching)") && shown.contains("fs modified  unattributed watcher change"), "{shown}");
-        assert!(!shown.contains("fs modified  you"), "{shown}");
+        assert_eq!(shown.matches("fs modified  you").count(), 1, "only the window-matched receipt names an author: {shown}");
+        assert!(screen_at(&app, 140).contains("fs modified  you · matched by tool-call window"), "{}", screen_at(&app, 140));
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
         let shown = screen(&app);
@@ -3484,6 +3487,7 @@ mod tests {
         assert_eq!(app.ui.mode, Mode::Help, "a reply never closes Help");
         app.handle_key(key(KeyCode::Esc));
         assert_eq!(review_page(&app), "pair");
+        assert!(screen_at(&app, 140).contains(ui::file_review::HEAD_WORK_SCOPE), "the result says what it compares: {}", screen_at(&app, 140));
         let shown = screen(&app);
         assert!(shown.contains("unchanged · No text changes") && shown.contains("A detached HEAD @ aaaaaaa"), "{shown}");
         assert!(shown.contains("checkout repo · detached HEAD @ aaaaaaa"), "a later HEAD read updates the header: {shown}");
@@ -3526,7 +3530,8 @@ mod tests {
         assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileParents(Vec::new()))));
         let GitRequest::InspectFile { request_id, source, .. } = rx.try_recv().unwrap() else { panic!("root pair") };
         assert_eq!(source, FilePairSource::Commit { commit: oid('c'), parent: None });
-        assert!(screen(&app).contains("root · in history from HEAD main @ aaaaaaa"), "the result keeps the commit and its history: {}", screen(&app));
+        let shown = screen(&app);
+        assert!(shown.contains("│root") && !shown.contains("in history from"), "the subject stays; the anchor the header already names does not repeat: {shown}");
         for _ in 0..4 {
             app.handle_key(key(KeyCode::Char('q')));
         }
@@ -3568,7 +3573,7 @@ mod tests {
             commits: vec![FileCommit { oid: oid.clone(), subject: "edit".into(), committed: Some(at), branches: Vec::new() }],
         };
         assert!(app.handle_git_result(request_id, Ok(GitAnswer::FileHistory(std::sync::Arc::new(page)))));
-        let date = at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string();
+        let date = at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M %:z").to_string();
         assert!(screen_at(&app, 140).contains(&format!("ccccccc  {date}  edit")) && screen_at(&app, 140).contains("Enter open this commit's change"));
         app.handle_key(key(KeyCode::Enter));
         assert!(matches!(rx.try_recv().unwrap(), GitRequest::FileParents { .. }));

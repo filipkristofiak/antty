@@ -3278,6 +3278,8 @@ mod tests {
         app.model.push_event(c);
         app.rebuild();
         assert_eq!(app.ui.flash.as_deref(), Some(ui::file_review::SELECTION_CHANGED));
+        let shown = screen(&app);
+        assert!(shown.contains("j/k select · q back") && !shown.contains("│> ") && !shown.contains("Enter open patch"), "nothing looks selected: {shown}");
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(review_page(&app), "recorded");
         assert_eq!(app.ui.flash.as_deref(), Some(ui::file_review::SELECTION_CHANGED));
@@ -3324,9 +3326,11 @@ mod tests {
         assert_eq!(review_page(&app), "patch");
         let opened = strip_line(&app);
         review_write(&mut app, "main.rs", 400, "edit-d", "@@ -1 +1 @@\n-c\n+d\n");
+        // A late record whose completion falls inside the frozen range is an arrival too.
+        review_write(&mut app, "main.rs", 149, "edit-late", "@@ -1 +1 @@\n-c\n+e\n");
         app.rebuild();
         let shown = screen_at(&app, 140);
-        assert!(shown.contains("· 1 new since opened") && strip_line(&app) == opened, "{shown}");
+        assert!(shown.contains("· 2 new since opened") && strip_line(&app) == opened, "{shown}");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

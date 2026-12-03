@@ -339,8 +339,8 @@ impl App {
             None => crate::delta::event_patch(&self.model, e).map_err(str::to_owned),
         };
         if let Some(file) = self.ui.file_review.as_mut() {
-            let (range, opened_with) = (file.recorded.range(&self.model), file.recorded.len());
-            file.pages.push(Page::Patch(RecordedPatch { event, crumb, heading, patch, scroll: 0, range, opened_with }));
+            let (range, members) = (file.recorded.range(&self.model), file.recorded.members(&self.model));
+            file.pages.push(Page::Patch(RecordedPatch { event, crumb, heading, patch, scroll: 0, range, members }));
         }
     }
 

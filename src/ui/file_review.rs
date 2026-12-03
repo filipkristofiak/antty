@@ -31,7 +31,7 @@ pub fn reviewable(tree: &Tree, row: Option<antty::tree::Row>) -> Option<usize> {
         .then_some(i)
 }
 
-pub const SELECTION_CHANGED: &str = "Recorded selection changed; select an event again";
+pub const SELECTION_CHANGED: &str = "Recorded selection changed; use j/k to select an event";
 
 /// What HEAD → captured work answers, shown with its result: two endpoints, not the history between.
 pub const HEAD_WORK_SCOPE: &str = "HEAD against one read of this path; recorded edits can exist even when these two match";
@@ -143,9 +143,9 @@ impl Recorded {
         recorded
     }
 
-    /// Recorded events of either kind.
-    pub fn len(&self) -> usize {
-        self.writes.len() + self.reads.len()
+    /// Identities of the recorded events of either kind.
+    pub fn members(&self, model: &Model) -> Vec<ObsKey> {
+        self.writes.iter().chain(&self.reads).map(|&i| ObsKey::of(model, &model.events[i])).collect()
     }
 
     /// Completion times of the first and last recorded event.
@@ -173,8 +173,9 @@ pub struct RecordedPatch {
     pub scroll: usize,
     /// The strip's time range when the patch opened, kept so the marker does not move.
     pub range: Option<(Ts, Ts)>,
-    /// Recorded events when the patch opened; later arrivals are counted, not drawn.
-    pub opened_with: usize,
+    /// The recorded events drawn when the patch opened; arrivals since are counted, not drawn,
+    /// and an event that disappears stays out.
+    pub members: Vec<ObsKey>,
 }
 
 #[derive(Default)]
@@ -326,7 +327,7 @@ fn facts(app: &AppRef, review: &FileReview) -> Option<String> {
         }
     };
     let arrived = match review.pages.last() {
-        Some(Page::Patch(patch)) => review.recorded.len().saturating_sub(patch.opened_with),
+        Some(Page::Patch(patch)) => review.recorded.members(app.model).iter().filter(|key| !patch.members.contains(key)).count(),
         _ => 0,
     };
     let arrived = if arrived > 0 { format!(" · {arrived} new since opened") } else { String::new() };
@@ -595,16 +596,21 @@ fn strip_height(width: usize, faded: bool) -> u16 {
 /// its completion, `marked` (an index into the model's events) as `▲`. A `range` freezes the
 /// scale, leaving later arrivals out. Glyphs carry every meaning; `faded` dims it, without its
 /// legend, on pages whose answer does not come from recorded activity.
-fn strip(app: &AppRef, review: &FileReview, marked: Option<usize>, range: Option<(Ts, Ts)>, faded: bool, width: usize) -> Vec<Line<'static>> {
+fn strip(app: &AppRef, review: &FileReview, marked: Option<usize>, frozen: Option<(Option<(Ts, Ts)>, &[ObsKey])>, faded: bool, width: usize) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthStr;
     let style = if faded { Style::default().fg(Color::DarkGray) } else { Style::default() };
     let recorded = &review.recorded;
     let model = app.model;
-    let Some((first, last)) = range.or_else(|| recorded.range(model)) else {
+    let range = match frozen {
+        Some((range, _)) => range,
+        None => recorded.range(model),
+    };
+    let Some((first, last)) = range else {
         return vec![Line::styled(ellipsis(&format!("{STRIP_LABEL}  no recorded activity in this view"), width), style)];
     };
+    // A frozen strip draws exactly the events it opened with, by identity.
     let events: Vec<usize> = recorded.writes.iter().chain(&recorded.reads).copied()
-        .filter(|&i| (first..=last).contains(&model.events[i].end)).collect();
+        .filter(|&i| frozen.is_none_or(|(_, members)| members.contains(&ObsKey::of(model, &model.events[i])))).collect();
     let inline = legend_inline(width);
     let legend = if inline { format!("   {STRIP_LEGEND}") } else { String::new() };
     let hm = |t: Ts| t.with_timezone(&chrono::Local).format("%H:%M").to_string();
@@ -735,6 +741,7 @@ fn footer(review: &FileReview, page: &Page) -> String {
         Page::Checkouts { .. } => vec!["Enter choose checkout"],
         Page::Actions { .. } => vec!["Enter open"],
         Page::Recorded { .. } if review.recorded.writes.is_empty() => vec![],
+        Page::Recorded { selected: None, .. } => vec!["j/k select"],
         Page::Recorded { .. } => vec!["Enter open patch"],
         Page::Commits(list) if list.error.is_some() => vec!["Enter try again"],
         Page::Commits(list) if list.pending.is_some() || list.opening.is_some() || list.rows() == 0 => vec![],
@@ -802,14 +809,16 @@ impl ListRow {
 }
 
 /// Rows under a `> ` gutter on the selected one, so the selection survives without colour.
-fn list(f: &mut Frame, area: Rect, rows: &[ListRow], selected: usize) {
+/// `None` highlights nothing.
+fn list(f: &mut Frame, area: Rect, rows: &[ListRow], selected: Option<usize>) {
     let height = usize::from(area.height);
     if height == 0 || rows.is_empty() {
         return;
     }
     let width = usize::from(area.width).saturating_sub(GUTTER.len());
     let rendered: Vec<_> = rows.iter().map(|row| row.lines(width)).collect();
-    let selected = selected.min(rows.len() - 1);
+    let highlighted = selected.map(|s| s.min(rows.len() - 1));
+    let selected = highlighted.unwrap_or(0);
     // Scroll only as far as needed to keep the whole selected row on screen.
     let mut first = 0;
     let mut used: usize = rendered[..=selected].iter().map(Vec::len).sum();
@@ -822,7 +831,7 @@ fn list(f: &mut Frame, area: Rect, rows: &[ListRow], selected: usize) {
         let item = ListItem::new(lines);
         if row.enabled { item } else { item.style(dim) }
     }).collect();
-    let mut state = ListState::default().with_selected(Some(selected - first));
+    let mut state = ListState::default().with_selected(highlighted.map(|s| s - first));
     let list = List::new(items).highlight_style(selection()).highlight_symbol(GUTTER).highlight_spacing(HighlightSpacing::Always);
     f.render_stateful_widget(list, area, &mut state);
 }
@@ -853,11 +862,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         f.render_widget(Paragraph::new(ellipsis(&facts, width)), fact);
     }
     if anchored {
-        let range = match page {
-            Page::Patch(patch) => patch.range,
+        let frozen = match page {
+            Page::Patch(patch) => Some((patch.range, patch.members.as_slice())),
             _ => None,
         };
-        f.render_widget(Paragraph::new(strip(app, review, marked_event(review), range, faded, width)), activity);
+        f.render_widget(Paragraph::new(strip(app, review, marked_event(review), frozen, faded, width)), activity);
     }
     let message = |f: &mut Frame, text: String| f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), body);
     match page {
@@ -877,7 +886,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
                     enabled: true,
                 }
             }).collect();
-            list(f, body, &rows, *selected);
+            list(f, body, &rows, Some(*selected));
         }
         Page::Actions { selected } => {
             f.render_widget(Paragraph::new(ellipsis("Each answers its own question; they need not agree", width)), heading);
@@ -885,9 +894,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
                 Some(why) => ListRow { text: format!("{} — unavailable", row.label), note: Some(why.to_owned()), enabled: false },
                 None => ListRow { text: row.label, note: Some(row.source), enabled: true },
             }).collect();
-            list(f, body, &rows, *selected);
+            list(f, body, &rows, Some(*selected));
         }
-        Page::Recorded { cursor, .. } => {
+        Page::Recorded { cursor, selected } => {
             let recorded = &review.recorded;
             // One date for a single-day list; otherwise each row carries its month and day.
             let days: std::collections::BTreeSet<String> = recorded.writes.iter()
@@ -918,7 +927,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             let rows: Vec<_> = recorded.writes.iter().enumerate()
                 .map(|(pos, &i)| event_list_row(app, i, (recorded.repeats[pos], recorded.call_records[pos]), dated, width.saturating_sub(GUTTER.len())))
                 .collect();
-            list(f, body, &rows, *cursor);
+            list(f, body, &rows, selected.is_some().then_some(*cursor));
         }
         Page::Patch(patch) => {
             let heading_text = format!(
@@ -978,13 +987,13 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             if list_state.has_more {
                 rows.push(ListRow::line(if list_state.pending.is_some() { "Loading more commits…" } else { "More commits" }.into()));
             }
-            list(f, rows_area, &rows, list_state.selected);
+            list(f, rows_area, &rows, Some(list_state.selected));
         }
         Page::Parents { commit, parents, selected } => {
             f.render_widget(Paragraph::new(ellipsis(&format!("Choose parent of {}  {}", short(&commit.oid), safe(&commit.subject)), width)), heading);
             let rows: Vec<_> = parents.iter().enumerate()
                 .map(|(i, p)| ListRow::line(format!("parent {}  {} → {}", i + 1, p.as_str(), short(&commit.oid)))).collect();
-            list(f, body, &rows, *selected);
+            list(f, body, &rows, Some(*selected));
         }
         Page::Pair(pair) => render_pair(f, heading, body, area.width >= 100, pair),
     }

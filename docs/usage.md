@@ -338,7 +338,7 @@ worktrees.
 | --- | --- |
 | `d (file row)` | compare one file without typing revisions: recorded changes, uncommitted HEAD → work now, commits from this checkout's HEAD (or pinned/recorded HEAD) |
 | `Enter/q (Compare file)` | inspect the selected list item / back one level; result: Tab patch/text, h/l side, D delta |
-| `strip (Compare file)` | the file's recorded activity in that checkout: ▲ selected · █ edit · r read · ? author unknown · + several changes; dim on Git pages, frozen while a patch is open |
+| `strip (Compare file)` | the file's recorded activity in that checkout: ▲ selected · █ edit · r read · ? author unknown · + several changes; dim on Git pages, frozen (events and range) while a patch is open |
 | `:compare <A> <B>` | pinned drift in the target checkout; each side ref:<revision> or work (bounded capture) |
 | `Enter (Compare)` | inspect both typed variants and the immutable patch; h/l side, Tab text/patch, D delta |
 | `a (Compare)` | recorded activity on the selected paths: A, B or other (unmatched context) |
@@ -370,8 +370,10 @@ event at its completion: `█` edit, `r` read, `?` author not established, `+` s
 one cell, and `▲` the recorded change you have selected or opened. The records one tool call
 leaves on a path (a move and its write) count as one change. The strip keeps its width on every
 page, and on Git pages it is dimmed and drops its legend line. While a recorded patch is open the
-strip keeps the time range it opened with; activity recorded after that is counted on the
-checkout line (`2 new since opened`) rather than drawn.
+strip keeps the events and time range it opened with; any record that appears since, even one
+dated inside that range, is counted on the checkout line (`2 new since opened`) rather than drawn.
+If a refresh removes the selected recorded change, the list highlights nothing and offers
+`j/k select` until you pick one again.
 
 Recorded changes carry their date and UTC offset in the heading (each row carries its month and
 day when they span several days). Rows name the harness and session (`agent (omp · Extract

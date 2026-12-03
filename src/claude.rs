@@ -11,11 +11,12 @@ use serde_json::Value;
 
 use crate::context::{ContentFacts, ContentState, TimeEvidence};
 use crate::model::{
-    EventDetail, Model, ParticipantId, ParticipantKind, Pending, Prompt, Scope, Session, TouchKind, TouchSource, Ts,
+    EventDetail, Model, ParticipantId, ParticipantKind, Pending, Prompt, Scope, Session, Tokens, TouchKind,
+    TouchSource, Ts, Usage,
 };
 use crate::parse::{
     TranscriptOp, entry_time, full_text, interval_evidence, locate, locating_cwd, mcp_label, push_mcp_event,
-    push_raw_interval, recorded_cwd, remember_entry, split_mcp_name, timestamp, write_detail,
+    push_raw_interval, recorded_cwd, remember_entry, split_mcp_name, timestamp, u64_at, write_detail,
 };
 use crate::sessions::{SessionFile, is_dotfile, is_jsonl};
 use crate::shell::{ShellCall, push_shell};
@@ -207,6 +208,26 @@ fn ingest_assistant(model: &mut Model, who: ParticipantId, v: &Value, time: (Ts,
         push_raw_interval(model, who, prev.0, ts, interval_evidence(prev, time));
     }
     remember_entry(model, who, time);
+    let msg = &v["message"];
+    let u = &msg["usage"];
+    if u.is_object() && msg["model"] != "<synthetic>" {
+        let key = msg["id"].as_str().or_else(|| v["requestId"].as_str()).or_else(|| v["uuid"].as_str())
+            .map_or_else(|| format!("at:{}", ts.timestamp_millis()), str::to_owned);
+        model.record_usage(who, key, Usage {
+            at: ts,
+            time_evidence,
+            model: msg["model"].as_str().map(str::to_owned),
+            tokens: Tokens {
+                input: u64_at(u, "input_tokens"),
+                output: u64_at(u, "output_tokens"),
+                cache_read: u64_at(u, "cache_read_input_tokens"),
+                cache_write: u64_at(u, "cache_creation_input_tokens"),
+            },
+            cache_write_1h: u64_at(&u["cache_creation"], "ephemeral_1h_input_tokens"),
+            reported_usd: v.get("costUSD").and_then(Value::as_f64),
+            cwd: recorded_cwd(&[v]),
+        });
+    }
     let Some(blocks) = content_blocks(v) else { return };
     for block in blocks {
         if block.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
@@ -448,6 +469,33 @@ mod tests {
 
     fn t(s: &str) -> Ts {
         parse_ts_iso(&format!("2026-01-01T00:00:{s}Z")).unwrap()
+    }
+
+    #[test]
+    fn claude_usage_keeps_the_final_streaming_chunk() {
+        let dir = Path::new("/cc/-proj");
+        let mut model = Model::new(vec![PathBuf::from("/Users/x/proj")]);
+        let who = ensure_participant(&mut model, &dir.join("usage.jsonl"), dir);
+        for (sec, output) in [9, 9, 159].into_iter().enumerate() {
+            let mut chunk = json!({
+                "type":"assistant","timestamp":format!("2026-01-01T00:00:{sec:02}Z"),"requestId":"req_1",
+                "message":{"id":"msg_A","model":"claude-sonnet-5",
+                    "usage":{"input_tokens":10,"output_tokens":output,"cache_read_input_tokens":100}}
+            });
+            if sec == 2 {
+                chunk["costUSD"] = json!(0.5);
+            }
+            ingest(&mut model, who, &chunk);
+        }
+        ingest(&mut model, who, &json!({
+            "type":"assistant","timestamp":"2026-01-01T00:00:03Z","requestId":"req_1",
+            "message":{"id":"msg_error","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}
+        }));
+        assert_eq!(model.usage.len(), 1);
+        let u = &model.usage[&(who.0, "msg_A".into())];
+        assert_eq!(u.tokens, Tokens { input: 10, output: 159, cache_read: 100, cache_write: 0 });
+        assert_eq!(u.reported_usd, Some(0.5));
+        assert_eq!(u.at, t("00"));
     }
 
     #[test]

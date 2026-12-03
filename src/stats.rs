@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::footprint;
-use crate::model::{FileEvent, Model, ParticipantId, ParticipantKind, Scope, TouchKind, Ts};
+use crate::model::{FileEvent, Model, ParticipantId, ParticipantKind, Scope, Tokens, TouchKind, Ts};
 use crate::projection::ActivityProjection;
 use crate::tree::{self, Row, Tree};
 
@@ -15,6 +15,18 @@ pub enum Subject {
     Participant(ParticipantId),
     /// A tree node or forest header's sorted, deduplicated indices into `Model.events`.
     Events(Vec<usize>),
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct UsageTotals {
+    pub tokens: Tokens,
+    pub responses: usize,
+    /// Sum of harness-recorded prices.
+    pub reported_usd: f64,
+    /// Sum of rate-table estimates for responses without a recorded price.
+    pub estimated_usd: f64,
+    /// Responses with neither a recorded price nor a known rate.
+    pub unpriced: usize,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -31,6 +43,8 @@ pub struct Stats {
     pub prompts: Option<usize>,
     /// Bytes on disk for session logs and their artifacts; absent for event subjects and `you`.
     pub disk: Option<u64>,
+    /// Absent for event subjects and `you`.
+    pub usage: Option<UsageTotals>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -172,6 +186,7 @@ pub struct Tally<'a> {
     agent_secs: Option<i64>,
     prompts: Option<usize>,
     disk: Option<u64>,
+    usage: Option<UsageTotals>,
 }
 
 impl<'a> Tally<'a> {
@@ -260,6 +275,24 @@ impl<'a> Tally<'a> {
             }
         }
 
+        if !matches!(subject, Subject::Events(_) | Subject::Participant(Model::YOU)) {
+            let totals = self.usage.get_or_insert_with(Default::default);
+            for (key, u) in &model.usage {
+                let who = ParticipantId(key.0);
+                if contains(u.at) && matches_who(who) && model.visible(who) && projection.usage(key) {
+                    totals.tokens.add(u.tokens);
+                    totals.responses += 1;
+                    if let Some(cost) = u.reported_usd {
+                        totals.reported_usd += cost;
+                    } else if let Some(cost) = crate::pricing::estimate(u) {
+                        totals.estimated_usd += cost;
+                    } else {
+                        totals.unpriced += 1;
+                    }
+                }
+            }
+        }
+
         if !matches!(subject, Subject::Events(_)) {
             let secs: i64 = projection
                 .spans(model)
@@ -308,6 +341,7 @@ impl<'a> Tally<'a> {
             agent_secs: self.agent_secs,
             prompts: self.prompts,
             disk: self.disk,
+            usage: self.usage,
         }
     }
 }
@@ -407,6 +441,7 @@ mod tests {
             agent_secs: Some(14),
             prompts: Some(2),
             disk: Some(130),
+            usage: Some(UsageTotals::default()),
         };
         assert_eq!(compute(&model, &session, None), total);
         assert_eq!(compute(&model, &Subject::All, None), total);
@@ -436,8 +471,76 @@ mod tests {
         model.session_filter.insert(1);
         assert_eq!(
             compute(&model, &session, None),
-            Stats { agent_secs: Some(0), prompts: Some(0), disk: Some(0), ..Default::default() }
+            Stats {
+                agent_secs: Some(0),
+                prompts: Some(0),
+                disk: Some(0),
+                usage: Some(UsageTotals::default()),
+                ..Default::default()
+            }
         );
+    }
+
+    #[test]
+    fn usage_totals_respect_subject_window_and_pricing() {
+        use crate::context::TimeEvidence;
+        use crate::model::Usage;
+
+        let time = |sec| Ts::from_timestamp(sec, 0).unwrap();
+        let root = PathBuf::from("/project");
+        let mut model = Model::new(vec![root.clone()]);
+        let [main, other] = ["main", "other"].map(|name| {
+            let file = root.join(format!("{name}.jsonl"));
+            let session = model.sessions.len();
+            let main = model.get_or_create_participant(&file, ParticipantKind::Main, name.into(), Some(session), None);
+            model.sessions.push(Session {
+                file,
+                id: name.into(),
+                title: name.into(),
+                cwd: root.clone(),
+                start: time(0),
+                end: None,
+                last_seen: time(20),
+                main,
+            });
+            main
+        });
+        let sub = model.get_or_create_participant(
+            &root.join("sub.jsonl"), ParticipantKind::Subagent, "sub".into(), Some(0), Some(main),
+        );
+        let tokens = Tokens { input: 100, output: 20, cache_read: 300, cache_write: 0 };
+        for (who, sec, name, reported_usd) in [
+            (main, 1, "gpt-6.2-sol", Some(0.5)),
+            (sub, 2, "gpt-6.2-sol", None),
+            (sub, 3, "mystery-model", None),
+            (other, 2, "gpt-6.2-sol", Some(5.0)),
+        ] {
+            model.record_usage(who, sec.to_string(), Usage {
+                at: time(sec),
+                time_evidence: TimeEvidence::Recorded,
+                model: Some(name.into()),
+                tokens,
+                cache_write_1h: 0,
+                reported_usd,
+                cwd: None,
+            });
+        }
+        let session = Subject::Session(0);
+        let usage = compute(&model, &session, None).usage.unwrap();
+        assert_eq!((usage.responses, usage.unpriced, usage.tokens.total()), (3, 1, 1260));
+        assert_eq!(usage.reported_usd, 0.5);
+        assert!((usage.estimated_usd - (100.0 * 2.0 + 20.0 * 10.0 + 300.0 * 0.1) / 1e6).abs() < 1e-12);
+        assert_eq!(compute(&model, &Subject::Events(vec![]), None).usage, None);
+        assert_eq!(compute(&model, &Subject::Participant(Model::YOU), None).usage, None);
+        let window = Some((time(2), time(3)));
+        let ranged = compute(&model, &session, window).usage.unwrap();
+        assert_eq!((ranged.responses, ranged.unpriced, ranged.tokens), (1, 0, tokens));
+        assert_eq!((ranged.reported_usd, ranged.estimated_usd), (0.0, usage.estimated_usd));
+        assert_eq!(compute(&model, &Subject::Participant(sub), None).usage.unwrap().responses, 2);
+
+        model.session_filter.insert(0);
+        model.action_filter = Some(ActionFilter { actions: HashSet::from([Action::Write]), ..Default::default() });
+        assert_eq!(compute(&model, &Subject::All, None).usage, Some(usage));
     }
 
     #[test]

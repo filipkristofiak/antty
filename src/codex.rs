@@ -12,11 +12,12 @@ use serde_json::Value;
 
 use crate::context::{ContentFacts, ContentState, TimeEvidence};
 use crate::model::{
-    EventDetail, Model, ParticipantId, ParticipantKind, Prompt, Scope, Session, TouchKind, TouchSource, Ts,
+    EventDetail, Model, ParticipantId, ParticipantKind, Prompt, Scope, Session, Tokens, TouchKind, TouchSource,
+    Ts, Usage,
 };
 use crate::parse::{
     TranscriptOp, entry_time, full_text, interval_evidence, locate, locating_cwd, mcp_label, parse_ts_ms,
-    push_mcp_event, push_raw_interval, recorded_cwd, timestamp, write_detail,
+    push_mcp_event, push_raw_interval, recorded_cwd, timestamp, u64_at, write_detail,
 };
 use crate::sessions::scan_jsonl_files;
 use crate::shell::{ShellCall, push_shell};
@@ -263,6 +264,16 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Pa
                 model.note_root_alias(Path::new(cwd));
             }
         }
+        ("turn_context", _) => {
+            let state = model.codex_usage.entry(who.0).or_default();
+            if let Some(name) = payload.get("model").and_then(Value::as_str) {
+                state.model = Some(name.to_owned());
+            }
+            if let Some(cwd) = recorded_cwd(&[payload]) {
+                state.cwd = Some(cwd);
+            }
+        }
+        ("event_msg", "token_count") => ingest_token_count(model, who, payload, time),
         ("event_msg", "item_completed") if uses_history(model, who, HistoryMode::Paginated) => {
             ingest_item(model, who, v, payload, time);
         }
@@ -324,6 +335,61 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Pa
         ("response_item", _) => ingest_response(model, who, v, payload, pty, time),
         _ => {}
     }
+}
+
+fn codex_tokens(u: &Value) -> Option<Tokens> {
+    if !u.is_object() {
+        return None;
+    }
+    let cache_read = u64_at(u, "cached_input_tokens");
+    let cache_write = u64_at(u, "cache_write_input_tokens");
+    Some(Tokens {
+        input: u64_at(u, "input_tokens").saturating_sub(cache_read).saturating_sub(cache_write),
+        output: u64_at(u, "output_tokens"),
+        cache_read,
+        cache_write,
+    })
+}
+
+fn ingest_token_count(model: &mut Model, who: ParticipantId, payload: &Value, (at, time_evidence): (Ts, TimeEvidence)) {
+    let info = &payload["info"];
+    if !info.is_object() {
+        return;
+    }
+    let total = codex_tokens(&info["total_token_usage"]);
+    let last = codex_tokens(&info["last_token_usage"]);
+    let state = model.codex_usage.entry(who.0).or_default();
+    let tokens = match (state.last_total, total) {
+        (Some(prev), Some(next)) if prev == next => return,
+        (Some(prev), Some(next))
+            if next.input >= prev.input && next.output >= prev.output
+                && next.cache_read >= prev.cache_read && next.cache_write >= prev.cache_write =>
+        {
+            Tokens {
+                input: next.input - prev.input,
+                output: next.output - prev.output,
+                cache_read: next.cache_read - prev.cache_read,
+                cache_write: next.cache_write - prev.cache_write,
+            }
+        }
+        _ => {
+            let Some(tokens) = last.or(total) else { return };
+            tokens
+        }
+    };
+    if total.is_some() {
+        state.last_total = total;
+    }
+    let usage = Usage {
+        at,
+        time_evidence,
+        model: state.model.clone(),
+        tokens,
+        cache_write_1h: 0,
+        reported_usd: None,
+        cwd: state.cwd.clone(),
+    };
+    model.record_usage(who, format!("tc:{}", at.timestamp_millis()), usage);
 }
 
 fn ingest_response(
@@ -608,6 +674,91 @@ mod tests {
 
     fn record(sec: u32, ty: &str, payload: Value) -> Value {
         json!({"timestamp": format!("2026-01-01T00:00:{sec:02}Z"), "type":ty, "payload":payload})
+    }
+
+    fn usage_records() -> [Value; 6] {
+        let count = |input, cached, output| json!({
+            "input_tokens":input,"cached_input_tokens":cached,"output_tokens":output,"reasoning_output_tokens":3
+        });
+        let token_count = |sec, total, last| record(sec, "event_msg", json!({
+            "type":"token_count","info":{"total_token_usage":total,"last_token_usage":last}
+        }));
+        [
+            record(0, "turn_context", json!({"model":"gpt-6.2-sol","cwd":"/checkout"})),
+            token_count(1, count(1000, 800, 50), count(1000, 800, 50)),
+            token_count(2, count(1000, 800, 50), count(1000, 800, 50)),
+            record(3, "event_msg", json!({"type":"token_count","info":null})),
+            token_count(4, count(1600, 1200, 90), count(600, 400, 40)),
+            token_count(5, count(100, 0, 5), count(100, 0, 5)),
+        ]
+    }
+
+    fn usage_model() -> (Model, ParticipantId) {
+        let dir = Path::new("/nonexistent/codex/sessions");
+        let mut model = Model::new(vec![PathBuf::from("/checkout")]);
+        let who = ensure_participant(&mut model, &dir.join("rollout-usage.jsonl"), dir);
+        (model, who)
+    }
+
+    #[test]
+    fn codex_token_count_records_deltas_once() {
+        let (mut model, who) = usage_model();
+        let records = usage_records();
+        for v in &records[..5] {
+            ingest(&mut model, who, v, Path::new("/checkout"));
+        }
+        let usage = |model: &Model, sec| {
+            let u = &model.usage[&(who.0, format!("tc:{}", t(sec).timestamp_millis()))];
+            assert_eq!(u.model.as_deref(), Some("gpt-6.2-sol"));
+            assert_eq!(u.cwd.as_deref(), Some(Path::new("/checkout")));
+            u.tokens
+        };
+        assert_eq!(model.usage.len(), 2);
+        assert_eq!(usage(&model, 1), Tokens { input: 200, output: 50, cache_read: 800, cache_write: 0 });
+        assert_eq!(usage(&model, 4), Tokens { input: 200, output: 40, cache_read: 400, cache_write: 0 });
+
+        ingest(&mut model, who, &records[5], Path::new("/checkout"));
+        assert_eq!(model.usage.len(), 3);
+        assert_eq!(usage(&model, 5), Tokens { input: 100, output: 5, ..Tokens::default() });
+    }
+
+    #[test]
+    fn codex_usage_survives_split_ingest_and_reset() {
+        let (mut model, who) = usage_model();
+        let (mut single_pass, _) = usage_model();
+        let records = usage_records();
+        let ingest_batch = |model: &mut Model, batch: &[Value]| {
+            for v in batch {
+                ingest(model, who, v, Path::new("/checkout"));
+            }
+        };
+        let same_usage = |model: &Model, expected: &Model| {
+            assert_eq!(model.usage.len(), expected.usage.len());
+            for (key, want) in &expected.usage {
+                let got = &model.usage[key];
+                assert_eq!(
+                    (got.at, got.time_evidence, &got.model, got.tokens, &got.cwd),
+                    (want.at, want.time_evidence, &want.model, want.tokens, &want.cwd)
+                );
+            }
+        };
+        ingest_batch(&mut single_pass, &records);
+        ingest_batch(&mut model, &records[..2]);
+        let bytes = rmp_serde::to_vec(&model).unwrap();
+        let mut model: Model = rmp_serde::from_slice(&bytes).unwrap();
+        ingest_batch(&mut model, &records[2..]);
+        same_usage(&model, &single_pass);
+
+        // Clear after the first snapshot: a stale matching total would skip it on reread.
+        let (mut fresh, _) = usage_model();
+        ingest_batch(&mut fresh, &records[..2]);
+        fresh.clear_participant_data(who);
+        assert!(fresh.usage.is_empty());
+        ingest_batch(&mut fresh, &records);
+        same_usage(&fresh, &single_pass);
+        model.clear_participant_data(who);
+        ingest_batch(&mut model, &records);
+        same_usage(&model, &single_pass);
     }
 
     #[test]

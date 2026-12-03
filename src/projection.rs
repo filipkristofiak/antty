@@ -1,4 +1,4 @@
-//! One activity selection shared by every view: which events, spans, prompts and calls belong
+//! One activity selection shared by every view: which events, spans, prompts, calls and usage belong
 //! to the selected checkout context, independently of the tree's shape source.
 
 use std::collections::{HashMap, HashSet};
@@ -95,6 +95,7 @@ pub struct ActivityProjection {
     spans: Option<Vec<Span>>,
     prompts: Option<Vec<bool>>,
     calls: Option<HashSet<(usize, String)>>,
+    usage: Option<HashSet<(usize, String)>>,
     /// Visible (session/action-filtered) events left out as known-but-elsewhere, and with an
     /// unknown or uncertain context, at build time.
     pub outside: usize,
@@ -114,6 +115,7 @@ impl ActivityProjection {
             spans: None,
             prompts: None,
             calls: None,
+            usage: None,
             outside: 0,
             unknown: 0,
             uncertain: 0,
@@ -174,6 +176,15 @@ impl ActivityProjection {
             })
             .map(|(key, _)| key.clone())
             .collect();
+        let usage = model
+            .usage
+            .iter()
+            .filter(|((who, _), u)| {
+                let r = model.execution_root(ParticipantId(*who), u.cwd.as_deref());
+                at_checkout(r) && before(u.at) && scope.admits(model, context_at(r, u.at, u.at, u.time_evidence))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
 
         ActivityProjection {
             scope: scope.clone(),
@@ -184,6 +195,7 @@ impl ActivityProjection {
             spans: Some(scoped_spans(model, scope, root, checkout.is_some(), cutoff, idle_gap)),
             prompts: Some(prompts),
             calls: Some(calls),
+            usage: Some(usage),
             outside,
             unknown,
             uncertain,
@@ -219,6 +231,10 @@ impl ActivityProjection {
 
     pub fn call(&self, key: &(usize, String)) -> bool {
         self.calls.as_ref().is_none_or(|calls| calls.contains(key))
+    }
+
+    pub fn usage(&self, key: &(usize, String)) -> bool {
+        self.usage.as_ref().is_none_or(|usage| usage.contains(key))
     }
 }
 
@@ -424,6 +440,48 @@ mod tests {
             unknown.prompt(2) && unknown.call(&(who, "c3".into())),
             "fallback-timed activity is unknown, not borrowed"
         );
+    }
+
+    #[test]
+    fn usage_follows_checkout_scope_and_cutoff() {
+        use crate::model::{Tokens, Usage};
+
+        let mut f = fixture();
+        let m = &mut f.model;
+        let main = m.sessions[0].main;
+        let sub = m.get_or_create_participant(
+            &m.roots[0].path.join("sub.jsonl"),
+            ParticipantKind::Subagent,
+            "sub".into(),
+            Some(0),
+            Some(main),
+        );
+        for (who, key, time_evidence, cwd) in [
+            (main, "main", TimeEvidence::Recorded, None),
+            (sub, "side", TimeEvidence::Recorded, Some(f.side.0.clone())),
+            (main, "fallback", TimeEvidence::Fallback, None),
+        ] {
+            m.record_usage(who, key.into(), Usage {
+                at: at(5),
+                time_evidence,
+                model: None,
+                tokens: Tokens { input: 5, ..Tokens::default() },
+                cache_write_1h: 0,
+                reported_usd: None,
+                cwd,
+            });
+        }
+        let main = (main.0, "main".into());
+        let side = (sub.0, "side".into());
+        let fallback = (main.0, "fallback".into());
+        let p = ActivityProjection::build(m, &f.main_ref, None, None, 30);
+        assert!(p.usage(&main) && !p.usage(&side) && !p.usage(&fallback));
+        let p = ActivityProjection::build(m, &ActivityScope::All, Some(&f.side), Some(at(5)), 30);
+        assert!(p.usage(&side) && !p.usage(&main));
+        let p = ActivityProjection::build(m, &ActivityScope::All, Some(&f.side), Some(at(4)), 30);
+        assert!(!p.usage(&side));
+        let p = ActivityProjection::build(m, &ActivityScope::Unknown, None, None, 30);
+        assert!(p.usage(&fallback) && !p.usage(&main));
     }
 
     #[test]

@@ -177,6 +177,66 @@ pub struct ToolCall {
     pub cwd: Option<PathBuf>,
 }
 
+/// Token counts of one response. Input excludes cache traffic; output includes billed reasoning.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+impl Tokens {
+    pub fn total(&self) -> u64 {
+        self.input.saturating_add(self.output).saturating_add(self.cache_read).saturating_add(self.cache_write)
+    }
+
+    pub fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Keep the most complete streaming count for each field.
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            input: self.input.max(other.input),
+            output: self.output.max(other.output),
+            cache_read: self.cache_read.max(other.cache_read),
+            cache_write: self.cache_write.max(other.cache_write),
+        }
+    }
+
+    pub fn add(&mut self, other: Self) {
+        self.input = self.input.saturating_add(other.input);
+        self.output = self.output.saturating_add(other.output);
+        self.cache_read = self.cache_read.saturating_add(other.cache_read);
+        self.cache_write = self.cache_write.saturating_add(other.cache_write);
+    }
+}
+
+/// One model response's usage.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Usage {
+    pub at: Ts,
+    pub time_evidence: TimeEvidence,
+    /// Model id as named in the transcript.
+    pub model: Option<String>,
+    pub tokens: Tokens,
+    /// Part of `tokens.cache_write` billed at the one-hour TTL rate.
+    pub cache_write_1h: u64,
+    /// Dollar amount recorded by the harness for this response.
+    pub reported_usd: Option<f64>,
+    pub cwd: Option<PathBuf>,
+}
+
+/// Per-participant Codex token snapshot reconciliation state.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CodexUsageState {
+    pub model: Option<String>,
+    pub cwd: Option<PathBuf>,
+    /// Last cumulative snapshot seen, normalized.
+    pub last_total: Option<Tokens>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolWindow {
     pub who: ParticipantId,
@@ -261,6 +321,9 @@ pub struct Model {
     pub calls: HashMap<(usize, String), Call>,
     /// Every tool call keyed by participant index + call id; cleared on reset.
     pub tool_calls: HashMap<(usize, String), ToolCall>,
+    /// Model responses keyed by participant index + response key; cleared on reset.
+    pub usage: HashMap<(usize, String), Usage>,
+    pub codex_usage: HashMap<usize, CodexUsageState>,
     /// Completion IDs which carry execution cwd but are not separate counted calls.
     execution_cwds: HashMap<(usize, String), PathBuf>,
     /// empty = all sessions visible
@@ -343,6 +406,8 @@ impl Model {
             window_keys: HashSet::new(),
             calls: HashMap::new(),
             tool_calls: HashMap::new(),
+            usage: HashMap::new(),
+            codex_usage: HashMap::new(),
             execution_cwds: HashMap::new(),
             session_filter: HashSet::new(),
             action_filter: None,
@@ -394,6 +459,36 @@ impl Model {
         }
         if cwd.is_some() {
             call.cwd = cwd;
+        }
+    }
+
+    pub fn record_usage(&mut self, who: ParticipantId, key: String, usage: Usage) {
+        if usage.tokens.is_zero() && usage.reported_usd.is_none_or(|cost| cost == 0.0) {
+            return;
+        }
+        use std::collections::hash_map::Entry;
+        match self.usage.entry((who.0, key)) {
+            Entry::Vacant(entry) => {
+                entry.insert(usage);
+            }
+            Entry::Occupied(mut entry) => {
+                let old = entry.get_mut();
+                old.tokens = old.tokens.max(usage.tokens);
+                old.cache_write_1h = old.cache_write_1h.max(usage.cache_write_1h);
+                if let Some(cost) = usage.reported_usd {
+                    old.reported_usd = Some(old.reported_usd.map_or(cost, |prev| prev.max(cost)));
+                }
+                if old.model.is_none() {
+                    old.model = usage.model;
+                }
+                if old.cwd.is_none() {
+                    old.cwd = usage.cwd;
+                }
+                if old.time_evidence == TimeEvidence::Fallback && usage.time_evidence == TimeEvidence::Recorded {
+                    old.at = usage.at;
+                    old.time_evidence = usage.time_evidence;
+                }
+            }
         }
     }
 
@@ -587,6 +682,8 @@ impl Model {
         self.tool_windows.retain(|w| w.who != who);
         self.window_keys.retain(|(w, _)| *w != who.0);
         self.tool_calls.retain(|(w, _), _| *w != who.0);
+        self.usage.retain(|(w, _), _| *w != who.0);
+        self.codex_usage.remove(&who.0);
         self.execution_cwds.retain(|(w, _), _| *w != who.0);
         self.raw_intervals.remove(&who.0);
         self.last_entry_ts.remove(&who.0);

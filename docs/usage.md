@@ -78,6 +78,13 @@ doesn't dwarf the sessions beside it. The last row, `sessions`, shown when more 
 is active, shows the same for all sessions;
 its total excludes `you` and `no session` events, which the header count includes. An empty
 visible range reads `No events in view` and points to `v` in the `I` popup for all time.
+
+The `tokens` row includes uncached input, cache reads and writes, and output. `I` breaks these
+out and separates recorded cost from estimates. Cost uses prices recorded in the session log
+when available, falling back to built-in model rates. `~` marks a total that includes an
+estimate or leaves some responses unpriced; `–` means there is no priced usage. Selecting a
+file or `you` does not attribute model usage to it. Action filters do not split model responses.
+
 Runs of six or more columns idle across all visible sessions collapse into three display columns (` ~ `) by default, with the marker centered between two blank columns. The header shows `~<duration>` when it fits; closely spaced breaks retain a bare `~` rather than a truncated duration. Press `c` to toggle collapsing without moving the time cursor.
 
 Bottom: a status bar with key hints and current zoom/session/watch/gap-collapse state, plus the worktree view when multiple roots are shown.
@@ -525,7 +532,7 @@ displayed rows, refreshed when those rows are rebuilt.
 | `o` | Toggle recent/path-tree order |
 | `p` | Toggle folding older sessions and projects |
 | `i` | Hide/show the stats panel (shown at 140+ columns): the selected session, project or directory vs all indexed sessions, with the selection's share of tool calls; fold rows show all |
-| `I` | Dashboard at any width: selection vs all (projects, sessions per harness, calls, files, agent time, prompts, disk, share, tool mix), projects ranked by calls with the selected one marked `▶`, and a fixed last-7-days ranking |
+| `I` | Dashboard at any width: selection vs all (projects, sessions per harness, calls, files, agent time, prompts, disk, tokens, cost, share, tool mix), projects ranked by calls with the selected one marked `▶`, and a fixed last-7-days ranking |
 | `v`, `j/k`, wheel, `Enter`, `q/Esc/I` in the dashboard | Switch counts and stats (panel too) between all time (default) and the visible timeline range; move the selection underneath; open in antty; close |
 | `F` | Action filter: list only sessions that used the checked actions (counts show sessions and events per action); their bars show only those events, and stats sum the listed sessions. `Space` toggles, `a` all, `n` none, `Enter` applies, `q/Esc` cancels; **scripts only** narrows file actions to script extensions. Check every action to clear it. Unindexed sessions are hidden while a filter is on |
 | `?` | Open help; scroll with `j/k`, `Ctrl-d/u`, or `g/G`; close with `q`, `?`, or `Esc` |

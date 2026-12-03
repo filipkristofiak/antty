@@ -10,7 +10,8 @@ use antty::model::{Model, Ts};
 use antty::stats::{SessionEvents, Stats, Subject, compute, compute_all_with_session_events, subject_for};
 use antty::tree::Row;
 use antty::tui::{
-    Bar, SELECTED_BG, StatsView, append_stats_chart, ordered_bar_lines, render_stats_column, stats_block, stats_grid,
+    Bar, SELECTED_BG, STATS_USAGE_DETAIL_HEIGHT, StatsView, append_stats_chart, ordered_bar_lines,
+    render_stats_column, stats_block, stats_grid,
 };
 
 use super::{AppRef, Mode};
@@ -300,7 +301,12 @@ pub(super) fn render_popup(
     let inner = block.inner(area);
     f.render_widget(block, area);
     let wanted = 1 + comparison.rank_len();
-    let ranking_height = (inner.height / 2).max(2).min(inner.height).min(u16::try_from(wanted).unwrap_or(u16::MAX));
+    let mut ranking_limit = (inner.height / 2).max(2);
+    if comparison.all.usage.as_ref().is_some_and(|u| u.responses > 0) {
+        // Keep the usage breakdown visible on short screens without dropping ranking navigation.
+        ranking_limit = ranking_limit.min(inner.height.saturating_sub(STATS_USAGE_DETAIL_HEIGHT).max(2));
+    }
+    let ranking_height = ranking_limit.min(inner.height).min(u16::try_from(wanted).unwrap_or(u16::MAX));
     let columns = Rect { height: inner.height - ranking_height, ..inner };
     let ranking = Rect { y: columns.bottom(), height: ranking_height, ..inner };
     let mut lines = Vec::new();

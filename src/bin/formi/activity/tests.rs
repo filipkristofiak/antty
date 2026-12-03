@@ -17,6 +17,7 @@ fn digest(m: &Model) -> Vec<String> {
     }));
     rows.extend(m.calls.iter().map(|(key, c)| format!("call {key:?} {} {}", c.tool, c.input)));
     rows.extend(m.tool_calls.iter().map(|(key, c)| format!("tool {key:?} {} {}", c.tool, c.start)));
+    rows.extend(m.usage.iter().map(|(key, u)| format!("usage {key:?} {u:?}")));
     rows.extend(m.events.iter().map(|e| format!("event {e:?}")));
     rows.extend(m.prompts.iter().map(|p| format!("prompt {p:?}")));
     rows.extend(
@@ -85,6 +86,7 @@ fn omp_turn(at: DateTime<Utc>, tool_id: &str) -> [Value; 4] {
             "message":{"role":"user","attribution":"user","timestamp":ms(0)}}),
         json!({"type":"message","timestamp":stamp(1),
             "message":{"role":"assistant","timestamp":ms(1),"completedAt":ms(2),
+            "usage":{"input":10,"output":15,"cost":{"total":0.01}},
             "content":[{"type":"toolCall","id":tool_id,"name":"bash","arguments":{"command":"sleep 60"}}]}}),
         json!({"type":"message","timestamp":stamp(61),
             "message":{"role":"toolResult","toolCallId":tool_id,"toolName":"bash","timestamp":ms(61)}}),
@@ -182,8 +184,9 @@ fn grown_file_is_rescanned_and_equals_a_cold_scan() {
         assert!(indexer.initial(collect(&roots).1));
         let mut messages = rx.try_iter();
         assert!(messages.any(|msg| {
-            matches!(msg, Msg::Session { info, .. }
-                if info.disk == Some(fs::metadata(&job.key).unwrap().len() + artifact_bytes))
+            matches!(msg, Msg::Session { info, model, .. }
+                if info.disk == Some(fs::metadata(&job.key).unwrap().len() + artifact_bytes)
+                    && model.usage.values().map(|u| u.tokens.total()).sum::<u64>() == 25)
         }));
         assert!(messages.any(|msg| matches!(msg, Msg::Indexed { sessions: 1, scanned, .. } if scanned == expected)));
         indexer

@@ -16,6 +16,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::model::Ts;
+use crate::stats::UsageTotals;
 use crate::timeline::{Column, View};
 pub const SELECTED_BG: Color = Color::Rgb(50, 70, 130);
 pub const CURSOR_BG: Color = Color::Rgb(40, 40, 60);
@@ -564,13 +565,30 @@ pub struct StatsView<'a> {
     pub share: bool,
 }
 
-/// `n` in at most five characters: exact below 10k, then `12.3k`/`4.5M`.
+/// Exact below 10k, then a decimal-unit count in at most six characters.
 pub fn compact(n: usize) -> String {
-    match n {
-        0..10_000 => n.to_string(),
-        10_000..1_000_000 => format!("{:.1}k", n as f64 / 1_000.0),
-        _ => format!("{:.1}M", n as f64 / 1_000_000.0),
-    }
+    compact_u64(n as u64)
+}
+
+pub fn compact_u64(n: u64) -> String {
+    let (step, suffix) = if n < 10_000 {
+        return n.to_string();
+    } else if n < 999_950 {
+        (100, 'k')
+    } else if n < 999_950_000 {
+        (100_000, 'M')
+    } else if n < 999_950_000_000 {
+        (100_000_000, 'B')
+    } else if n < 999_950_000_000_000 {
+        (100_000_000_000, 'T')
+    } else if n < 999_950_000_000_000_000 {
+        (100_000_000_000_000, 'P')
+    } else {
+        (100_000_000_000_000_000, 'E')
+    };
+    // Round to the nearest tenth without losing precision on large counts.
+    let tenths = n / step + u64::from(n % step >= step / 2);
+    format!("{}.{}{suffix}", tenths / 10, tenths % 10)
 }
 
 /// `n` bytes in decimal units: `512 B`, `9.2 MB`, `664.0 MB`.
@@ -588,7 +606,34 @@ pub fn bytes(n: u64) -> String {
     format!("{value:.1} EB")
 }
 
-fn kpis(s: &crate::stats::Stats) -> [(&'static str, String); 6] {
+pub fn usd(x: f64) -> String {
+    if x == 0.0 {
+        "$0".into()
+    } else if x < 0.01 {
+        "<$0.01".into()
+    } else if x < 1000.0 {
+        format!("${x:.2}")
+    } else {
+        format!("${:.1}k", x / 1000.0)
+    }
+}
+
+pub fn cost_cell(u: &UsageTotals) -> String {
+    if u.responses == 0 || u.unpriced == u.responses {
+        return "–".into();
+    }
+    let mut cost = usd(u.reported_usd + u.estimated_usd);
+    if u.estimated_usd > 0.0 || u.unpriced > 0 {
+        cost.insert(0, '~');
+    }
+    cost
+}
+
+const STATS_KPI_ROWS: usize = 8;
+/// Popup column height with the full usage breakdown, including `unpriced`.
+pub const STATS_USAGE_DETAIL_HEIGHT: u16 = 1 + STATS_KPI_ROWS as u16 + 7;
+
+fn kpis(s: &crate::stats::Stats) -> [(&'static str, String); STATS_KPI_ROWS] {
     [
         ("calls", compact(s.calls)),
         ("read", compact(s.files_read)),
@@ -596,6 +641,8 @@ fn kpis(s: &crate::stats::Stats) -> [(&'static str, String); 6] {
         ("agent", s.agent_secs.map_or_else(|| "–".into(), |secs| fmt_span(chrono::Duration::seconds(secs)))),
         ("prompts", s.prompts.map_or_else(|| "–".into(), compact)),
         ("disk", s.disk.map_or_else(|| "–".into(), bytes)),
+        ("tokens", s.usage.as_ref().map_or_else(|| "–".into(), |u| compact_u64(u.tokens.total()))),
+        ("cost", s.usage.as_ref().map_or_else(|| "–".into(), cost_cell)),
     ]
 }
 
@@ -727,6 +774,23 @@ pub fn render_stats_column(f: &mut Frame, area: Rect, label: &str, stats: &crate
     for (name, value) in kpis(stats) {
         lines.push(Line::from(format!("{name:<8}{value:>11}")));
     }
+    if let Some(u) = &stats.usage
+        && u.responses > 0
+    {
+        for (name, value) in [
+            ("input", compact_u64(u.tokens.input)),
+            ("cache rd", compact_u64(u.tokens.cache_read)),
+            ("cache wr", compact_u64(u.tokens.cache_write)),
+            ("output", compact_u64(u.tokens.output)),
+            ("recorded", usd(u.reported_usd)),
+            ("est.", usd(u.estimated_usd)),
+        ] {
+            lines.push(Line::from(format!("{name:<8}{value:>11}")));
+        }
+        if u.unpriced > 0 {
+            lines.push(Line::from(format!("{:<8}{:>11}", "unpriced", compact(u.unpriced))));
+        }
+    }
     append_stats_chart(&mut lines, area, stats);
     f.render_widget(Paragraph::new(lines), area);
 }
@@ -749,6 +813,43 @@ mod tests {
         ] {
             assert_eq!(bytes(n), label);
         }
+    }
+
+    #[test]
+    fn compact_counts_promote_at_rounding_boundaries() {
+        for (n, label) in [
+            (9_999, "9999"),
+            (10_000, "10.0k"),
+            (999_949, "999.9k"),
+            (999_950, "1.0M"),
+            (999_950_000, "1.0B"),
+            (1_700_000_000, "1.7B"),
+            (999_949_999_999_999_999, "999.9P"),
+            (999_950_000_000_000_000, "1.0E"),
+            (u64::MAX, "18.4E"),
+        ] {
+            assert_eq!(compact_u64(n), label);
+        }
+    }
+
+    #[test]
+    fn cost_cell_marks_estimated_or_partial_totals() {
+        let mut u = UsageTotals { responses: 2, unpriced: 2, ..UsageTotals::default() };
+        assert_eq!(cost_cell(&UsageTotals::default()), "–");
+        assert_eq!(cost_cell(&u), "–");
+        u.reported_usd = 1.2;
+        u.unpriced = 1;
+        assert_eq!(cost_cell(&u), "~$1.20");
+        u.unpriced = 0;
+        assert_eq!(cost_cell(&u), "$1.20");
+        u.reported_usd = 1.0;
+        u.estimated_usd = 0.2;
+        assert_eq!(cost_cell(&u), "~$1.20");
+        u.reported_usd = 0.004;
+        u.estimated_usd = 0.0;
+        assert_eq!(cost_cell(&u), "<$0.01");
+        assert_eq!(usd(0.0), "$0");
+        assert_eq!(usd(1200.0), "$1.2k");
     }
 
     #[test]

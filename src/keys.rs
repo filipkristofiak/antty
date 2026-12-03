@@ -1052,15 +1052,19 @@ mod tests {
                 main,
             });
             if i == 0 {
-                app.model.record_usage(main, "response".into(), antty::model::Usage {
-                    at,
-                    time_evidence: TimeEvidence::Recorded,
-                    model: None,
-                    tokens: antty::model::Tokens { input: 10, output: 20, cache_read: 30, cache_write: 40 },
-                    cache_write_1h: 0,
-                    reported_usd: Some(1.2),
-                    cwd: None,
-                });
+                app.model.record_usage(
+                    main,
+                    "response".into(),
+                    antty::model::Usage {
+                        at,
+                        time_evidence: TimeEvidence::Recorded,
+                        model: None,
+                        tokens: antty::model::Tokens { input: 10, output: 20, cache_read: 30, cache_write: 40 },
+                        cache_write_1h: 0,
+                        reported_usd: Some(1.2),
+                        cwd: None,
+                    },
+                );
             }
             let count = if i == 5 { 0 } else { i + 1 };
             for _ in 0..count {

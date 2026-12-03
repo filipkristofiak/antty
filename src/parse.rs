@@ -582,22 +582,28 @@ fn ingest_assistant(model: &mut Model, who: ParticipantId, v: &Value, msg: &Valu
     let (entry_ts, time_evidence) = timestamp(entry_time(v).or(start_ms), || end_ms.unwrap_or_else(chrono::Utc::now));
     let u = &msg["usage"];
     if u.is_object() {
-        let key = v["id"].as_str().or_else(|| msg["responseId"].as_str())
+        let key = v["id"]
+            .as_str()
+            .or_else(|| msg["responseId"].as_str())
             .map_or_else(|| format!("at:{}", entry_ts.timestamp_millis()), str::to_owned);
-        model.record_usage(who, key, Usage {
-            at: entry_ts,
-            time_evidence,
-            model: msg["model"].as_str().map(str::to_owned),
-            tokens: Tokens {
-                input: u64_at(u, "input"),
-                output: u64_at(u, "output"),
-                cache_read: u64_at(u, "cacheRead"),
-                cache_write: u64_at(u, "cacheWrite"),
+        model.record_usage(
+            who,
+            key,
+            Usage {
+                at: entry_ts,
+                time_evidence,
+                model: msg["model"].as_str().map(str::to_owned),
+                tokens: Tokens {
+                    input: u64_at(u, "input"),
+                    output: u64_at(u, "output"),
+                    cache_read: u64_at(u, "cacheRead"),
+                    cache_write: u64_at(u, "cacheWrite"),
+                },
+                cache_write_1h: u64_at(&u["cttl"], "ephemeral1h"),
+                reported_usd: u.pointer("/cost/total").and_then(Value::as_f64),
+                cwd: recorded_cwd(&[msg, v]),
             },
-            cache_write_1h: u64_at(&u["cttl"], "ephemeral1h"),
-            reported_usd: u.pointer("/cost/total").and_then(Value::as_f64),
-            cwd: recorded_cwd(&[msg, v]),
-        });
+        );
     }
     let Some(content) = msg.get("content").and_then(|c| c.as_array()) else {
         return;

@@ -10,8 +10,8 @@ use antty::model::{Model, Ts};
 use antty::stats::{SessionEvents, Stats, Subject, compute, compute_all_with_session_events, subject_for};
 use antty::tree::Row;
 use antty::tui::{
-    Bar, SELECTED_BG, STATS_USAGE_DETAIL_HEIGHT, StatsView, append_stats_chart, ordered_bar_lines,
-    render_stats_column, stats_block, stats_grid,
+    Bar, SELECTED_BG, STATS_USAGE_DETAIL_HEIGHT, StatsView, append_stats_chart, ordered_bar_lines, render_stats_column,
+    stats_block, stats_grid,
 };
 
 use super::{AppRef, Mode};

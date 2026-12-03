@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use antty::sessions::Harness;
 use antty::timeline::Column;
 use antty::tui::{
-    CURSOR_BG, HIGHLIGHT_FG, SELECTED_BG, STATS_MIN_WIDTH, StatsView, bar_lines, bytes, compact, compact_u64, cost_cell,
-    fit_head, fmt_span, fold_glyph, render_stats_panel, sidebar_width, tree_width, truncate,
+    CURSOR_BG, HIGHLIGHT_FG, SELECTED_BG, STATS_MIN_WIDTH, StatsView, bar_lines, bytes, compact, compact_u64,
+    cost_cell, fit_head, fmt_span, fold_glyph, render_stats_panel, sidebar_width, tree_width, truncate,
 };
 use ratatui::Frame;
 use ratatui::style::{Color, Modifier, Style};

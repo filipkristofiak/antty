@@ -506,7 +506,11 @@ mod tests {
             main
         });
         let sub = model.get_or_create_participant(
-            &root.join("sub.jsonl"), ParticipantKind::Subagent, "sub".into(), Some(0), Some(main),
+            &root.join("sub.jsonl"),
+            ParticipantKind::Subagent,
+            "sub".into(),
+            Some(0),
+            Some(main),
         );
         let tokens = Tokens { input: 100, output: 20, cache_read: 300, cache_write: 0 };
         for (who, sec, name, reported_usd) in [
@@ -515,15 +519,19 @@ mod tests {
             (sub, 3, "mystery-model", None),
             (other, 2, "gpt-6.2-sol", Some(5.0)),
         ] {
-            model.record_usage(who, sec.to_string(), Usage {
-                at: time(sec),
-                time_evidence: TimeEvidence::Recorded,
-                model: Some(name.into()),
-                tokens,
-                cache_write_1h: 0,
-                reported_usd,
-                cwd: None,
-            });
+            model.record_usage(
+                who,
+                sec.to_string(),
+                Usage {
+                    at: time(sec),
+                    time_evidence: TimeEvidence::Recorded,
+                    model: Some(name.into()),
+                    tokens,
+                    cache_write_1h: 0,
+                    reported_usd,
+                    cwd: None,
+                },
+            );
         }
         let session = Subject::Session(0);
         let usage = compute(&model, &session, None).usage.unwrap();

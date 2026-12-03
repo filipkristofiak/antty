@@ -461,15 +461,19 @@ mod tests {
             (sub, "side", TimeEvidence::Recorded, Some(f.side.0.clone())),
             (main, "fallback", TimeEvidence::Fallback, None),
         ] {
-            m.record_usage(who, key.into(), Usage {
-                at: at(5),
-                time_evidence,
-                model: None,
-                tokens: Tokens { input: 5, ..Tokens::default() },
-                cache_write_1h: 0,
-                reported_usd: None,
-                cwd,
-            });
+            m.record_usage(
+                who,
+                key.into(),
+                Usage {
+                    at: at(5),
+                    time_evidence,
+                    model: None,
+                    tokens: Tokens { input: 5, ..Tokens::default() },
+                    cache_write_1h: 0,
+                    reported_usd: None,
+                    cwd,
+                },
+            );
         }
         let main = (main.0, "main".into());
         let side = (sub.0, "side".into());

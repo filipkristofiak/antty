@@ -235,15 +235,19 @@ mod tests {
                 cwd: None,
             },
         );
-        model.record_usage(Model::YOU, "r1".into(), Usage {
-            at: model.events[0].start,
-            time_evidence: crate::context::TimeEvidence::Recorded,
-            model: Some("gpt-6.2-sol".into()),
-            tokens: Tokens { input: 5, output: 12, ..Tokens::default() },
-            cache_write_1h: 0,
-            reported_usd: Some(0.01),
-            cwd: None,
-        });
+        model.record_usage(
+            Model::YOU,
+            "r1".into(),
+            Usage {
+                at: model.events[0].start,
+                time_evidence: crate::context::TimeEvidence::Recorded,
+                model: Some("gpt-6.2-sol".into()),
+                tokens: Tokens { input: 5, output: 12, ..Tokens::default() },
+                cache_write_1h: 0,
+                reported_usd: Some(0.01),
+                cwd: None,
+            },
+        );
         model.session_filter.insert(42);
         let sources = vec![TailSource {
             harness: Harness::Omp,

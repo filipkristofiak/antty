@@ -64,16 +64,12 @@ pub fn price(model: &str) -> Option<&'static Price> {
         "gpt-5.2" | "gpt-5.2-codex" | "gpt-5.3-codex" => &const { Price::new(1.75, 14.0, 0.175, 0.0) },
         "gpt-5.4" => &const { Price::new(2.5, 15.0, 0.25, 0.0) },
         "gpt-5.5" => &const { Price::new(5.0, 30.0, 0.5, 0.0) },
-        "gpt-6-sol" => {
-            &const { Price::new(2.0, 10.0, 0.2, 2.5).with_long(272_000, Rates::new(4.0, 15.0, 0.4, 5.0)) }
-        }
+        "gpt-6-sol" => &const { Price::new(2.0, 10.0, 0.2, 2.5).with_long(272_000, Rates::new(4.0, 15.0, 0.4, 5.0)) },
         "gpt-6.1-sol" => &const { Price::new(2.0, 10.0, 0.1, 2.5) },
         "gpt-6.1-terra" => {
             &const { Price::new(1.0, 5.0, 0.05, 1.25).with_long(272_000, Rates::new(2.0, 7.5, 0.1, 2.5)) }
         }
-        "gpt-6.2-sol" => {
-            &const { Price::new(2.0, 10.0, 0.1, 2.5).with_long(272_000, Rates::new(4.0, 15.0, 0.2, 5.0)) }
-        }
+        "gpt-6.2-sol" => &const { Price::new(2.0, 10.0, 0.1, 2.5).with_long(272_000, Rates::new(4.0, 15.0, 0.2, 5.0)) },
         "gpt-6.2-astra" => {
             &const { Price::new(8.0, 40.0, 0.4, 10.0).with_long(272_000, Rates::new(16.0, 60.0, 0.8, 20.0)) }
         }
@@ -101,7 +97,8 @@ pub fn estimate(u: &Usage) -> Option<f64> {
             + t.output as f64 * r.output
             + t.cache_read as f64 * r.cache_read
             + (t.cache_write - write_1h) as f64 * r.cache_write
-            + write_1h as f64 * 2.0 * r.input) / 1e6,
+            + write_1h as f64 * 2.0 * r.input)
+            / 1e6,
     )
 }
 

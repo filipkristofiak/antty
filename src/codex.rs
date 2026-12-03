@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::context::{ContentFacts, ContentState, TimeEvidence};
 use crate::model::{
-    EventDetail, Model, ParticipantId, ParticipantKind, Prompt, Scope, Session, Tokens, TouchKind, TouchSource,
-    Ts, Usage,
+    EventDetail, Model, ParticipantId, ParticipantKind, Prompt, Scope, Session, Tokens, TouchKind, TouchSource, Ts,
+    Usage,
 };
 use crate::parse::{
     TranscriptOp, entry_time, full_text, interval_evidence, locate, locating_cwd, mcp_label, parse_ts_ms,
@@ -362,8 +362,10 @@ fn ingest_token_count(model: &mut Model, who: ParticipantId, payload: &Value, (a
     let tokens = match (state.last_total, total) {
         (Some(prev), Some(next)) if prev == next => return,
         (Some(prev), Some(next))
-            if next.input >= prev.input && next.output >= prev.output
-                && next.cache_read >= prev.cache_read && next.cache_write >= prev.cache_write =>
+            if next.input >= prev.input
+                && next.output >= prev.output
+                && next.cache_read >= prev.cache_read
+                && next.cache_write >= prev.cache_write =>
         {
             Tokens {
                 input: next.input - prev.input,
@@ -677,12 +679,20 @@ mod tests {
     }
 
     fn usage_records() -> [Value; 6] {
-        let count = |input, cached, output| json!({
-            "input_tokens":input,"cached_input_tokens":cached,"output_tokens":output,"reasoning_output_tokens":3
-        });
-        let token_count = |sec, total, last| record(sec, "event_msg", json!({
-            "type":"token_count","info":{"total_token_usage":total,"last_token_usage":last}
-        }));
+        let count = |input, cached, output| {
+            json!({
+                "input_tokens":input,"cached_input_tokens":cached,"output_tokens":output,"reasoning_output_tokens":3
+            })
+        };
+        let token_count = |sec, total, last| {
+            record(
+                sec,
+                "event_msg",
+                json!({
+                    "type":"token_count","info":{"total_token_usage":total,"last_token_usage":last}
+                }),
+            )
+        };
         [
             record(0, "turn_context", json!({"model":"gpt-6.2-sol","cwd":"/checkout"})),
             token_count(1, count(1000, 800, 50), count(1000, 800, 50)),

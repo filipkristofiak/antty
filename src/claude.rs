@@ -211,22 +211,29 @@ fn ingest_assistant(model: &mut Model, who: ParticipantId, v: &Value, time: (Ts,
     let msg = &v["message"];
     let u = &msg["usage"];
     if u.is_object() && msg["model"] != "<synthetic>" {
-        let key = msg["id"].as_str().or_else(|| v["requestId"].as_str()).or_else(|| v["uuid"].as_str())
+        let key = msg["id"]
+            .as_str()
+            .or_else(|| v["requestId"].as_str())
+            .or_else(|| v["uuid"].as_str())
             .map_or_else(|| format!("at:{}", ts.timestamp_millis()), str::to_owned);
-        model.record_usage(who, key, Usage {
-            at: ts,
-            time_evidence,
-            model: msg["model"].as_str().map(str::to_owned),
-            tokens: Tokens {
-                input: u64_at(u, "input_tokens"),
-                output: u64_at(u, "output_tokens"),
-                cache_read: u64_at(u, "cache_read_input_tokens"),
-                cache_write: u64_at(u, "cache_creation_input_tokens"),
+        model.record_usage(
+            who,
+            key,
+            Usage {
+                at: ts,
+                time_evidence,
+                model: msg["model"].as_str().map(str::to_owned),
+                tokens: Tokens {
+                    input: u64_at(u, "input_tokens"),
+                    output: u64_at(u, "output_tokens"),
+                    cache_read: u64_at(u, "cache_read_input_tokens"),
+                    cache_write: u64_at(u, "cache_creation_input_tokens"),
+                },
+                cache_write_1h: u64_at(&u["cache_creation"], "ephemeral_1h_input_tokens"),
+                reported_usd: v.get("costUSD").and_then(Value::as_f64),
+                cwd: recorded_cwd(&[v]),
             },
-            cache_write_1h: u64_at(&u["cache_creation"], "ephemeral_1h_input_tokens"),
-            reported_usd: v.get("costUSD").and_then(Value::as_f64),
-            cwd: recorded_cwd(&[v]),
-        });
+        );
     }
     let Some(blocks) = content_blocks(v) else { return };
     for block in blocks {
@@ -487,10 +494,14 @@ mod tests {
             }
             ingest(&mut model, who, &chunk);
         }
-        ingest(&mut model, who, &json!({
-            "type":"assistant","timestamp":"2026-01-01T00:00:03Z","requestId":"req_1",
-            "message":{"id":"msg_error","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}
-        }));
+        ingest(
+            &mut model,
+            who,
+            &json!({
+                "type":"assistant","timestamp":"2026-01-01T00:00:03Z","requestId":"req_1",
+                "message":{"id":"msg_error","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}
+            }),
+        );
         assert_eq!(model.usage.len(), 1);
         let u = &model.usage[&(who.0, "msg_A".into())];
         assert_eq!(u.tokens, Tokens { input: 10, output: 159, cache_read: 100, cache_write: 0 });

@@ -1273,6 +1273,7 @@ mod tests {
         app.ui.file_review = Some(ui::file_review::FileReview {
             origin: NodeKey::Other("help".into()), rel: "x".into(), kind: antty::context::PathKind::Regular,
             target: None, head: None, opened_head: None, recorded: Default::default(), pages: vec![ui::file_review::Page::Actions { selected: 0 }],
+            parked: Default::default(), active: None,
         });
         for (mode, tab, title) in [
             (Mode::Stats, HelpTab::Keys, "Stats"),
@@ -3164,10 +3165,11 @@ mod tests {
         let shown = screen(&app);
         let strip = format!("Recorded  {}", ui::history::hms(ts(2)));
         for text in ["Compare file · main.rs", "FILES › repo", strip.as_str(), "Recorded changes · 1 other record · 0 reads",
-            "Uncommitted changes · HEAD → work now", "What changed this exact path in history from HEAD?", "Enter open · q back to FILES · ? help"] {
+            "Uncommitted changes · HEAD → work now", "What changed this exact path in history from HEAD?", "Enter open · q back to FILES · 1/2/3 answer · ? help"] {
             assert!(shown.contains(text), "{text}: {shown}");
         }
         assert!(!shown.contains("Zoom (+/-)"), "timeline hints don't advertise keys the review owns: {shown}");
+        assert!(shown.contains(" 1 Recorded · 1 change ") && shown.contains(" 2 Disk vs HEAD · not read "), "the answer line reads nothing: {shown}");
         app.handle_key(key(KeyCode::Enter));
         let shown = screen_at(&app, 140);
         let named = format!("▲ {} write", ui::history::hms(ts(2)));
@@ -3346,6 +3348,60 @@ mod tests {
         app.model.clear_participant_data(Model::YOU);
         app.rebuild();
         assert_eq!(strip_line(&app), opened, "a frozen strip loses nothing");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn file_review_answers_switch_keeping_their_place_and_read_once() {
+        use antty::compare::{FileStatus, PairContent};
+        use antty::context::{ContentState, Oid};
+        use antty::git::{FileEndpoint, FilePair, GitAnswer, GitRequest};
+        use std::sync::Arc;
+        let (mut app, base) = context_app("file-review-answers");
+        review_write(&mut app, "main.rs", 100, "edit-a", "@@ -1 +1 @@\n-x\n+a\n");
+        app.rebuild();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.git_tx = Some(tx);
+        select_file(&mut app, "main.rs");
+        app.handle_key(key(KeyCode::Char('d')));
+        let GitRequest::FileHead { .. } = rx.try_recv().unwrap() else { panic!("HEAD read") };
+        let patch_scroll = |app: &App| match app.ui.file_review.as_ref().and_then(|r| r.pages.last()) {
+            Some(ui::file_review::Page::Patch(patch)) => Some(patch.scroll),
+            _ => None,
+        };
+        // 1 opens Recorded; its newest record's patch, scrolled.
+        app.handle_key(key(KeyCode::Char('1')));
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(patch_scroll(&app), Some(1));
+        // 2 reads HEAD → work once; its reply lands while Recorded is back on screen.
+        app.handle_key(key(KeyCode::Char('2')));
+        let GitRequest::InspectFile { request_id, .. } = rx.try_recv().unwrap() else { panic!("disk read") };
+        assert!(screen_at(&app, 140).contains("[2 Disk vs HEAD · reading…]"), "{}", screen_at(&app, 140));
+        app.handle_key(key(KeyCode::Char('1')));
+        assert_eq!(patch_scroll(&app), Some(1), "the patch is where it was left");
+        let text = Arc::new(ContentState::Text("x\n".into()));
+        let pair = FilePair {
+            rel: "main.rs".into(),
+            endpoints: [FileEndpoint::Head(HeadState::Detached(Oid::parse(&"a".repeat(40)).unwrap())), FileEndpoint::Work { captured_at: ts(9) }],
+            entries: [None, None],
+            status: FileStatus::Identical,
+            content: PairContent { sides: [text.clone(), text], patch: None, patch_note: "" },
+        };
+        assert!(app.handle_git_result(request_id, Ok(GitAnswer::FilePair(Arc::new(pair)))), "a parked answer takes its reply");
+        let shown = screen_at(&app, 140);
+        assert!(shown.contains("[1 Recorded › ") && shown.contains(" 2 Disk vs HEAD · same "), "{shown}");
+        app.handle_key(key(KeyCode::Char('2')));
+        assert!(screen(&app).contains("No difference from HEAD"), "{}", screen(&app));
+        assert!(rx.try_recv().is_err(), "switching back never re-reads");
+        // q closes the answer; its number then opens it afresh.
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(review_page(&app), "actions");
+        app.handle_key(key(KeyCode::Char('2')));
+        assert!(matches!(rx.try_recv(), Ok(GitRequest::InspectFile { .. })), "a closed answer reads again");
+        app.handle_key(key(KeyCode::Char('1')));
+        assert_eq!(patch_scroll(&app), Some(1), "Recorded kept its place through all of it");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

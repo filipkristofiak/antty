@@ -52,6 +52,8 @@ impl App {
             opened_head: None,
             recorded: Recorded::default(),
             pages: Vec::new(),
+            parked: Default::default(),
+            active: None,
         };
         let choices = match single {
             Some(root) => vec![CheckoutChoice { root, evidence: Vec::new() }],
@@ -151,7 +153,7 @@ impl App {
             *selected = None;
             lost = true;
         };
-        for page in &mut file.pages {
+        for page in file.pages.iter_mut().chain(file.parked.iter_mut().flatten()) {
             match page {
                 Page::Recorded { cursor, selected } => {
                     match selected.as_ref().map(|key| recorded.find(key).and_then(|pos| recorded.group_of(pos))) {
@@ -192,7 +194,7 @@ impl App {
 
     pub(super) fn is_file_review_reply(&self, id: u64) -> bool {
         self.ui.file_review.as_ref().is_some_and(|file| {
-            file.head == Some(HeadFact::Pending(id)) || file.pages.iter().any(|page| page.awaits(id))
+            file.head == Some(HeadFact::Pending(id)) || file.all_pages().any(|page| page.awaits(id))
         })
     }
 
@@ -212,7 +214,8 @@ impl App {
             file.head = Some(HeadFact::Known(head));
             return true;
         }
-        let Some(page) = file.pages.iter_mut().find(|page| page.awaits(id)) else { return false };
+        // An answer not on screen still takes its reply, so switching back shows it.
+        let Some(page) = file.pages.iter_mut().chain(file.parked.iter_mut().flatten()).find(|page| page.awaits(id)) else { return false };
         let mut parents = None;
         let mut fresh_head = None;
         match page {
@@ -274,7 +277,7 @@ impl App {
                 Some(HeadFact::Known(Ok(head))) => Some(head),
                 _ => None,
             };
-            file.pages.iter().rev().find_map(|page| match page {
+            file.all_pages().find_map(|page| match page {
                 Page::Commits(list) => list.commits.iter().find(|c| c.oid == commit).map(|c| review::commit_context(list, source, c, header)),
                 _ => None,
             })
@@ -287,12 +290,12 @@ impl App {
             }
             _ => {
                 let Some(file) = self.ui.file_review.as_mut() else { return };
-                let found = file.pages.iter().rev().find_map(|page| match page {
+                let found = file.all_pages().find_map(|page| match page {
                     Page::Commits(list) => list.commits.iter().find(|c| c.oid == commit).cloned(),
                     _ => None,
                 });
                 if let Some(commit) = found {
-                    file.pages.push(Page::Parents { commit, parents, selected: 0 });
+                    file.push(2, Page::Parents { commit, parents, selected: 0 });
                 }
             }
         }
@@ -315,9 +318,11 @@ impl App {
             Ok(id) => (Some(id), None),
             Err(why) => (None, Some(Err(why))),
         };
+        // HEAD → work is the second answer; a commit's change belongs to Commits.
+        let lens = if source == FilePairSource::HeadWork { 1 } else { 2 };
         let page = PairPage { source, context, pending, result, cursor: PairCursor::new(1) };
         if let Some(file) = self.ui.file_review.as_mut() {
-            file.pages.push(Page::Pair(page));
+            file.push(lens, Page::Pair(page));
         }
     }
 
@@ -345,8 +350,57 @@ impl App {
             Err(why) => list.error = Some(why),
         }
         if let Some(file) = self.ui.file_review.as_mut() {
-            file.pages.push(Page::Commits(list));
+            file.push(2, Page::Commits(list));
         }
+    }
+
+    /// Opens answer `lens` afresh from its first page, reading Git or the disk if it needs to;
+    /// whatever it held before is dropped. The answer on screen is parked as it was.
+    fn open_answer(&mut self, lens: usize) {
+        let Some(file) = self.ui.file_review.as_mut() else { return };
+        let Some(menu) = file.menu_at() else { return };
+        if let Some(why) = review::action_rows(file).swap_remove(lens).disabled {
+            self.ui.flash = Some(why.into());
+            return;
+        }
+        if let Some(active) = file.active.take() {
+            file.parked[active] = file.pages.split_off(menu + 1);
+        }
+        file.parked[lens].clear();
+        file.active = Some(lens);
+        if let Some(Page::Actions { selected }) = file.pages.get_mut(menu) {
+            *selected = lens;
+        }
+        match lens {
+            0 => {
+                let selected = file.recorded.lead(0).cloned();
+                file.pages.push(Page::Recorded { cursor: 0, selected });
+            }
+            1 => self.request_file_pair(FilePairSource::HeadWork, Some(review::HEAD_WORK_SCOPE.into())),
+            _ => self.open_file_history(),
+        }
+    }
+
+    /// `1`/`2`/`3`: shows an answer exactly where it was left, opening it the first time. Never
+    /// re-reads: an answer already read keeps its result and its time.
+    fn switch_answer(&mut self, lens: usize) {
+        let Some(file) = self.ui.file_review.as_mut() else { return };
+        let Some(menu) = file.menu_at() else { return };
+        if file.active == Some(lens) {
+            return;
+        }
+        if file.parked[lens].is_empty() {
+            return self.open_answer(lens);
+        }
+        if let Some(active) = file.active.take() {
+            file.parked[active] = file.pages.split_off(menu + 1);
+        }
+        file.active = Some(lens);
+        if let Some(Page::Actions { selected }) = file.pages.get_mut(menu) {
+            *selected = lens;
+        }
+        let parked = std::mem::take(&mut file.parked[lens]);
+        file.pages.extend(parked);
     }
 
     fn open_recorded_patch(&mut self, i: usize) {
@@ -377,16 +431,27 @@ impl App {
             KeyCode::Char('q') | KeyCode::Esc => {
                 // Popping a page drops whatever reply it was waiting for.
                 file.pages.pop();
-                // Back at the checkout choice: nothing is chosen, so no header may name one.
-                if matches!(file.pages.last(), Some(Page::Checkouts { .. })) {
-                    file.target = None;
-                    file.head = None;
-                    file.opened_head = None;
-                    file.recorded = Recorded::default();
+                match file.pages.last() {
+                    // An answer backed out of its first page is closed; Enter or its number reopens it.
+                    Some(Page::Actions { .. }) => file.active = None,
+                    // Back at the checkout choice: nothing is chosen, so no header may name one.
+                    Some(Page::Checkouts { .. }) => {
+                        file.target = None;
+                        file.head = None;
+                        file.opened_head = None;
+                        file.recorded = Recorded::default();
+                        file.parked = Default::default();
+                        file.active = None;
+                    }
+                    _ => {}
                 }
                 if file.pages.is_empty() {
                     self.close_file_review();
                 }
+                return false;
+            }
+            KeyCode::Char(digit @ '1'..='3') if file.target.is_some() => {
+                self.switch_answer(usize::from(digit as u8 - b'1'));
                 return false;
             }
             KeyCode::Char('?') => {
@@ -415,20 +480,9 @@ impl App {
                     *selected = navigate(key, *selected, 2, list_page);
                     return false;
                 }
+                // Enter opens afresh, so it also re-reads an answer already read.
                 let choice = *selected;
-                let row = review::action_rows(file).swap_remove(choice);
-                if let Some(why) = row.disabled {
-                    self.ui.flash = Some(why.into());
-                    return false;
-                }
-                match choice {
-                    0 => {
-                        let selected = file.recorded.lead(0).cloned();
-                        file.pages.push(Page::Recorded { cursor: 0, selected });
-                    }
-                    1 => self.request_file_pair(FilePairSource::HeadWork, Some(review::HEAD_WORK_SCOPE.into())),
-                    _ => self.open_file_history(),
-                }
+                self.open_answer(choice);
             }
             Some(Page::Recorded { cursor, selected }) => {
                 if !enter {

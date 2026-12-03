@@ -297,7 +297,8 @@ impl Page {
 }
 
 /// The open review: the typed leaf it started from and a stack of pages, each keeping its own
-/// selection so `q` returns to exactly the previous choice.
+/// selection so `q` returns to exactly the previous choice. After the menu, `pages` holds the
+/// active answer's pages; the other answers wait in `parked` exactly as they were left.
 pub struct FileReview {
     pub origin: NodeKey,
     pub rel: PathBuf,
@@ -309,6 +310,35 @@ pub struct FileReview {
     pub opened_head: Option<HeadState>,
     pub recorded: Recorded,
     pub pages: Vec<Page>,
+    /// Pages of the answers not on screen, by answer: recorded, disk vs HEAD, commits.
+    pub parked: [Vec<Page>; 3],
+    /// The answer whose pages follow the menu in `pages`.
+    pub active: Option<usize>,
+}
+
+impl FileReview {
+    /// Where the menu sits in `pages`, once a checkout is chosen.
+    pub fn menu_at(&self) -> Option<usize> {
+        self.pages.iter().position(|page| matches!(page, Page::Actions { .. }))
+    }
+
+    /// An answer's pages as they stand: on screen after the menu, or parked.
+    pub fn answer(&self, lens: usize) -> &[Page] {
+        match self.menu_at() {
+            Some(menu) if self.active == Some(lens) => &self.pages[menu + 1..],
+            _ => &self.parked[lens],
+        }
+    }
+
+    /// Adds `page` to answer `lens`, on screen or parked: a reply may land in either.
+    pub fn push(&mut self, lens: usize, page: Page) {
+        if self.active == Some(lens) { self.pages.push(page) } else { self.parked[lens].push(page) }
+    }
+
+    /// Every page, on screen or parked.
+    pub fn all_pages(&self) -> impl Iterator<Item = &Page> {
+        self.pages.iter().chain(self.parked.iter().flatten())
+    }
 }
 
 pub struct ActionRow {
@@ -626,28 +656,109 @@ fn crumbs(app: &AppRef, review: &FileReview) -> Vec<String> {
         None => crumbs.push("choose checkout".into()),
         Some(target) => crumbs.push(root_label(app, target.root)),
     }
-    let last = review.pages.len().saturating_sub(1);
-    for (i, page) in review.pages.iter().enumerate() {
-        match page {
-            Page::Checkouts { .. } => {}
-            Page::Actions { .. } if i == last => crumbs.push("What to compare".into()),
-            Page::Actions { .. } => {}
-            Page::Recorded { .. } => crumbs.push("Recorded changes".into()),
-            Page::Call { lead, .. } => crumbs.push(match (call_group(&review.recorded, lead), lead) {
-                (Some(group), ObsKey::Transcript { call: Some(call), .. }) => format!("{} ({} records)", safe(call), group.len()),
-                _ => "tool call".into(),
-            }),
-            Page::Patch(patch) => crumbs.push(patch.crumb.clone()),
-            Page::Commits(_) => crumbs.push("Commits".into()),
-            Page::Parents { commit, .. } => crumbs.push(format!("{} parents", short(&commit.oid))),
-            Page::Pair(pair) => crumbs.push(match &pair.source {
-                FilePairSource::HeadWork => "HEAD → captured work".into(),
-                FilePairSource::Commit { commit, parent: Some(parent) } => format!("{} → {}", short(parent), short(commit)),
-                FilePairSource::Commit { commit, parent: None } => format!("root {}", short(commit)),
-            }),
-        }
+    if matches!(review.pages.last(), Some(Page::Actions { .. })) {
+        crumbs.push("What to compare".into());
     }
+    crumbs.extend(review.pages.iter().filter_map(|page| page_crumb(review, page)));
     crumbs
+}
+
+/// What one page shows, as a crumb; the checkout choice and the menu are named elsewhere.
+fn page_crumb(review: &FileReview, page: &Page) -> Option<String> {
+    Some(match page {
+        Page::Checkouts { .. } | Page::Actions { .. } => return None,
+        Page::Recorded { .. } => "Recorded changes".into(),
+        Page::Call { lead, .. } => match (call_group(&review.recorded, lead), lead) {
+            (Some(group), ObsKey::Transcript { call: Some(call), .. }) => format!("{} ({} records)", safe(call), group.len()),
+            _ => "tool call".into(),
+        },
+        Page::Patch(patch) => patch.crumb.clone(),
+        Page::Commits(_) => "Commits".into(),
+        Page::Parents { commit, .. } => format!("{} parents", short(&commit.oid)),
+        Page::Pair(pair) => match &pair.source {
+            FilePairSource::HeadWork => "HEAD → captured work".into(),
+            FilePairSource::Commit { commit, parent: Some(parent) } => format!("{} → {}", short(parent), short(commit)),
+            FilePairSource::Commit { commit, parent: None } => format!("root {}", short(commit)),
+        },
+    })
+}
+
+/// The three answers by number, full and short.
+const ANSWERS: [(&str, &str); 3] = [("Recorded", "Rec"), ("Disk vs HEAD", "Disk"), ("Commits", "Git")];
+
+/// Where answer `lens` stands: where it was left (`› 10:14:00 write`), its verdict once read
+/// (`same 11:59`), or `not read`; never a read of its own.
+fn answer_state(review: &FileReview, rows: &[ActionRow], lens: usize) -> String {
+    if rows[lens].disabled.is_some() {
+        return "n/a".into();
+    }
+    let pages = review.answer(lens);
+    if let [_, .., last] = pages {
+        return format!("› {}", page_crumb(review, last).unwrap_or_default());
+    }
+    let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+    match (lens, pages.first()) {
+        (0, _) if review.recorded.writes.is_empty() => if review.recorded.reads.is_empty() { "none".into() } else { "reads only".into() },
+        (0, _) => plural(review.recorded.groups.len(), "change"),
+        (_, None) => "not read".into(),
+        (_, Some(Page::Pair(pair))) => match &pair.result {
+            None => "reading…".into(),
+            Some(Err(_)) => "failed".into(),
+            Some(Ok(found)) => {
+                let verdict = match &found.status {
+                    FileStatus::Identical => "same",
+                    FileStatus::Changed(_) => "changed",
+                    FileStatus::Added => "added",
+                    FileStatus::Deleted => "deleted",
+                    FileStatus::AbsentBoth => "absent at both",
+                    FileStatus::Directories => "directory",
+                    FileStatus::OutsideCapture(_) => "not captured",
+                };
+                match &found.endpoints[1] {
+                    FileEndpoint::Work { captured_at } => format!("{verdict} {}", captured_at.with_timezone(&chrono::Local).format("%H:%M")),
+                    _ => verdict.into(),
+                }
+            }
+        },
+        (_, Some(Page::Commits(list))) => match (&list.error, list.pending) {
+            (Some(_), _) => "failed".into(),
+            (None, Some(_)) if list.commits.is_empty() => "reading…".into(),
+            _ if list.commits.is_empty() && !list.has_more => "none".into(),
+            _ => format!("{}{}", plural(list.commits.len(), "commit"), if list.has_more { "+" } else { "" }),
+        },
+        _ => String::new(),
+    }
+}
+
+/// `[1 Recorded › 10:14:00 write]  2 Disk vs HEAD · same 11:59  3 Commits · not read`: every
+/// answer, the active one bracketed and highlighted. Narrow, labels shorten, then states go.
+fn answer_line(review: &FileReview, width: usize) -> Line<'static> {
+    use unicode_width::UnicodeWidthStr;
+    let rows = action_rows(review);
+    let states: Vec<String> = (0..3).map(|lens| answer_state(review, &rows, lens)).collect();
+    let entries = |short: bool, stated: bool| -> Vec<String> {
+        (0..3).map(|lens| {
+            let label = if short { ANSWERS[lens].1 } else { ANSWERS[lens].0 };
+            let state = &states[lens];
+            let text = match (stated || review.active == Some(lens), state.starts_with('›')) {
+                (false, _) => format!("{} {label}", lens + 1),
+                (true, true) => format!("{} {label} {state}", lens + 1),
+                (true, false) => format!("{} {label} · {state}", lens + 1),
+            };
+            if review.active == Some(lens) { format!("[{text}]") } else { format!(" {text} ") }
+        }).collect()
+    };
+    let fits = |entries: &[String]| entries.iter().map(|e| e.width()).sum::<usize>() + 2 * (entries.len() - 1) <= width;
+    let chosen = [(false, true), (true, true), (true, false)].into_iter().map(|(short, stated)| entries(short, stated))
+        .find(|candidate| fits(candidate)).unwrap_or_else(|| entries(true, false));
+    let mut spans = Vec::with_capacity(5);
+    for (lens, entry) in chosen.into_iter().enumerate() {
+        if lens > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(if review.active == Some(lens) { Span::styled(entry, selection()) } else { Span::raw(entry) });
+    }
+    Line::from(spans)
 }
 
 /// The breadcrumb, dropping leading crumbs (never the last two) until it fits.
@@ -987,6 +1098,11 @@ fn footer(review: &FileReview, page: &Page, width: usize) -> String {
         all.push((&back, true));
     }
     all.push(("? help", true));
+    // Answers switch from every page once a checkout is chosen; narrow, they go before j/k.
+    if review.target.is_some() {
+        let at = all.iter().position(|(key, _)| *key == "j/k scroll").map_or(all.len() - 1, |i| i + 1);
+        all.insert(at, ("1/2/3 answer", false));
+    }
     if !reader && !matches!(page, Page::Recorded { selected: None, .. } | Page::Call { selected: None, .. }) {
         all.push(("j/k move", false));
     }
@@ -1082,7 +1198,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             strip(&marks, review.recorded.range(app.model), STRIP_LABEL, marked.map(|i| event_crumb(app.model, i)), None, faded, width)
         }
     };
-    let [trail, fact, activity, _, heading, body] = Layout::vertical([
+    let [trail, fact, activity, answers, heading, body] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(u16::from(anchored)),
         Constraint::Length(strip.len() as u16),
@@ -1096,6 +1212,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         f.render_widget(Paragraph::new(paint(&ellipsis(&facts, width), Style::default())), fact);
     }
     f.render_widget(Paragraph::new(strip), activity);
+    if anchored {
+        f.render_widget(Paragraph::new(answer_line(review, width)), answers);
+    }
     let message = |f: &mut Frame, text: String| f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), body);
     let recorded = &review.recorded;
     match page {
@@ -1119,15 +1238,16 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             list(f, body, &rows, Some(*selected), &paint);
         }
         Page::Actions { selected } => {
-            f.render_widget(Paragraph::new(ellipsis("Each answers its own question; they need not agree", width)), heading);
+            // The answer line heads the menu; the list takes the heading's row too.
+            let area = Rect { y: heading.y, height: heading.height + body.height, ..body };
             let view = view_label(app);
             let rows: Vec<_> = action_rows(review).into_iter().enumerate().map(|(i, row)| match row.disabled {
-                Some(why) => ListRow { text: format!("{} — unavailable", row.label), note: Some(why.to_owned()), enabled: false, plain: false },
+                Some(why) => ListRow { text: format!("{} {} — unavailable", i + 1, row.label), note: Some(why.to_owned()), enabled: false, plain: false },
                 // Each lens's question stays readable unselected: it is what the choice turns on.
-                None if i == 0 => ListRow { text: row.label, note: Some(format!("{} In view: {view}", row.source)), enabled: true, plain: true },
-                None => ListRow { text: row.label, note: Some(row.source), enabled: true, plain: true },
+                None if i == 0 => ListRow { text: format!("1 {}", row.label), note: Some(format!("{} In view: {view}", row.source)), enabled: true, plain: true },
+                None => ListRow { text: format!("{} {}", i + 1, row.label), note: Some(row.source), enabled: true, plain: true },
             }).collect();
-            list(f, body, &rows, Some(*selected), &paint);
+            list(f, area, &rows, Some(*selected), &paint);
         }
         Page::Recorded { cursor, selected } => {
             // The legend dates the list; each row carries its month and day when it spans days.

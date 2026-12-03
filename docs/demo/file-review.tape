@@ -92,40 +92,41 @@ Wait+Screen@20s /\+main-edited/
 Wait+Screen@20s /omp session Extract auth/
 Wait+Screen@20s /tool call w-main/
 Sleep 3.4s
-Type "q"
-Sleep 500ms
-Type "q"
-Sleep 500ms
 
-# 3. Uncommitted: HEAD against one dated read of just this path; not live.
+# 3. Switch answers without losing the patch: 2 is the disk against HEAD, 1 is the patch again.
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '3/5  HEAD → captured work  ·  the answer first, recorded edits beside it, not instead of it'`
+Type@1ms `set-option -g 'status-format[0]' '3/5  2 switches to disk vs HEAD  ·  the answer first, recorded edits beside it'`
 Enter
 Sleep 300ms
 Show
-Type "j"
-Sleep 600ms
-Enter
+Type "2"
 Wait+Screen@20s /No difference from HEAD in the file read at/
 Wait+Screen@20s /Recorded edits \(all sessions\): 2 tool calls · 2 watcher changes/
-Wait+Screen@20s /not live/
-Sleep 3s
-Type "q"
-Sleep 500ms
-
-# 4. Commits reachable from this checkout's HEAD that change this exact path.
+Wait+Screen@20s /\[2 Disk vs HEAD · same/
+Sleep 3.4s
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '4/5  Only commits reachable from HEAD  ·  exact path  ·  branch tips are refs, not authors'`
+Type@1ms `set-option -g 'status-format[0]' '3/5  1 returns to the patch where it was left  ·  the line under the strip shows every answer'`
 Enter
 Sleep 300ms
 Show
-Type "j"
-Sleep 600ms
+Type "1"
+Wait+Screen@20s /\[1 Recorded › 10:14:00 write\]/
+Wait+Screen@20s /\+main-edited/
+Sleep 3.2s
+
+# 4. Commits reachable from this checkout's HEAD that change this exact path, as a third answer.
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '4/5  3 opens commits reachable from HEAD  ·  exact path  ·  branch tips are refs, not authors'`
 Enter
+Sleep 300ms
+Show
+Type "3"
 Wait+Screen@20s /reachable from HEAD main/
 Wait+Screen@20s /tips of local branches: side, main/
 Sleep 3s
@@ -134,6 +135,17 @@ Wait+Screen@20s /before root commit/
 Wait+Screen@20s /\+main-baseline/
 Wait+Screen@20s /Subject: A: auth in src · committed 2026-01-01/
 Sleep 3s
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '4/5  Each answer keeps its place  ·  disk read once, at the time shown'`
+Enter
+Sleep 300ms
+Show
+Type "1"
+Wait+Screen@20s /3 Commits › root [0-9a-f]{7}/
+Wait+Screen@20s /\+main-edited/
+Sleep 3.2s
 Type@350ms "qqqq"
 Wait+Screen@20s /Compare file \(d\)/
 Hide

@@ -338,6 +338,7 @@ worktrees.
 | --- | --- |
 | `d (file row)` | compare one file without typing revisions: recorded changes, uncommitted HEAD → work now, commits from this checkout's HEAD (or pinned/recorded HEAD) |
 | `Enter/q (Compare file)` | inspect the selected list item / back one level; recorded patch: w wrap, D delta; Git result: also Tab patch/text, h/l side |
+| `1/2/3 (Compare file)` | switch answers: recorded changes, disk vs HEAD, commits; each keeps its place, and Git or the disk is read only when an answer first opens |
 | `strip (Compare file)` | the file's recorded activity in that checkout, in branch lane colours: ▲ selected · █ edit · ○ author unknown · ░ checkout switching · r read, counted only · + several records; dim on Git pages, gone there below 113 columns; Frozen while a patch is open, new records counted first in its legend |
 | `:compare <A> <B>` | pinned drift in the target checkout; each side ref:<revision> or work (bounded capture) |
 | `Enter (Compare)` | inspect both typed variants and the immutable patch; h/l side, Tab text/patch, w wrap, D delta |
@@ -365,6 +366,17 @@ always what the current view admits, and the review names it (`In view: all sess
 session, `:scope` and kept actions such as `actions write,fs (F)`), so a record missing here is
 not a record that never happened. Reads are counted and marked `r` on the strip but are not
 listed: they show activity, not a change.
+
+The three choices are numbered answers, and `1`, `2` and `3` switch between them from any page:
+each keeps its place — an open patch at its scroll, a chosen commit's change — so a recorded
+write can be checked against the disk or a commit and then picked up again. A line under the
+strip names every answer and where it stands:
+`[1 Recorded › 10:14:00 write]  2 Disk vs HEAD · same 11:59  3 Commits · not read`; the
+bracketed one is on screen, and narrow terminals shorten it to `Rec`, `Disk` and `Git`. Git and
+the disk are read only when an answer first opens; switching back shows that read, with its
+time, and never reads again. `q` backs out within the answer on screen; from its first page it
+returns to the menu and closes that answer, so its number or Enter opens it afresh. A Git reply
+for an answer not on screen still lands in it.
 
 The top of every Compare file page says where you are. The breadcrumb
 (`FILES › repo › Recorded changes › 10:14:00 write`) shows the path through the pages, and the
@@ -414,7 +426,7 @@ dim `›`; `w` wraps long lines instead. When the footer is too narrow for every
 and `?` and drops the least needed keys first. With `NO_COLOR` set, `D` runs `delta` without
 colour, keeping the `+`/`-` markers.
 
-![Animated antty walkthrough: select auth.rs, press d, choose the checkout, read the checkout and HEAD header and the file's activity strip, open a dated recorded edit with its session and tool call, compare HEAD with one read of the file, and inspect the root commit in HEAD's history](demo/file-review.gif)
+![Animated antty walkthrough: select auth.rs, press d, choose the checkout, read the checkout and HEAD header and the file's activity strip, open a dated recorded edit with its session and tool call, press 2 to compare HEAD with one read of the file and 1 to return to the same patch, press 3 to inspect the root commit in HEAD's history, then 1 again](demo/file-review.gif)
 
 [Open the animation at full size](demo/file-review.gif) · [VHS source](demo/file-review.tape)
 

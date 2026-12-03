@@ -127,6 +127,8 @@ pub(crate) fn capture_bytes(root: &Path, rel: &Path, gitlink: bool, limit: u64) 
         Ok(stat) => stat,
         Err(err) => return CapturedBytes::stat_failure(err),
     };
+    // `st_mode` is u16 on macOS and u32 on Linux.
+    #[allow(clippy::useless_conversion)]
     let mode = u32::from(stat.st_mode);
     let kind = match stat.st_mode & libc::S_IFMT {
         libc::S_IFDIR if gitlink => PathKind::Gitlink,

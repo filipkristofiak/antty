@@ -667,7 +667,7 @@ pub(crate) fn push_shell(model: &mut Model, call: ShellCall<'_>) {
     let operation = call.operation;
     let who = operation.who;
     let mut located = false;
-    if let (Some(id), Some(outcome)) = (operation.id, call.outcome.clone()) {
+    if let (Some(id), Some(outcome)) = (operation.id, call.outcome) {
         let operand = match &call.command {
             ShellCommand::Text(script) => text_operand(script).map(Cow::Owned),
             ShellCommand::Argv { argv, .. } => argv_operand(argv),

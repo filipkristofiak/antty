@@ -142,7 +142,7 @@ The recorded file text is not verified as the bytes the interpreter loaded, and 
 do not mean nothing changed. Any action filter hides script runs; Detail's title says so. In
 history, a run appears once its call finished.
 
-![Animated antty walkthrough: search for scripts/gen.py and open Detail, select the first script run to see its last recorded revision, command, completed outcome and the out/report.txt change attributed to the call, select the retry to see its own revision and a failed attempt with unknown effects, select the run after a heredoc rewrite to see the revision stay unknown, then open out/report.txt and see it link back to the script call](demo/script-runs.gif)
+![Animated antty walkthrough: search for scripts/gen.py and open Detail, where each script run shows its outcome beside the writes; select the first run to see its last recorded revision, completed outcome and the out/report.txt change attributed to the call; select the retry to see its own revision and a failed attempt with unknown effects; select the run after a heredoc rewrite to see the revision stay unknown; open the session row to see every run with its outcome and script; then open out/report.txt and see it link back to the script call](demo/script-runs.gif)
 
 [Open the animation at full size](demo/script-runs.gif) · [VHS source](demo/script-runs.tape)
 

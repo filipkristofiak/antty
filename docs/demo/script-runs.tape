@@ -33,7 +33,7 @@ Type@1ms `unset TMUX; D=$(mktemp -d "${TMPDIR:-/tmp}/antty-script-demo.XXXXXX") 
 Enter
 Type@1ms `test -x "$PWD/target/release/antty" && ANTTY_SCRIPT_RUN_DIR="$D" rustup run stable cargo test --locked --test script_runs script_run_demo_fixture -- --ignored --exact || exit 1`
 Enter
-Type@1ms `caption='1/5  /gen.py finds the script  ·  Enter: its runs sit beside its writes in Detail'; t new-session -d -s demo "$PWD/target/release/antty" --project "$D/repo" --omp-dir "$D/omp" --claude-dir "$D/claude" --codex-dir "$D/codex" --state-dir "$D/state" --no-watch \; set-option -g status-style 'fg=#cdd6f4,bg=#313244' \; set-option -g 'status-format[0]' "$caption" && t attach-session -t demo || exit 1`
+Type@1ms `caption='1/6  /gen.py finds the script  ·  Enter: each run sits beside the writes, with its outcome'; t new-session -d -s demo "$PWD/target/release/antty" --project "$D/repo" --omp-dir "$D/omp" --claude-dir "$D/claude" --codex-dir "$D/codex" --state-dir "$D/state" --no-watch \; set-option -g status-style 'fg=#cdd6f4,bg=#313244' \; set-option -g 'status-format[0]' "$caption" && t attach-session -t demo || exit 1`
 Enter
 Wait+Screen@20s /Report generator/
 Sleep 500ms
@@ -55,7 +55,7 @@ Sleep 3s
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '2/5  G k: the first run  ·  last recorded revision before it started  ·  command, outcome, changes attributed to the call'`
+Type@1ms `set-option -g 'status-format[0]' '2/6  G k: the first run  ·  last recorded revision before it started  ·  outcome and changes attributed to the call'`
 Enter
 Sleep 300ms
 Show
@@ -72,7 +72,7 @@ Sleep 4s
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '3/5  k k: the retry after an edit  ·  its own revision, a failed attempt, effects unknown  ·  nothing borrowed'`
+Type@1ms `set-option -g 'status-format[0]' '3/6  k k: the retry after an edit  ·  its own revision, a failed attempt, effects unknown  ·  nothing borrowed'`
 Enter
 Sleep 300ms
 Show
@@ -87,7 +87,7 @@ Sleep 4s
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '4/5  k k: after a heredoc rewrite  ·  parsed intent, not captured bytes  ·  no older version substituted'`
+Type@1ms `set-option -g 'status-format[0]' '4/6  k k: after a heredoc rewrite  ·  parsed intent, not captured bytes  ·  no older version substituted'`
 Enter
 Sleep 300ms
 Show
@@ -96,11 +96,31 @@ Type@400ms "kk"
 Wait+Screen@20s /Revision unknown: an earlier shell command proposed a write/
 Sleep 4s
 
-# 5. The other direction: the change the first run made names that run.
+# 5. From the caller: every run the session made, each with its outcome and script.
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '5/5  The changed file links back to the script call that made it'`
+Type@1ms `set-option -g 'status-format[0]' '5/6  The session row lists its runs  ·  outcome and script on each, newest first'`
+Enter
+Sleep 300ms
+Show
+Sleep 800ms
+Type "q"
+Sleep 600ms
+Type "/Report gen"
+Sleep 900ms
+Enter
+Sleep 700ms
+Enter
+Wait+Screen@20s /script run  failed  gen\.py/
+Wait+Screen@20s /script run  completed  gen\.py/
+Sleep 3.5s
+
+# 6. The other direction: the change the first run made names that run.
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '6/6  The changed file links back to the script call that made it'`
 Enter
 Sleep 300ms
 Show

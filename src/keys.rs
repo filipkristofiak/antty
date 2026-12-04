@@ -4505,6 +4505,13 @@ mod tests {
         f.app.model.action_filter = Some(antty::filter::ActionFilter::default());
         assert!(f.runs().is_empty());
         assert!(ui::detail::runs_hidden_by_filter(&f.app.as_ref()), "the filter's omission is announced");
+        let mut keeps_effect = antty::filter::ActionFilter::default();
+        keeps_effect.fs_during.insert("bash".into());
+        f.app.model.action_filter = Some(keeps_effect);
+        let filtered = f.text(&ui::DetailItem::Event(effect));
+        f.app.model.action_filter = Some(antty::filter::ActionFilter::default());
+        assert!(filtered.contains("Script-run links hidden by action filter"), "{filtered}");
+        assert!(!filtered.contains("Attributed to script call"), "hidden runs are not named: {filtered}");
         assert!(
             screen_at_size(&f.app, 150, 40).contains("script runs hidden by action filter · q, F, a, Enter shows them")
         );
@@ -4529,7 +4536,7 @@ mod tests {
         assert_eq!(f.runs().len(), 2);
         // A caller's list leads with the outcome; a reverse link leads the changed file's Detail.
         f.app.handle_key(key(KeyCode::Enter));
-        assert!(screen_at_size(&f.app, 150, 40).contains("script run  failed  "));
+        assert!(screen_at_size(&f.app, 80, 24).contains("run  failed  helper.py"), "the filename survives 80 columns");
         let effect_text = f.text(&ui::DetailItem::Event(effect));
         let link = effect_text.find("Attributed to script call").unwrap();
         assert!(effect_text.find("Checkout:").is_none_or(|checkout| link < checkout), "{effect_text}");

@@ -135,7 +135,7 @@ a tool-call window, and JSON arguments for MCP calls. The watcher state log reta
 up to 4 KiB of command text (plus a truncation marker); live transcripts take precedence.
 
 On a caller's participant row or a script file, Detail lists explicit, local script attempts
-with a recorded call result; on the script's own row each `script run` names its outcome. Select
+with a recorded call result; each `script run` names its outcome, and on a caller's row also the script's filename. Select
 one and press `Enter` for full text. It leads with the last recorded revision when the evidence
 identifies one, the outcome the tool reported, and any captured changes attributed to that call.
 The recorded file text is not verified as the bytes the interpreter loaded, and missing effects

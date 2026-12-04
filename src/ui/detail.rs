@@ -378,7 +378,7 @@ pub(super) fn event_branch(app: &AppRef, i: usize) -> Cow<'static, str> {
     }
 }
 
-fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
+fn item_line(app: &AppRef, item: &DetailItem, selected: bool, width: usize) -> Line<'static> {
     let selection = if selected { Style::default().fg(HIGHLIGHT_FG) } else { Style::default() };
     if let DetailItem::Coverage { start, end, transition, .. } = item
         && let Some(mut line) = coverage_switch(app, *transition)
@@ -425,10 +425,19 @@ fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
             let label = if matches!(app.rows.get(app.ui.selected), Some(Row::Node(_))) {
                 outcome.to_owned()
             } else {
-                // A caller's list mixes scripts: outcome first, so a clipped path never hides it.
-                format!("{outcome}  {}", safe_label(&display_scoped(app.model, run.target.scope, &run.target.rel)))
+                // A caller's list mixes scripts: outcome, then the filename, which survives
+                // narrow panes; the full scoped path is on the run's `Script:` line.
+                let name = run.target.rel.file_name().map_or_else(
+                    || display_scoped(app.model, run.target.scope, &run.target.rel),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                format!("{outcome}  {}", safe_label(&name))
             };
-            Line::from(format!("{}  script run  {label}", local(run.start).format("%H:%M:%S")))
+            let time = local(run.start).format("%H:%M:%S");
+            let full = format!("{time}  script run  {label}");
+            // A narrow list keeps outcome and filename over the repeated kind label.
+            use unicode_width::UnicodeWidthStr;
+            Line::from(if full.width() > width { format!("{time}  run  {label}") } else { full })
         }
         DetailItem::Span { who, start, .. } => {
             Line::from(format!("{}  {}  active", local(*start).format("%H:%M:%S"), app.model.participants[who.0].label))
@@ -793,7 +802,7 @@ fn event_run_lines(app: &AppRef, i: usize, lines: &mut Vec<Line<'static>>, width
     }
     let event = &app.model.events[i];
     let source_cell = matches!(&event.source, TouchSource::Tool(tool) if matches!(tool.as_str(), "inline" | "eval"));
-    if !source_cell && (app.model.script_runs.is_empty() || app.model.action_filter.is_some()) {
+    if !source_cell && app.model.script_runs.is_empty() {
         return;
     }
     let index = app.script_run_index();
@@ -801,6 +810,14 @@ fn event_run_lines(app: &AppRef, i: usize, lines: &mut Vec<Line<'static>>, width
         change_lines(app, index.cell_effects(i), lines, width);
     }
     if app.model.action_filter.is_some() {
+        // Say links exist without naming hidden runs, so the filtered view isn't read as "none".
+        let hidden = [index.revisions_using(i), index.runs_affecting(i)]
+            .into_iter()
+            .flatten()
+            .any(|key| app.model.script_runs.get(key).is_some_and(|run| run_admitted(app, ParticipantId(key.0), run)));
+        if hidden {
+            evidence_line(lines, "Script-run links hidden by action filter", width);
+        }
         return;
     }
     for (keys, revision) in [(index.revisions_using(i), true), (index.runs_affecting(i), false)] {
@@ -1078,7 +1095,7 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailIte
     let list_items: Vec<ListItem> = items
         .iter()
         .enumerate()
-        .map(|(i, it)| ListItem::new(fit_line(item_line(app, it, i == selected), width)))
+        .map(|(i, it)| ListItem::new(fit_line(item_line(app, it, i == selected, width), width)))
         .collect();
     let mut state = ListState::default();
     state.select(Some(selected));

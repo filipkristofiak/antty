@@ -10,6 +10,13 @@ use antty::cmdline::{self, CmdKind, CmdLine};
 use antty::timeline;
 use antty::tree::Row;
 
+#[cfg(test)]
+#[path = "git_actions/command_tests.rs"]
+mod git_actions_command_tests;
+#[cfg(test)]
+#[path = "git_actions/key_tests.rs"]
+mod git_actions_key_tests;
+
 /// Largest accepted Normal-mode count; further digits are ignored.
 const MAX_COUNT: usize = 9999;
 
@@ -59,6 +66,9 @@ impl App {
         let layout = &self.layout;
         if self.ui.mode == Mode::Help && layout.help_area.contains(point) {
             return Some((WheelPane::Help, delta));
+        }
+        if self.ui.mode == Mode::GitActions {
+            return self.ui.cmdline.is_none().then_some((WheelPane::OverlayArrows, delta.signum()));
         }
         if layout.context_area.is_some_and(|area| area.contains(point)) {
             return None;
@@ -180,6 +190,15 @@ impl App {
             self.ui.cmdline = Some(CmdLine::new(CmdKind::Command));
             return false;
         }
+        if key.code == KeyCode::Char(';')
+            && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+            && matches!(self.ui.mode, Mode::Normal | Mode::Detail | Mode::Diff)
+        {
+            self.ui.pending = None;
+            self.ui.count = None;
+            self.open_git_actions();
+            return false;
+        }
         match self.ui.mode {
             Mode::Normal => self.handle_key_normal(key),
             Mode::Detail => self.handle_key_detail(key),
@@ -194,6 +213,7 @@ impl App {
             Mode::CompareDetail => self.handle_key_pair(key),
             Mode::Moves => self.handle_key_moves(key),
             Mode::FileReview => self.handle_key_file_review(key),
+            Mode::GitActions => self.handle_key_git_actions(key),
         }
     }
 
@@ -225,6 +245,10 @@ impl App {
                 let line = self.ui.cmdline.take().unwrap();
                 match line.kind {
                     CmdKind::Command => {
+                        if self.ui.git_actions.as_ref().is_some_and(|draft| draft.prompt_checkout(&line.text).is_some())
+                        {
+                            return self.submit_git_actions_prompt(line.text);
+                        }
                         let cmd = line.text.trim();
                         if !cmd.is_empty() {
                             cmdline::record(&mut self.ui.command_history, &line.text);
@@ -255,6 +279,7 @@ impl App {
             }
             _ => {}
         }
+        self.action_prompt_changed(matches!(key.code, KeyCode::Up | KeyCode::Down));
         false
     }
 
@@ -411,6 +436,8 @@ impl App {
                 Some(match self.ui.help_tab {
                     HelpTab::Keys => HelpTab::Git,
                     HelpTab::Git => HelpTab::Keys,
+                    HelpTab::GitActions if key.code == KeyCode::BackTab || !plain => HelpTab::Git,
+                    HelpTab::GitActions => HelpTab::Keys,
                 })
             }
             KeyCode::Char('1') if plain => Some(HelpTab::Keys),
@@ -436,8 +463,7 @@ impl App {
             return false;
         };
         let rows = ui::context::rows(&self.model, picker, &self.spec.activity);
-        let last = rows.len().saturating_sub(1);
-        let selected = picker.selected.min(last);
+        let rows = &rows[..];
         let picker = self.ui.context_picker.as_mut().unwrap();
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => {
@@ -445,23 +471,11 @@ impl App {
                 self.ui.mode = self.ui.context_back;
             }
             KeyCode::Char('?') => self.open_help(),
-            KeyCode::Char('j') | KeyCode::Down => picker.selected = (selected + 1).min(last),
-            KeyCode::Char('k') | KeyCode::Up => picker.selected = selected.saturating_sub(1),
-            KeyCode::Char('g') | KeyCode::Home => picker.selected = 0,
-            KeyCode::Char('G') | KeyCode::End => picker.selected = last,
-            KeyCode::Char(' ') => {
-                if let Some(group) = rows.get(selected).and_then(|row| row.group.clone())
-                    && !picker.expanded.remove(&group)
-                {
-                    picker.expanded.insert(group);
+            _ => {
+                if let Some(entry) = picker.key(key.code, rows) {
+                    self.apply_context_choice(entry);
                 }
             }
-            KeyCode::Enter => {
-                if let Some(row) = rows.into_iter().nth(selected) {
-                    self.apply_context_choice(row.entry);
-                }
-            }
-            _ => {}
         }
         false
     }
@@ -678,7 +692,7 @@ mod tests {
         test_app_with_roots(vec![root.to_path_buf()], state_dir)
     }
 
-    fn test_app_with_roots(roots: Vec<std::path::PathBuf>, state_dir: &std::path::Path) -> App {
+    pub(super) fn test_app_with_roots(roots: Vec<std::path::PathBuf>, state_dir: &std::path::Path) -> App {
         let mut model = Model::new(roots.clone());
         let linked_worktrees = crate::linked_worktrees(&model);
         antty::disk::list_now(&mut model);
@@ -736,6 +750,60 @@ mod tests {
             git_next: 0,
             target: 0,
         }
+    }
+
+    #[test]
+    fn git_actions_overlay_preserves_the_origin_through_help_and_routes_rail_wheel() {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-git-actions-{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = test_app(&root, &base.join("state"));
+        let screen = Rect::new(0, 0, 150, 42);
+        app.ui.sidebar = ui::Sidebar::Context;
+        app.handle_key(key(KeyCode::Char(':')));
+        app.handle_key(key(KeyCode::Char(';')));
+        assert_eq!(app.ui.cmdline.as_ref().unwrap().text, ";");
+        assert!(app.ui.git_actions.is_none());
+        app.handle_key(key(KeyCode::Esc));
+
+        for origin in [Mode::Normal, Mode::Detail, Mode::Diff] {
+            app.ui.mode = origin;
+            app.update_layout(screen);
+            let rail = app.layout.context_area.unwrap();
+            let selected = app.ui.selected;
+            let cursor = app.view.cursor;
+            let scroll = app.ui.scroll;
+            app.ui.pending = Some('g');
+            app.ui.count = Some(2);
+            app.handle_key(key(KeyCode::Char(';')));
+            assert_eq!(app.ui.mode, Mode::GitActions);
+            assert_eq!(app.ui.view_mode(), origin);
+            assert_eq!((app.ui.pending, app.ui.count), (None, None));
+
+            let wheel = app.wheel_action(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: rail.x,
+                row: rail.y,
+                modifiers: KeyModifiers::NONE,
+            });
+            assert!(matches!(wheel, Some((WheelPane::OverlayArrows, 1))));
+            assert!(app.apply_wheel(wheel));
+
+            app.handle_key(key(KeyCode::Char('?')));
+            assert_eq!(app.ui.mode, Mode::Help);
+            assert_eq!(app.ui.help_tab, HelpTab::GitActions);
+            assert_eq!(app.ui.view_mode(), origin);
+            app.handle_key(key(KeyCode::Tab));
+            assert_eq!(app.ui.help_tab, HelpTab::Keys);
+            app.handle_key(key(KeyCode::Char('2')));
+            assert_eq!(app.ui.help_tab, HelpTab::Git);
+            app.handle_key(key(KeyCode::Esc));
+            assert_eq!(app.ui.mode, Mode::GitActions);
+            app.handle_key(key(KeyCode::Esc));
+            assert_eq!(app.ui.mode, origin);
+            assert_eq!((app.ui.selected, app.view.cursor, app.ui.scroll), (selected, cursor, scroll));
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -1658,7 +1726,7 @@ mod tests {
     };
     use antty::projection::{ActivityScope, TreeSource};
 
-    fn ts(secs: i64) -> antty::model::Ts {
+    pub(super) fn ts(secs: i64) -> antty::model::Ts {
         antty::model::Ts::from_timestamp(1_767_225_600 + secs, 0).unwrap()
     }
 
@@ -1668,7 +1736,7 @@ mod tests {
 
     /// One checkout recorded on main (0–10 s) then feature (20–30 s), with a write in each
     /// and one outside recorded coverage.
-    fn context_app(name: &str) -> (App, std::path::PathBuf) {
+    pub(super) fn context_app(name: &str) -> (App, std::path::PathBuf) {
         let base = std::env::temp_dir().join(format!("antty-keys-test-context-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("repo");
@@ -1714,7 +1782,7 @@ mod tests {
         (app, base)
     }
 
-    fn command(app: &mut App, text: &str) -> bool {
+    pub(super) fn command(app: &mut App, text: &str) -> bool {
         let press = |app: &mut App, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
         press(app, KeyCode::Char(':'));
         for c in text.chars() {
@@ -1727,7 +1795,7 @@ mod tests {
         screen_at(app, 80)
     }
 
-    fn screen_at(app: &App, width: u16) -> String {
+    pub(super) fn screen_at(app: &App, width: u16) -> String {
         screen_at_size(app, width, 24)
     }
 
@@ -1735,7 +1803,7 @@ mod tests {
         buffer_text(&render_buffer(app, width, height))
     }
 
-    fn render_buffer(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    pub(super) fn render_buffer(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
         terminal.backend().buffer().clone()
@@ -3444,7 +3512,7 @@ mod tests {
         app.rebuild();
         select_file(&mut app, "main.rs");
         let before = (app.ui.selected, app.view.cursor, app.view.origin, app.spec.clone(), app.target);
-        assert!(screen(&app).contains("Compare file (d) | Nav"), "the hint leads on a file row");
+        assert!(screen(&app).contains("Compare file (d) | ; Git actions"), "both launchers lead on a file row");
         app.handle_key(key(KeyCode::Char('d')));
         assert_eq!((app.ui.mode, review_page(&app)), (Mode::FileReview, "actions"), "one checkout: no choice to make");
         let shown = screen(&app);

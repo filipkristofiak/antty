@@ -1031,7 +1031,7 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailIte
     let linked = app.ui.linked_activity.is_some();
     let heading = super::compare::linked_heading(app);
     let footer = if items.is_empty() {
-        " q back ".to_string()
+        " q back · ; Git actions ".to_string()
     } else {
         let full = match item {
             Some(DetailItem::Coverage { .. } | DetailItem::ScriptRun { .. }) => "full text",
@@ -1039,7 +1039,7 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailIte
         };
         let edit = edit_hint(app, item);
         let delta = delta_hint(app, item);
-        format!(" q back · Enter {full} · Ctrl-d/u scroll{edit}{delta} ")
+        format!(" q back · ; Git actions · Enter {full} · Ctrl-d/u scroll{edit}{delta} ")
     };
     let title = match &heading {
         Some((title, _)) => title.clone(),

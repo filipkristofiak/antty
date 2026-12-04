@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -36,6 +37,18 @@ impl ContextPicker {
     /// A picker with the target checkout open, the applied interval's groups open, and the cursor
     /// on the applied entry.
     pub fn open(model: &Model, purpose: PickerPurpose, scope: &ActivityScope, target: usize) -> Self {
+        Self::open_focused(model, purpose, scope, target, None)
+    }
+
+    /// Highlight a recorded entry without applying it, opening the groups needed to show it.
+    /// If it is not available in this picker, highlight the applied entry instead.
+    pub fn open_focused(
+        model: &Model,
+        purpose: PickerPurpose,
+        scope: &ActivityScope,
+        target: usize,
+        focus: Option<&ContextEntry>,
+    ) -> Self {
         let mut expanded = HashSet::new();
         expanded.insert((target, None));
         if let ActivityScope::ObservedRef { checkout, .. } = scope
@@ -50,13 +63,51 @@ impl ContextPicker {
             expanded.insert((root, None));
             expanded.insert((root, Some(ref_label(&c.head).unwrap_or_default())));
         }
+        if purpose == PickerPurpose::Scope {
+            match focus {
+                Some(ContextEntry::Checkout(root) | ContextEntry::Ref { root, .. }) => {
+                    expanded.insert((*root, None));
+                }
+                Some(ContextEntry::Interval { root, id }) => {
+                    if let Some(context) = model.context_history.contexts.get(id)
+                        && model.checkout_root(&context.checkout) == Some(*root)
+                    {
+                        expanded.insert((*root, None));
+                        expanded.insert((*root, Some(ref_label(&context.head).unwrap_or_default())));
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut picker =
             ContextPicker { purpose, selected: 0, expanded, counts: antty::projection::context_counts(model) };
-        picker.selected = rows(model, &picker, scope)
-            .iter()
-            .position(|r| is_applied(model, purpose, &r.entry, scope, target))
+        let rows = rows(model, &picker, scope);
+        picker.selected = focus
+            .and_then(|entry| rows.iter().position(|row| row.entry == *entry))
+            .or_else(|| rows.iter().position(|row| is_applied(model, purpose, &row.entry, scope, target)))
             .unwrap_or(0);
         picker
+    }
+
+    pub fn key(&mut self, key: KeyCode, rows: &[PickerRow]) -> Option<ContextEntry> {
+        let last = rows.len().saturating_sub(1);
+        let selected = self.selected.min(last);
+        match key {
+            KeyCode::Char('j') | KeyCode::Down => self.selected = (selected + 1).min(last),
+            KeyCode::Char('k') | KeyCode::Up => self.selected = selected.saturating_sub(1),
+            KeyCode::Char('g') | KeyCode::Home => self.selected = 0,
+            KeyCode::Char('G') | KeyCode::End => self.selected = last,
+            KeyCode::Char(' ') => {
+                if let Some(group) = rows.get(selected).and_then(|row| row.group.as_ref())
+                    && !self.expanded.remove(group)
+                {
+                    self.expanded.insert(group.clone());
+                }
+            }
+            KeyCode::Enter => return rows.get(selected).map(|row| row.entry.clone()),
+            _ => {}
+        }
+        None
     }
 }
 

@@ -2,6 +2,7 @@
 pub enum HelpTab {
     Keys,
     Git,
+    GitActions,
 }
 
 impl HelpTab {
@@ -9,6 +10,7 @@ impl HelpTab {
         match self {
             Self::Keys => KEYS,
             Self::Git => GIT,
+            Self::GitActions => GIT_ACTIONS,
         }
     }
 
@@ -16,6 +18,7 @@ impl HelpTab {
         match self {
             Self::Keys => "Help · [1 Keys]  2 Git · Tab switches",
             Self::Git => "Help · 1 Keys  [2 Git] · Tab switches",
+            Self::GitActions => "Help · Git actions · 1 Keys  2 Git",
         }
     }
 }
@@ -77,6 +80,7 @@ static KEYS: antty::tui::HelpSections = &[
         "Detail & diffs",
         &[
             ("Enter", "open Detail for the selected row"),
+            (";", "open Git actions for the selected row or event (Normal, Detail, Diff)"),
             (
                 "d",
                 "compare the selected FILES file: its recorded changes, HEAD → work now, or the commits that change it",
@@ -115,8 +119,8 @@ static KEYS: antty::tui::HelpSections = &[
     (
         "General",
         &[
-            ("?", "open Keys at the top, or go to the relevant Keys or Git section from a contextual view"),
-            ("Tab/Shift-Tab, 1/2", "switch Help tabs or select Keys/Git directly"),
+            ("?", "open Keys at the top or contextual Help; Git actions opens its own Help tab"),
+            ("Tab/Shift-Tab, 1/2", "switch between Keys and Git, or select either directly"),
             ("j/k, Ctrl-d/u, g/G", "scroll Help by line, half page, or to the top/bottom; wheel also scrolls"),
             ("q/?/Esc (Help)", "close Help and return to the view it was opened from"),
             (":q⏎, ZZ/ZQ", "quit"),
@@ -153,6 +157,7 @@ static GIT: antty::tui::HelpSections = &[
     (
         "Lanes & worktrees",
         &[
+            ("; Git actions", "review a branch, browse revisions, or act on recorded activity without typing commands"),
             (
                 "━ <branch>",
                 "Activity attributed to the named local branch, not commits or coverage. Enter lists its recorded events.",
@@ -236,6 +241,57 @@ static GIT: antty::tui::HelpSections = &[
                 "context lane",
                 "━ recorded · ░ checkout-state transition · ▒ gap · ≋ mixed · blank: nothing recorded; bounds, not exact switch times",
             ),
+        ],
+    ),
+];
+
+static GIT_ACTIONS: antty::tui::HelpSections = &[
+    (
+        "Git actions",
+        &[
+            (";", "open from Normal, Detail, or Diff; actions use the selected row or event"),
+            ("j/k, ↓/↑, Wheel", "move the highlight in the action menu, graph, or chooser, not the timeline"),
+            ("Enter", "open a choice or run/apply the displayed action; on More commits, load another page"),
+            ("q/Esc", "back one page, or cancel from the action menu without applying changes"),
+            ("?", "open this Help tab; close Help to resume the same draft"),
+        ],
+    ),
+    (
+        "Review branch changes",
+        &[
+            ("r / b", "choose the subject / base from known revisions; / filters the revision list"),
+            ("m", "choose since branches diverged, compare both tips now, or compare uncommitted changes"),
+            (
+                "Since branches diverged",
+                "FROM is the sole common base and TO is the subject; use explicit endpoints if there is no unique base",
+            ),
+            (
+                "Uncommitted changes",
+                "FROM is the selected checkout's pinned HEAD; work is captured only when you run Compare",
+            ),
+            (
+                "f / t",
+                "mark the highlighted revision FROM / TO; use Other revision to choose outside the displayed range",
+            ),
+            ("Enter compare", "compare the marked endpoints, not the highlighted commit"),
+            (":", "edit the displayed command with full revision IDs; Esc cancels the prompt, not the draft"),
+        ],
+    ),
+    (
+        "Files & recorded activity",
+        &[
+            ("Browse files at a revision", "pick a commit to use for FILES; activity scope does not change"),
+            ("Filter recorded activity", "apply a recorded scope, not a filter by commit ancestry"),
+            (
+                "Choose target checkout",
+                "apply a new target for checkout-sensitive commands; this does not switch branches",
+            ),
+            (
+                "View recorded history",
+                "apply recorded history at the cursor, a selected timed event, or another recorded event",
+            ),
+            ("Compare this file", "same as d on a reviewable FILES row"),
+            ("Open live file in editor", "opens the current working file, not its recorded contents"),
         ],
     ),
 ];

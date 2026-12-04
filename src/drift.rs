@@ -1,5 +1,7 @@
 //! Commands and keys specific to comparison, linked activity, and explicit move chains.
 
+use std::path::PathBuf;
+
 use antty::compare::{ComparisonEndpoint, EndpointSpec};
 use antty::context::{PathKind, TimeEvidence};
 use antty::git::{GitAnswer, GitRequest};
@@ -23,12 +25,11 @@ impl App {
         Ok(self.git_next)
     }
 
-    pub(super) fn request_compare(&mut self, specs: [EndpointSpec; 2]) {
+    pub(super) fn request_compare(&mut self, root: usize, specs: [EndpointSpec; 2], labels: Option<[String; 2]>) {
         if self.ui.mode == Mode::Moves {
             self.ui.flash = Some("q closes the move chain before comparing".into());
             return;
         }
-        let root = self.target;
         let checkout = antty::context::CheckoutId(self.model.roots[root].path.clone());
         let nested = self.model.nested_roots(root);
         let watch = self.observer.as_ref().map(|o| o.capture_watch.clone());
@@ -48,7 +49,7 @@ impl App {
         };
         let back = self.ui.compare.as_ref().map_or(self.ui.mode, |view| view.back);
         self.close_linked_activity();
-        self.ui.compare = Some(CompareState::new(root, specs, request_id, back));
+        self.ui.compare = Some(CompareState::new(root, specs, request_id, back).with_labels(labels));
         self.ui.git_moves.clear();
         self.ui.mode = Mode::Compare;
     }
@@ -235,6 +236,16 @@ impl App {
                 return;
             }
         };
+        self.show_moves(target);
+    }
+
+    pub(super) fn open_moves_at(&mut self, root: usize, rel: PathBuf) {
+        if self.ui.mode != Mode::Moves {
+            self.show_moves(FileTarget::project(root, rel));
+        }
+    }
+
+    fn show_moves(&mut self, target: FileTarget) {
         self.ui.moves = Some(ui::moves::MovesView::new(target, self.ui.mode));
         self.refresh_moves();
         self.ui.mode = Mode::Moves;

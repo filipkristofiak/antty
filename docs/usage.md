@@ -101,12 +101,14 @@ With `NO_COLOR`, touched rows stay bold without the tint.
 
 - **Detail** (`Enter`) — event/span list for the selected row
 - **Diff** — full-screen scrollable diff or detail of the selected event (`Enter` again from Detail)
+- **Git actions** (`;`) — choose [Git and recorded activity actions](#git-actions) for the selected row or event
 - **Picker** (`s`) — session list, sorted by start time
 - **Actions** (`F`) — choose which action types to show
 - **Stats** (`I`) — selected row vs all visible activity, plus the full events-by-session ranking
 - **Help** (`?`) — opens [Keys](#keys) at the top in ordinary Normal mode, or goes to the
-  relevant Keys or [Git](#git) section from a contextual view. `Tab` or `Shift-Tab` switches tabs;
-  `1` selects Keys and `2` selects Git. Switching tabs starts at the top of that page.
+  relevant Keys, [Git](#git) or [Git actions](#git-actions) section from a contextual view.
+  `Tab` or `Shift-Tab` switches between Keys and Git; `1` selects Keys and `2` selects Git.
+  Switching tabs starts at the top of that page.
   `q`, `?`, or `Esc` closes Help and returns to the view it was opened from.
 
 Stats start in visible-range mode; the rail and popup titles end in `· range` or `· all time`. Press `v` in the Stats popup to switch both the KPIs and
@@ -185,6 +187,7 @@ key brings its destination into view. The wheel also scrolls the Detail text,
 full-screen diff, and Help when the pointer is over them.
 In Picker, Actions, and the Stats popup, each wheel event acts like one
 Up/Down keypress instead, moving the cursor or the underlying row selection.
+In Git actions, the wheel moves the highlight without scrolling the timeline.
 
 For terminal text selection, use your terminal's bypass modifier (typically
 Shift or Option while dragging), or start `antty --no-mouse`. With capture off,
@@ -232,6 +235,7 @@ terminal still move the selection.
 | --- | --- |
 | `Enter` | open Detail for the selected row |
 | `d` | compare the selected FILES file: its recorded changes, HEAD → work now, or the commits that change it |
+| `;` | open Git actions for the selected row or event (Normal, Detail, Diff) |
 | `Enter (Detail)` | full-screen diff of selected event |
 | `Ctrl-d/Ctrl-u (Detail)` | scroll the event text half a pane |
 | `e` | open a live file in `$EDITOR` or the parent Neovim (`$NVIM`) from a file row, Detail or Diff; jump to a known changed line |
@@ -259,8 +263,8 @@ For checkout paths, both `e` and `:edit-live` refuse symlinks, including symlink
 
 | Key | Action |
 | --- | --- |
-| `?` | open Keys at the top, or put the relevant heading first; branch rows and files with branch lanes open Git |
-| `Tab/Shift-Tab`, `1`/`2` | switch Help tabs or select Keys/Git directly |
+| `?` | open Keys or contextual Help; Git actions opens its own tab |
+| `Tab/Shift-Tab`, `1`/`2` | switch between Keys and Git or select either directly |
 | `j/k`, `Ctrl-d/u`, `g/G` | scroll Help by line, half page, or to the top/bottom; wheel also scrolls |
 | `q/?/Esc` (Help) | close Help and return to the view it was opened from |
 | `:q⏎, ZZ/ZQ` | quit |
@@ -278,6 +282,37 @@ With an action filter (`F`) active, PARTICIPANTS keeps `you` and sessions with a
 `D` pipes the selected event's diff to `delta --paging always` and suspends antty until delta's pager exits. delta chooses its pager from `DELTA_PAGER`, then `PAGER`, then `less`. After the pager exits, press any key to return to antty; this keeps short diffs visible even when the pager quits automatically. delta is optional; if it is not on PATH, `D` shows an error. omp edit diffs are converted from their recorded numbered lines, including when full before/after file contents are unavailable. Events without a unified diff show an error.
 
 ## Git
+
+### Git actions
+
+Press `;` on a session, branch or file row, or while viewing an event in Detail or Diff.
+Choose an action with `j`/`k` or the arrow keys. `q` or `Esc` goes back one page;
+backing out of the menu cancels without applying anything. Press `?` for the
+Git actions Help tab, then close Help to return to the same draft.
+
+- **Review branch changes…** uses the recorded checkout and branch when the selection
+  identifies them, or lets you choose. Recorded HEAD and the branch tip now are
+  different choices. Use `r` for the subject, `b` for the base, and `/` to filter
+  the revision chooser. The graph shows commit ancestry, not which session wrote a commit.
+- `m` switches between changes since a unique common base, tip-to-tip changes,
+  and uncommitted changes. Uncommitted changes use the chosen checkout's HEAD and
+  capture the working tree only when you run Compare. If there's no unique common
+  base, compare the tips or pick endpoints explicitly. Use `f` and `t` to mark the
+  highlighted commit **FROM** or **TO**. Select **More commits…** to load another page,
+  or use **Other revision…** to choose an endpoint outside the range.
+- `Enter` compares the displayed endpoints, not the highlighted commit, unless
+  the highlight is a chooser or **More commits…** row. On a complete comparison
+  or tree draft, `:` opens the command with full commit IDs. `Esc` cancels editing
+  and returns to the draft. Existing typed commands still work.
+- **Browse files at a revision…** pins the shape of FILES to a commit without changing
+  the activity scope. **Return to working tree** removes the pin.
+- **Filter recorded activity…** and **Choose target checkout…** use the recorded scope
+  and target pickers. These take effect on Apply. Choosing a checkout for a comparison
+  or revision browse does not change the target or switch branches.
+- **View recorded history…** opens the recorded timeline at the cursor time or a
+  recorded event's time, when available. Choose **Return to live timeline** to leave history.
+- On eligible file selections, the launcher also offers file comparison (`d` on a
+  reviewable FILES row), move history, and opening the live file in your editor.
 
 ### Branch & file cells
 

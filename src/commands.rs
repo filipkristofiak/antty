@@ -18,6 +18,19 @@ impl App {
     /// Returns true to quit.
     pub(super) fn execute_command(&mut self, command: Command) -> bool {
         match command {
+            Command::History(HistoryArg::Cursor) => self.enter_history(None),
+            Command::History(HistoryArg::At(at)) => self.enter_history(Some(at)),
+            command => return self.execute_command_at(command, self.target),
+        }
+        false
+    }
+
+    pub(super) fn execute_command_at(&mut self, command: Command, root: usize) -> bool {
+        self.execute_command_at_labeled(command, root, Vec::new())
+    }
+
+    pub(super) fn execute_command_at_labeled(&mut self, command: Command, root: usize, labels: Vec<String>) -> bool {
+        match command {
             Command::Quit => return true,
             Command::Scope(ScopeArg::Picker) => self.open_context_picker(PickerPurpose::Scope),
             Command::Scope(ScopeArg::All) => self.set_scope(ActivityScope::All),
@@ -30,7 +43,6 @@ impl App {
                 }
             }
             Command::Scope(ScopeArg::Ref(full_ref)) => {
-                let root = self.target;
                 let observed = self.model.context_history.contexts.values().any(|c| {
                     self.model.checkout_root(&c.checkout) == Some(root)
                         && matches!(&c.head, HeadState::Symbolic { full_ref: r, .. } if *r == full_ref)
@@ -58,9 +70,9 @@ impl App {
             }
             Command::TreeRef(revision) => {
                 self.leave_history_for_tree();
-                self.request_tree(revision);
+                self.request_tree(root, revision, labels.into_iter().next());
             }
-            Command::Compare(endpoints) => self.request_compare(endpoints),
+            Command::Compare(endpoints) => self.request_compare(root, endpoints, labels.try_into().ok()),
             Command::FollowMoves => self.open_moves(),
             Command::ToggleContextPanel => {
                 self.ui.sidebar.toggle_context();
@@ -75,8 +87,8 @@ impl App {
                 };
                 self.ui.flash = Some(message);
             }
-            Command::History(HistoryArg::Cursor) => self.enter_history(None),
-            Command::History(HistoryArg::At(at)) => self.enter_history(Some(at)),
+            Command::History(HistoryArg::Cursor) => self.enter_history_at(root, None),
+            Command::History(HistoryArg::At(at)) => self.enter_history_at(root, Some(at)),
             Command::History(HistoryArg::Off) => {
                 if self.exit_history() {
                     self.ui.flash = Some("history off: live view restored".into());
@@ -113,12 +125,18 @@ impl App {
 
     pub(super) fn apply_context_choice(&mut self, entry: ContextEntry) {
         let purpose = self.ui.context_picker.as_ref().map_or(PickerPurpose::Scope, |p| p.purpose);
+        self.apply_context_choice_for(purpose, entry);
+    }
+
+    pub(super) fn apply_context_choice_for(&mut self, purpose: PickerPurpose, entry: ContextEntry) {
         if purpose == PickerPurpose::Checkout {
             if let ContextEntry::Checkout(root) = entry {
                 self.target = root;
                 self.retarget_history(root);
                 self.ui.context_picker = None;
-                self.ui.mode = self.ui.context_back;
+                if self.ui.mode == Mode::Context {
+                    self.ui.mode = self.ui.context_back;
+                }
                 self.ui.flash = Some(format!("target checkout: {}", self.model.roots[root].label));
             }
             return;
@@ -163,16 +181,18 @@ impl App {
         true
     }
 
-    fn request_tree(&mut self, revision: String) {
-        let root = self.target;
+    fn request_tree(&mut self, root: usize, revision: String, label: Option<String>) {
         let checkout = self.checkout_id(root);
-        let op = GitOp::Tree { revision: revision.clone(), root };
+        let op = GitOp::Tree { revision: revision.clone(), root, label };
         if self.send_git(|request_id| GitRequest::ResolveTree { request_id, checkout, revision }, op) {
             self.ui.flash = Some(format!("resolving tree in {}…", self.model.roots[root].label));
         }
     }
 
     pub(super) fn handle_git_result(&mut self, request_id: u64, result: Result<GitAnswer, String>) -> bool {
+        if self.is_git_actions_reply(request_id) {
+            return self.handle_git_actions_reply(result);
+        }
         if self.is_history_reply(request_id) {
             return self.handle_history_reply(result);
         }
@@ -188,8 +208,18 @@ impl App {
             return false;
         }
         match (op, result) {
-            (GitOp::Tree { root, .. }, Ok(GitAnswer::Tree { label, commit, tree, entries })) => {
-                self.ui.flash = Some(format!("tree: {label} @ {}", &commit.as_str()[..7]));
+            (GitOp::Tree { root, label: chosen, .. }, Ok(GitAnswer::Tree { label, commit, tree, entries })) => {
+                let short = &commit.as_str()[..7];
+                let label = if let Some(mut chosen) = chosen {
+                    // The native tree captions append the pin's OID themselves.
+                    if let Some(name) = chosen.strip_suffix(short).and_then(|s| s.strip_suffix(" @ ")) {
+                        chosen.truncate(name.len());
+                    }
+                    chosen
+                } else {
+                    label
+                };
+                self.ui.flash = Some(format!("tree: {label} @ {short}"));
                 self.spec.source = TreeSource::Pinned { checkout: self.checkout_id(root), commit, tree, label };
                 self.pinned = Some(entries);
                 self.rebuild();
@@ -409,7 +439,22 @@ impl App {
             self.ui.flash = Some(why);
             return;
         }
-        let path = match self.live_target().and_then(|(root, rel)| live_file(&self.model.roots[root].path, &rel)) {
+        match self.live_target() {
+            Ok((root, rel)) => self.launch_live_file(root, &rel),
+            Err(why) => self.ui.flash = Some(why),
+        }
+    }
+
+    pub(super) fn edit_live_at(&mut self, root: usize, rel: &Path) {
+        if let Some(why) = self.history_stale() {
+            self.ui.flash = Some(why);
+            return;
+        }
+        self.launch_live_file(root, rel);
+    }
+
+    fn launch_live_file(&mut self, root: usize, rel: &Path) {
+        let path = match live_file(&self.model.roots[root].path, rel) {
             Ok(path) => path,
             Err(why) => {
                 self.ui.flash = Some(why);

@@ -26,6 +26,8 @@ use super::{AppRef, Mode};
 pub struct CompareState {
     pub root: usize,
     pub requested: [EndpointSpec; 2],
+    // Builder captions are display-only; the worker resolves the pinned IDs in `requested`.
+    labels: Option<[String; 2]>,
     pub request_id: u64,
     pub result: Option<Result<Arc<CompareResult>, String>>,
     pub selected: usize,
@@ -40,6 +42,7 @@ impl CompareState {
         Self {
             root,
             requested,
+            labels: None,
             request_id,
             result: None,
             selected: 0,
@@ -47,6 +50,33 @@ impl CompareState {
             pair: None,
             counts: Vec::new(),
             context_moves: None,
+        }
+    }
+
+    pub(crate) fn with_labels(mut self, labels: Option<[String; 2]>) -> Self {
+        self.labels = labels;
+        self
+    }
+
+    fn caption(&self, side: usize) -> Option<&str> {
+        self.labels.as_ref().map(|labels| labels[side].as_str())
+    }
+
+    fn endpoint_text(&self, side: usize, width: usize) -> String {
+        let caption = self.caption(side);
+        match self.ready().map(|result| [&result.a, &result.b][side]) {
+            Some(endpoint @ ComparisonEndpoint::Commit { .. }) => {
+                caption.map_or_else(|| safe(&endpoint.label()), |label| fit_caption(label, width))
+            }
+            Some(endpoint @ ComparisonEndpoint::Capture { id, context, .. }) => {
+                let interval = match context {
+                    EventContext::Observed(_) => "recorded context",
+                    EventContext::Unknown => "context unknown",
+                    EventContext::Uncertain => "context uncertain",
+                };
+                format!("{} #{} · {interval}", endpoint.label(), &id.simple().to_string()[..8])
+            }
+            None => caption.map_or_else(|| request_text(&self.requested[side]), |label| fit_caption(label, width)),
         }
     }
 
@@ -244,11 +274,18 @@ impl LinkedActivity {
 /// Linked activity's title (the relation it explains) and the legend tying `[A]`/`[B]` to the
 /// pinned endpoints, so the labels read without going back to the comparison.
 pub fn linked_heading(app: &AppRef) -> Option<(String, String)> {
-    let result = app.ui.compare.as_ref()?.ready()?;
+    let state = app.ui.compare.as_ref()?;
+    let result = state.ready()?;
+    let caption = |i, endpoint: &ComparisonEndpoint| {
+        state
+            .caption(i)
+            .filter(|_| matches!(endpoint, ComparisonEndpoint::Commit { .. }))
+            .map_or_else(|| safe(&endpoint.label()), safe)
+    };
     let relation = result.relations.get(app.ui.linked_activity.as_ref()?.row)?;
     Some((
         format!(" Recorded activity · {} ", relation_name(relation)),
-        format!("[A] {} · [B] {} · [other] unmatched context", safe(&result.a.label()), safe(&result.b.label())),
+        format!("[A] {} · [B] {} · [other] unmatched context", caption(0, &result.a), caption(1, &result.b)),
     ))
 }
 
@@ -314,18 +351,17 @@ fn relation_state(row: &PathRelation) -> String {
         .join(" · ")
 }
 
-fn endpoint_text(endpoint: &ComparisonEndpoint) -> String {
-    match endpoint {
-        ComparisonEndpoint::Commit { .. } => safe(&endpoint.label()),
-        ComparisonEndpoint::Capture { id, context, .. } => {
-            let interval = match context {
-                EventContext::Observed(_) => "recorded context",
-                EventContext::Unknown => "context unknown",
-                EventContext::Uncertain => "context uncertain",
-            };
-            format!("{} #{} · {interval}", endpoint.label(), &id.simple().to_string()[..8])
-        }
+fn fit_caption(label: &str, width: usize) -> String {
+    let label = safe(label);
+    if label.width() <= width {
+        return label;
     }
+    if let Some((name, oid)) =
+        label.rsplit_once(" @ ").filter(|(_, oid)| oid.len() == 7 && oid.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return if width <= 10 { ellipsis(oid, width) } else { format!("{} @ {oid}", ellipsis(name, width - 10)) };
+    }
+    ellipsis(&label, width)
 }
 
 fn request_text(spec: &EndpointSpec) -> String {
@@ -352,12 +388,15 @@ fn comparison_context(state: &CompareState, pair_view: bool, width: usize) -> Ve
     for (i, (label, endpoint, entry)) in [('A', &result.a, &row.a), ('B', &result.b, &row.b)].into_iter().enumerate() {
         let marker = if pair.is_some_and(|view| view.cursor.side == i) { "> " } else { "" };
         let prefix = format!("{marker}{label} ");
-        let title = match endpoint {
-            ComparisonEndpoint::Commit { label, commit, .. } => {
+        let title = match (endpoint, state.caption(i)) {
+            (ComparisonEndpoint::Commit { .. }, Some(label)) => {
+                format!("{prefix}{}", fit_caption(label, width.saturating_sub(prefix.len())))
+            }
+            (ComparisonEndpoint::Commit { label, commit, .. }, None) => {
                 let name = ellipsis(&safe(label), width.saturating_sub(prefix.len() + 10));
                 format!("{prefix}{name} @ {}", &commit.as_str()[..7])
             }
-            ComparisonEndpoint::Capture { id, finished_at, .. } => {
+            (ComparisonEndpoint::Capture { id, finished_at, .. }, _) => {
                 let time = super::history::hms(*finished_at);
                 format!("{prefix}work @ {time} #{}", &id.simple().to_string()[..8])
             }
@@ -457,10 +496,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     };
     let inner = boxed(f, area, format!(" Compare · {root} "), footer.into());
     let compact = area.width < 100;
-    let [first, second] = match state.ready() {
-        Some(result) => [endpoint_text(&result.a), endpoint_text(&result.b)],
-        None => [request_text(&state.requested[0]), request_text(&state.requested[1])],
-    };
+    let width = usize::from(inner.width);
+    let caption_width = if compact { width.saturating_sub(3) } else { width.saturating_sub(15) / 2 };
+    let [first, second] = [0, 1].map(|i| state.endpoint_text(i, caption_width));
     let headings = if compact {
         vec![Line::from(format!("A  {first}")).bold(), Line::from(format!("B  {second}")).bold()]
     } else {
@@ -720,11 +758,10 @@ pub fn render_pair(f: &mut Frame, area: Rect, app: &AppRef) {
     let entries = [row.a.as_ref(), row.b.as_ref()];
     let headings = [0, 1].map(|i| {
         let side = if i == 0 { 'A' } else { 'B' };
-        let endpoint = if i == 0 { &result.a } else { &result.b };
         Line::from(format!(
             "{} {side} {}: {}",
             if pair.cursor.side == i { '>' } else { ' ' },
-            endpoint_text(endpoint),
+            state.endpoint_text(i, usize::from(inner.width) / 2),
             variant_title(entries[i])
         ))
         .bold()
@@ -839,6 +876,17 @@ mod tests {
             rename: None,
             unavailable_author: None,
         });
+    }
+
+    #[test]
+    fn git_actions_compare_captions_keep_both_pinned_ids_visible() {
+        let state = comparison(false).with_labels(Some([
+            "Observed base with a very long branch name @ 1234567".into(),
+            "Selected feature with a very long branch name @ 1234567".into(),
+        ]));
+        let sidebar = comparison_context(&state, false, 24);
+        assert_eq!(sidebar[0], "A Observed ba… @ 1234567");
+        assert!(sidebar.iter().any(|line| line == "B Selected fe… @ 1234567"));
     }
 
     #[test]

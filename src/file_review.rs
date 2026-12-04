@@ -79,7 +79,7 @@ impl App {
     /// Checkouts the merged leaf has evidence in: visible recorded activity, the cached
     /// working listing, or the pinned tree's own `(path, kind)`. Activity-only rows are not
     /// presence, and nothing here stats the disk.
-    fn checkout_choices(&self, idx: usize) -> Vec<CheckoutChoice> {
+    pub(super) fn checkout_choices(&self, idx: usize) -> Vec<CheckoutChoice> {
         let node = &self.tree.nodes[idx];
         let NodeKey::File { rel, kind, .. } = &node.key else { return Vec::new() };
         let mut choices: Vec<CheckoutChoice> = Vec::new();

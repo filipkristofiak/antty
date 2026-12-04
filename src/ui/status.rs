@@ -2,6 +2,8 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::Paragraph;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use antty::filter::{Action, ActionKey, label};
 
@@ -10,9 +12,31 @@ use antty::tui::truncate;
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     if let Some(line) = &app.ui.cmdline {
-        let text = format!("{}{}", line.kind.prompt(), line.text);
-        f.render_widget(Paragraph::new(text), area);
-        f.set_cursor_position((area.x + 1 + line.text.chars().count() as u16, area.y));
+        if area.is_empty() {
+            return;
+        }
+        let binding = app.ui.git_actions.as_ref().and_then(|draft| draft.prompt_checkout(&line.text));
+        if let Some(binding) = binding {
+            let label = match binding {
+                Some(id) => format!("[{}]", checkout_label(app, id)),
+                None => format!("[current target: {}]", app.model.roots[app.target].label),
+            };
+            let room = usize::from(area.width).saturating_sub(1);
+            let label = antty::git::action_label(&label);
+            let label = antty::tui::fit_head(&label, room / 3);
+            let prefix = if label.is_empty() { ":".into() } else { format!("{label} :") };
+            let available = room.saturating_sub(prefix.width());
+            let mark = if available != 0 && line.text.width() > available { "…" } else { "" };
+            let suffix = command_suffix(&line.text, available - mark.width());
+            let x = (prefix.width() + mark.width() + suffix.width()).min(room);
+            f.render_widget(Paragraph::new(format!("{prefix}{mark}{suffix}")), area);
+            f.set_cursor_position((area.x + x as u16, area.y));
+        } else {
+            let text = format!("{}{}", line.kind.prompt(), line.text);
+            f.render_widget(Paragraph::new(text), area);
+            let x = (1 + line.text.width()).min(usize::from(area.width).saturating_sub(1));
+            f.set_cursor_position((area.x + x as u16, area.y));
+        }
         return;
     }
     let width = area.width as usize;
@@ -23,10 +47,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         f.render_widget(Paragraph::new(text).style(Style::default().fg(Color::Red)), area);
         return;
     }
-    const HINTS: &str =
-        "Nav (j/k/h/l) | Zoom (+/-) | Now (t) | Fit (f) | Detail (⏎) | Sessions (s) | Help (?) | Quit (:q)";
+    const HINTS: &str = "; Git actions | Nav (j/k/h/l) | Zoom (+/-) | Now (t) | Fit (f) | Detail (⏎) | Sessions (s) | Help (?) | Quit (:q)";
     // First, so a narrow terminal keeps it: the file-first entry to compare.
-    let file_row = app.ui.mode == super::Mode::Normal
+    let file_row = app.ui.view_mode() == super::Mode::Normal
         && super::file_review::reviewable(app.tree, app.rows.get(app.ui.selected).copied()).is_some();
     let hints = if file_row { format!("Compare file (d) | {HINTS}") } else { HINTS.to_owned() };
     let mut right = format!(
@@ -106,6 +129,20 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     text.push_str(&filtered);
     text.push_str(stats);
     f.render_widget(Paragraph::new(text), area);
+}
+
+fn command_suffix(text: &str, room: usize) -> &str {
+    let mut left = room;
+    let mut start = text.len();
+    for (i, grapheme) in text.grapheme_indices(true).rev() {
+        let width = grapheme.width();
+        if width > left {
+            break;
+        }
+        left -= width;
+        start = i;
+    }
+    &text[start..]
 }
 
 fn checkout_label(app: &AppRef, c: &antty::context::CheckoutId) -> String {
@@ -220,8 +257,8 @@ pub fn render_strip(f: &mut Frame, area: Rect, app: &AppRef) {
         )
     };
     second.push_str(&lanes);
-    if let Some(super::GitOp::Tree { revision, .. }) = app.git_pending {
-        second = format!("resolving {revision}… · {second}");
+    if let Some(super::GitOp::Tree { revision, label, .. }) = app.git_pending {
+        second = format!("resolving {}… · {second}", label.as_deref().unwrap_or(revision));
     }
     let text = vec![
         ratatui::text::Line::from(truncate(&first, width))

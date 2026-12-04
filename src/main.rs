@@ -4,6 +4,7 @@ mod delta;
 mod drift;
 mod editor;
 mod file_review;
+mod git_actions;
 mod historical;
 mod keys;
 mod ui;
@@ -1298,6 +1299,7 @@ fn main() -> anyhow::Result<()> {
     app.refresh_rows();
     app.view.set_activity(timeline::visible_activity(&app.model, &app.projection));
     app.fit();
+    app.clamp_view();
 
     let mut mouse = antty::tui::MouseCapture::default();
     let result = mouse
@@ -1328,6 +1330,8 @@ fn run_loop(
     let mut last_refresh = Instant::now();
     let mut refresh_delay = MIN_LOADING_REFRESH;
     loop {
+        let layout_before = (app.ui.view_mode(), app.ui.sidebar, app.spec.is_default());
+        let position_before = (app.ui.selected, app.view.cursor);
         let drain_started = Instant::now();
         let mut backlog = false;
         while let Ok(msg) = rx.try_recv() {
@@ -1348,6 +1352,12 @@ fn run_loop(
             }
             dirty = true;
         }
+        if layout_before != (app.ui.view_mode(), app.ui.sidebar, app.spec.is_default()) {
+            app.update_layout(root);
+            app.clamp_view();
+        } else if position_before != (app.ui.selected, app.view.cursor) {
+            app.clamp_view();
+        }
 
         let timeout = if backlog {
             0
@@ -1366,7 +1376,9 @@ fn run_loop(
                     // change the rows that the very next key sees.
                     Event::Key(key) if key.kind == KeyEventKind::Press => {
                         app.apply_wheel(wheel.take());
-                        let layout_before = (app.ui.view_mode(), app.ui.sidebar);
+                        let layout_before = (app.ui.view_mode(), app.ui.sidebar, app.spec.is_default());
+                        let position_before = (app.ui.selected, app.view.cursor);
+                        let overlay_before = app.ui.shows_git_actions();
                         if app.handle_key(key) {
                             return Ok(());
                         }
@@ -1381,10 +1393,18 @@ fn run_loop(
                         if suspended {
                             app.ui.flash = mouse.hand_off(|| antty::tui::suspend(terminal))?;
                         }
-                        if layout_before != (app.ui.view_mode(), app.ui.sidebar) {
+                        let layout_changed =
+                            layout_before != (app.ui.view_mode(), app.ui.sidebar, app.spec.is_default());
+                        if layout_changed {
                             app.update_layout(root);
                         }
-                        app.clamp_view();
+                        // Draft-only keys must not pan the timeline or pull its selection into view.
+                        if layout_changed
+                            || position_before != (app.ui.selected, app.view.cursor)
+                            || !(overlay_before || app.ui.shows_git_actions())
+                        {
+                            app.clamp_view();
+                        }
                         input_changed = true;
                     }
                     Event::Mouse(event) if mouse.enabled() => {
@@ -1392,7 +1412,9 @@ fn run_loop(
                             // Do not cancel opposite directions at a scroll boundary.
                             if pane == keys::WheelPane::OverlayArrows {
                                 input_changed |= app.apply_wheel(Some((pane, delta)));
-                                app.clamp_view();
+                                if !app.ui.shows_git_actions() {
+                                    app.clamp_view();
+                                }
                             } else if let Some((target, amount)) = &mut wheel
                                 && *target == pane
                                 && amount.signum() == delta.signum()
@@ -1433,8 +1455,8 @@ fn run_loop(
         if root != current_root || app.layout.strip_area.is_some() == app.spec.is_default() {
             root = current_root;
             app.update_layout(root);
+            app.clamp_view();
         }
-        app.clamp_view();
         drawn_now_col = app.view.col_for(chrono::Utc::now());
 
         let draw_started = (loading && refresh_due).then(Instant::now);

@@ -12,8 +12,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     f.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title("Actions  (Space toggle · a all · n none · Enter apply · q/Esc cancel)")
-        .title_bottom(" any filter hides script runs ");
+        .title(" Actions · any filter hides script runs ")
+        .title_bottom(" Space · a all · n none · Enter apply · Esc ");
     let inner = block.inner(area);
     f.render_widget(block, area);
 

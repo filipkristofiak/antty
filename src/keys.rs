@@ -624,7 +624,11 @@ impl App {
             KeyCode::Char('q') | KeyCode::Esc => self.ui.mode = Mode::Normal,
             KeyCode::Char('?') => self.open_help(),
             KeyCode::Enter => self.apply_actions(),
-            KeyCode::Char('a') => self.ui.actions_checked = (0..last).collect(),
+            // "All" means the unfiltered view, so it also clears the filename restriction.
+            KeyCode::Char('a') => {
+                self.ui.actions_checked = (0..last).collect();
+                self.ui.actions_scripts = false;
+            }
             KeyCode::Char('n') => self.ui.actions_checked.clear(),
             KeyCode::Char(' ') => {
                 let cursor = self.ui.actions_cursor;
@@ -4501,10 +4505,34 @@ mod tests {
         f.app.model.action_filter = Some(antty::filter::ActionFilter::default());
         assert!(f.runs().is_empty());
         assert!(ui::detail::runs_hidden_by_filter(&f.app.as_ref()), "the filter's omission is announced");
-        assert!(screen_at_size(&f.app, 150, 40).contains("script runs hidden by action filter · q, then F to clear"));
+        assert!(
+            screen_at_size(&f.app, 150, 40).contains("script runs hidden by action filter · q, F, a, Enter shows them")
+        );
         let run_date = ts(30).with_timezone(&chrono::Local).format("Run: %Y-%m-%d").to_string();
         let first = f.text(&ui::DetailItem::ScriptRun { who, id: "r1".into() });
         assert!(first.contains(&run_date), "{first}");
+
+        // The hint's path really restores runs, even after the filename-only filter.
+        f.app.model.action_filter = None;
+        f.app.ui.mode = Mode::Normal;
+        f.app.rebuild();
+        f.participant_row("main");
+        for code in [KeyCode::Char('F'), KeyCode::Char('G'), KeyCode::Char(' '), KeyCode::Enter] {
+            f.app.handle_key(key(code));
+        }
+        assert!(f.app.model.action_filter.as_ref().is_some_and(|filter| filter.scripts_only));
+        for code in [KeyCode::Char('F'), KeyCode::Char('a'), KeyCode::Enter] {
+            f.app.handle_key(key(code));
+        }
+        assert!(f.app.model.action_filter.is_none(), "a restores the unfiltered view");
+        f.participant_row("main");
+        assert_eq!(f.runs().len(), 2);
+        // A caller's list leads with the outcome; a reverse link leads the changed file's Detail.
+        f.app.handle_key(key(KeyCode::Enter));
+        assert!(screen_at_size(&f.app, 150, 40).contains("script run  failed  "));
+        let effect_text = f.text(&ui::DetailItem::Event(effect));
+        let link = effect_text.find("Attributed to script call").unwrap();
+        assert!(effect_text.find("Checkout:").is_none_or(|checkout| link < checkout), "{effect_text}");
     }
 
     #[test]

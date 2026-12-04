@@ -120,14 +120,14 @@ once per session; per-project directories such as `memory/` are excluded. Range 
 the whole footprint of each overlapping session. In antty, file and other event rows and
 `you` show `–` for the selection.
 
-In Actions, `Space` toggles the highlighted checkbox, `a` checks every action, and `n` unchecks
+In Actions, `Space` toggles the highlighted checkbox, `a` checks every action and clears **script filenames only**, and `n` unchecks
 every action. `Enter` applies; `q` or `Esc` cancels. The separate **script filenames only** checkbox narrows
 file-path actions to the listed extensions without hiding evals, web searches, fetches, or MCP
 calls that you checked. To see only evals, press `F`, `n`, `Space` on the eval row, then `Enter`.
 
 An active filter hides file and directory rows without matching events. The Gantt timeline,
 Detail, `n`/`N` activity jumps, idle gaps, and `f` fit use only matching events. The status bar
-lists the selection. To clear it, check all actions with `a`, turn off **script filenames only** if checked,
+lists the selection. To clear it, press `a`,
 and apply. The filter is not saved between launches.
 
 Detail and full-screen Diff show the command/code behind watcher events attributed to

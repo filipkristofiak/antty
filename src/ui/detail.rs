@@ -421,10 +421,12 @@ fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
         DetailItem::ScriptRun { who, id } => {
             let run = script_run(app, *who, id);
             // On the script's own row the path repeats the row; the outcome tells attempts apart.
+            let outcome = outcome_short(run.outcome);
             let label = if matches!(app.rows.get(app.ui.selected), Some(Row::Node(_))) {
-                outcome_short(run.outcome).to_owned()
+                outcome.to_owned()
             } else {
-                safe_label(&display_scoped(app.model, run.target.scope, &run.target.rel))
+                // A caller's list mixes scripts: outcome first, so a clipped path never hides it.
+                format!("{outcome}  {}", safe_label(&display_scoped(app.model, run.target.scope, &run.target.rel)))
             };
             Line::from(format!("{}  script run  {label}", local(run.start).format("%H:%M:%S")))
         }
@@ -853,6 +855,8 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
                 headline.push(TSpan::raw(format!("{separator}{event}")));
                 lines.push(Line::from(headline));
             }
+            // Links to script runs lead: a reverse audit starts here, before checkout metadata.
+            event_run_lines(app, *idx, &mut lines, width);
             let mut evidence_tail = Vec::new();
             context_lines(app, *idx, &mut lines, &mut evidence_tail, width);
             let call = e
@@ -883,7 +887,6 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
                 lines.push(Line::from(format!("during {tool} call (command unknown)")));
                 printed_call = true;
             }
-            event_run_lines(app, *idx, &mut lines, width);
             match &e.detail {
                 EventDetail::Diff(d) => lines.extend(diff_lines(d)),
                 EventDetail::Written { content } => {
@@ -1025,7 +1028,7 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailIte
         Some((title, _)) => title.clone(),
         None if linked => " Recorded activity ".into(),
         None if runs_hidden_by_filter(app) => {
-            "Detail · script runs hidden by action filter · q, then F to clear".into()
+            "Detail · script runs hidden by action filter · q, F, a, Enter shows them".into()
         }
         // A general rule, so nothing hints that a particular later run exists.
         None if app.spec.history.is_some() && !app.model.script_runs.is_empty() => {

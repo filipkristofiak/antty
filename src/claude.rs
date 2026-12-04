@@ -19,7 +19,7 @@ use crate::parse::{
     push_raw_interval, recorded_cwd, remember_entry, split_mcp_name, timestamp, u64_at, write_detail,
 };
 use crate::sessions::{SessionFile, is_dotfile, is_jsonl};
-use crate::shell::{ShellCall, push_shell};
+use crate::shell::{ShellCall, ShellCommand, push_shell, result_outcome};
 
 /// The launch `cwd` appears within the first few lines; bound the scan so a file without one
 /// never gets read in full.
@@ -363,22 +363,24 @@ fn ingest_tool_result(
     push_raw_interval(model, who, start, end, time_evidence);
     model.close_window(who, id, end, time_evidence);
     let file_cwd = locating_cwd(model, who, pending.cwd.as_deref()).to_path_buf();
+    let is_error = block.get("is_error").and_then(Value::as_bool);
     if pending.tool == "Bash"
         && let Some(script) = pending.args.get("command").and_then(Value::as_str)
     {
-        crate::remote::push_inferred(model, operation, script);
         push_shell(
             model,
             ShellCall {
                 operation,
-                script,
+                command: ShellCommand::Text(script),
+                invocation_cwd: pending.cwd.as_deref(),
+                outcome: Some(result_outcome(is_error)),
                 cwd: &file_cwd,
                 label: pending.args.get("description").and_then(Value::as_str).unwrap_or_default(),
                 assigns: &[],
             },
         );
     }
-    if block.get("is_error").and_then(|x| x.as_bool()) == Some(true) {
+    if is_error == Some(true) {
         return;
     }
     if pending.tool.starts_with("mcp__") {
@@ -843,5 +845,48 @@ mod tests {
         assert!(!model.file_participant.contains_key(&s2));
         assert!(!model.file_participant.contains_key(&s3));
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn script_run_claude_results_use_the_recorded_cwd_and_is_error() {
+        use crate::script_runs::RunOutcome;
+
+        let dir = Path::new("/cc/-proj");
+        let mut model = Model::new(vec![PathBuf::from("/Users/x/proj")]);
+        let who = ensure_participant(&mut model, &dir.join("runs.jsonl"), dir);
+        for (sec, id, command, is_error) in [
+            (1, "f", "python3 ../tools/a.py", Some(true)),
+            (3, "u", "node build.mjs", None),
+            (5, "m", "python -m tools.a", Some(false)),
+        ] {
+            ingest(
+                &mut model,
+                who,
+                &json!({
+                    "type":"assistant","timestamp":format!("2026-01-01T00:00:0{sec}Z"),"cwd":"/Users/x/proj/sub",
+                    "message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]}
+                }),
+            );
+            let mut block = json!({"type":"tool_result","tool_use_id":id});
+            if let Some(is_error) = is_error {
+                block["is_error"] = json!(is_error);
+            }
+            ingest(
+                &mut model,
+                who,
+                &json!({"type":"user","timestamp":format!("2026-01-01T00:00:0{}Z", sec + 1),
+                    "message":{"content":[block]}}),
+            );
+        }
+        assert_eq!(model.script_runs.len(), 2);
+        let failed = &model.script_runs[&(who.0, "f".into())];
+        assert_eq!(failed.target.scope, Scope::Project(0));
+        assert_eq!(failed.target.rel, Path::new("tools/a.py"));
+        assert_eq!(failed.cwd.as_deref(), Some(Path::new("/Users/x/proj/sub")));
+        assert_eq!(failed.outcome, RunOutcome::Failed);
+        assert_eq!((failed.start, failed.end), (t("01"), t("02")));
+        let unknown = &model.script_runs[&(who.0, "u".into())];
+        assert_eq!(unknown.target.rel, Path::new("sub/build.mjs"));
+        assert_eq!(unknown.outcome, RunOutcome::Unknown);
     }
 }

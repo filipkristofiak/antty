@@ -24,6 +24,7 @@ use ratatui::widgets::Clear;
 
 use antty::cmdline::CmdLine;
 use antty::model::{Model, ParticipantId, ParticipantKind};
+use antty::script_runs::ScriptRunIndex;
 use antty::timeline::View;
 use antty::tree::{ExpandState, FilesView, Row, Tree};
 use antty::tui::{STATS_MIN_WIDTH, centered_rect, sidebar_width, tree_width};
@@ -79,6 +80,10 @@ pub enum Mode {
 #[derive(Clone)]
 pub enum DetailItem {
     Event(usize),
+    ScriptRun {
+        who: ParticipantId,
+        id: String,
+    },
     Span {
         who: ParticipantId,
         start: antty::model::Ts,
@@ -189,6 +194,7 @@ pub struct UiState {
     // Detail mode
     pub detail_selected: usize,
     pub detail_scroll: u16,
+    script_runs: std::cell::RefCell<Option<ScriptRunIndex>>,
 
     // Diff mode (full-screen)
     pub diff_scroll: u16,
@@ -246,6 +252,7 @@ impl UiState {
             count: None,
             detail_selected: 0,
             detail_scroll: 0,
+            script_runs: Default::default(),
             diff_scroll: 0,
             help_tab: help::HelpTab::Keys,
             help_scroll: 0,
@@ -299,6 +306,16 @@ pub struct AppRef<'a> {
 impl UiState {
     pub(super) fn invalidate_context(&mut self) {
         *self.context_cache.get_mut() = context_panel::Cache::default();
+    }
+}
+
+impl AppRef<'_> {
+    fn script_run_index(&self) -> std::cell::Ref<'_, ScriptRunIndex> {
+        let cache = &self.ui.script_runs;
+        if cache.borrow().as_ref().is_none_or(|index| index.revision != self.model.revision) {
+            *cache.borrow_mut() = Some(ScriptRunIndex::build(self.model));
+        }
+        std::cell::Ref::map(cache.borrow(), |index| index.as_ref().unwrap())
     }
 }
 

@@ -318,6 +318,16 @@ fn detail(app: &AppRef, item: Option<&DetailItem>, width: usize) -> Vec<Line<'st
                 .chain(evidence.rows.iter().cloned())
                 .collect()
         }
+        Some(DetailItem::ScriptRun { who, id }) => {
+            let run = super::detail::script_run(app, *who, id);
+            let mut lines = vec![Line::from("Script run"), Line::from(stamp(run.end))];
+            if let Some(root) = app.model.execution_root(*who, run.cwd.as_deref()) {
+                lines.push(checkout(app.model, root).into());
+                let context = app.model.resolve_context(root, run.start, run.end, run.time_evidence);
+                lines.extend(bounds(app, root, context, (run.start, run.end), "call result"));
+            }
+            lines
+        }
         Some(DetailItem::Coverage { start, end, observed_context, long, .. }) => {
             let description = observed_coverage(app, *observed_context, (*start, *end), true)
                 .map(Line::from)

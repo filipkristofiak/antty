@@ -21,6 +21,15 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, item: Option<&Deta
                 e.start.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S")
             )
         }
+        DetailItem::ScriptRun { who, id } => {
+            let run = detail::script_run(app, *who, id);
+            format!(
+                " {} · {} · script run · {} ",
+                detail::display_scoped(app.model, run.target.scope, &run.target.rel),
+                app.model.participants[who.0].label,
+                run.start.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S")
+            )
+        }
         DetailItem::Coverage { .. } => " checkout coverage ".to_string(),
         _ => " detail ".to_string(),
     };

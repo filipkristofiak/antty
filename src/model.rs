@@ -7,6 +7,7 @@ use crate::context::{
     CheckoutId, ContentFacts, ContentState, ContentUnavailable, ContextHistory, ContextId, EventContext,
     ObservationBatch, ObservationEvidence, RenamePair, SampleId, TimeEvidence,
 };
+use crate::script_runs::ScriptRun;
 
 pub type Ts = chrono::DateTime<chrono::Utc>;
 
@@ -319,6 +320,9 @@ pub struct Model {
     /// Tool calls keyed by participant index + call id; never cleared on reset,
     /// so retained watcher events keep their command.
     pub calls: HashMap<(usize, String), Call>,
+    /// Result-backed script attempts keyed by participant and actual completion ID.
+    pub script_runs: HashMap<(usize, String), ScriptRun>,
+    ambiguous_script_runs: HashSet<(usize, String)>,
     /// Every tool call keyed by participant index + call id; cleared on reset.
     pub tool_calls: HashMap<(usize, String), ToolCall>,
     /// Model responses keyed by participant index + response key; cleared on reset.
@@ -405,6 +409,8 @@ impl Model {
             tool_windows: Vec::new(),
             window_keys: HashSet::new(),
             calls: HashMap::new(),
+            script_runs: HashMap::new(),
+            ambiguous_script_runs: HashSet::new(),
             tool_calls: HashMap::new(),
             usage: HashMap::new(),
             codex_usage: HashMap::new(),
@@ -428,6 +434,35 @@ impl Model {
 
     pub fn record_call(&mut self, who: ParticipantId, id: &str, tool: String, input: String) {
         self.calls.insert((who.0, id.to_owned()), Call { tool, input });
+    }
+
+    pub(crate) fn record_script_run(&mut self, who: ParticipantId, id: &str, run: ScriptRun) -> bool {
+        use std::collections::hash_map::Entry;
+        let key = (who.0, id.to_owned());
+        if self.ambiguous_script_runs.contains(&key) {
+            return false;
+        }
+        match self.script_runs.entry(key) {
+            Entry::Vacant(slot) => {
+                slot.insert(run);
+                self.revision += 1;
+                true
+            }
+            Entry::Occupied(slot) if slot.get().target != run.target => {
+                self.ambiguous_script_runs.insert(slot.remove_entry().0);
+                self.revision += 1;
+                false
+            }
+            Entry::Occupied(mut slot)
+                if slot.get().time_evidence == TimeEvidence::Fallback
+                    && run.time_evidence == TimeEvidence::Recorded =>
+            {
+                slot.insert(run);
+                self.revision += 1;
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
     }
 
     pub fn record_event_cwd(&mut self, who: ParticipantId, id: &str, cwd: PathBuf) {
@@ -512,6 +547,7 @@ impl Model {
                 time_evidence,
                 cwd,
             });
+            self.revision += 1;
         }
         self.record_call(who, id, tool, input);
     }
@@ -522,6 +558,7 @@ impl Model {
         {
             w.end = Some(end);
             w.time_evidence = w.time_evidence.and(time_evidence);
+            self.revision += 1;
         }
     }
 
@@ -681,6 +718,8 @@ impl Model {
         self.spans.retain(|s| s.who != who);
         self.tool_windows.retain(|w| w.who != who);
         self.window_keys.retain(|(w, _)| *w != who.0);
+        self.script_runs.retain(|(w, _), _| *w != who.0);
+        self.ambiguous_script_runs.retain(|(w, _)| *w != who.0);
         self.tool_calls.retain(|(w, _), _| *w != who.0);
         self.usage.retain(|(w, _), _| *w != who.0);
         self.codex_usage.remove(&who.0);

@@ -624,7 +624,11 @@ impl App {
             KeyCode::Char('q') | KeyCode::Esc => self.ui.mode = Mode::Normal,
             KeyCode::Char('?') => self.open_help(),
             KeyCode::Enter => self.apply_actions(),
-            KeyCode::Char('a') => self.ui.actions_checked = (0..last).collect(),
+            // "All" means the unfiltered view, so it also clears the filename restriction.
+            KeyCode::Char('a') => {
+                self.ui.actions_checked = (0..last).collect();
+                self.ui.actions_scripts = false;
+            }
             KeyCode::Char('n') => self.ui.actions_checked.clear(),
             KeyCode::Char(' ') => {
                 let cursor = self.ui.actions_cursor;
@@ -4280,5 +4284,320 @@ mod tests {
         assert_eq!(anchor, Some(oid), "the pinned commit, never today's HEAD");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    // ---------------------------------------------------------------------------
+    // script runs in Detail
+    // ---------------------------------------------------------------------------
+
+    struct ScriptRunApp {
+        app: App,
+        base: std::path::PathBuf,
+        script: String,
+        session_dir: std::path::PathBuf,
+    }
+
+    fn omp_call(
+        id: &str,
+        tool: &str,
+        args: serde_json::Value,
+        (start, end): (i64, i64),
+        error: bool,
+    ) -> [serde_json::Value; 2] {
+        [
+            serde_json::json!({"type": "custom", "customType": "tool_execution_start",
+                "data": {"toolCallId": id, "toolName": tool, "startedAt": ts(start).to_rfc3339(), "args": args}}),
+            serde_json::json!({"type": "message", "message": {"role": "toolResult", "toolCallId": id,
+                "toolName": tool, "details": {}, "isError": error, "timestamp": ts(end).timestamp_millis()}}),
+        ]
+    }
+
+    impl ScriptRunApp {
+        /// Checkout `repo` observed on main over 0–1000 s, plus an unobserved second checkout
+        /// `side`; sessions write and run `<base>/tmp/helper.py`, outside both.
+        fn new(name: &str) -> Self {
+            let base = std::env::temp_dir().join(format!("antty-script-run-test-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            for dir in ["repo", "side"] {
+                std::fs::create_dir_all(base.join(dir)).unwrap();
+            }
+            let root = base.join("repo").canonicalize().unwrap();
+            let side = base.join("side").canonicalize().unwrap();
+            let mut app = test_app_with_roots(vec![root.clone(), side], &base.join("state"));
+            let checkout = CheckoutId(root.clone());
+            let mut batch = ObservationBatch::new(checkout.clone(), 1);
+            batch.contexts.push(CheckoutContext {
+                id: ContextId { observer: uuid::Uuid::from_u128(9), sequence: 1 },
+                checkout,
+                head: HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: None },
+                first_observed: ts(0),
+                last_observed: ts(1000),
+            });
+            app.model.install_observation(&batch);
+            let session_dir = base.join("omp/project");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let script = base.join("tmp/helper.py").to_string_lossy().into_owned();
+            Self { app, base, script, session_dir }
+        }
+
+        /// Append `records` to the session log and deliver only those, as the tailer does.
+        fn send(&mut self, session: &str, records: Vec<serde_json::Value>) {
+            self.send_in(session, 0, records);
+        }
+
+        /// As `send`, for a session launched in checkout `root`.
+        fn send_in(&mut self, session: &str, root: usize, mut records: Vec<serde_json::Value>) {
+            use std::io::Write;
+            let file = self.session_dir.join(format!("{session}.jsonl"));
+            if !file.exists() {
+                records.insert(
+                    0,
+                    serde_json::json!({"type": "session", "version": 3, "id": session,
+                        "timestamp": ts(0).to_rfc3339(), "cwd": self.app.model.roots[root].path.to_string_lossy()}),
+                );
+            }
+            let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&file).unwrap();
+            log.write_all(records.iter().map(|r| format!("{r}\n")).collect::<String>().as_bytes()).unwrap();
+            self.app.handle_message(crate::Msg::Records {
+                harness: antty::sessions::Harness::Omp,
+                project_dir: self.session_dir.clone(),
+                participant_file: file,
+                records,
+            });
+            self.app.rebuild();
+        }
+
+        fn participant_row(&mut self, session: &str) -> antty::model::ParticipantId {
+            let who = self.app.model.file_participant[&self.session_dir.join(format!("{session}.jsonl"))];
+            self.app.ui.selected =
+                self.app.rows.iter().position(|r| matches!(r, Row::Participant(p, _) if *p == who)).unwrap();
+            who
+        }
+
+        fn runs(&self) -> Vec<(antty::model::ParticipantId, String)> {
+            ui::detail::resolve_items(&self.app.as_ref())
+                .into_iter()
+                .filter_map(|item| match item {
+                    ui::DetailItem::ScriptRun { who, id } => Some((who, id)),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn text(&self, item: &ui::DetailItem) -> String {
+            ui::detail::detail_lines(&self.app.as_ref(), item, 200)
+                .iter()
+                .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect::<String>() + "\n")
+                .collect()
+        }
+
+        /// A watcher change in the checkout that attribution matched to `(who, id)`'s window.
+        fn attributed_change(&mut self, who: antty::model::ParticipantId, id: &str, rel: &str, at: i64) -> usize {
+            let context = self.app.model.resolve_context(0, ts(at), ts(at), TimeEvidence::Recorded);
+            assert!(matches!(context, EventContext::Observed(_)));
+            self.app.model.push_event(FileEvent {
+                who,
+                rel: rel.into(),
+                scope: Scope::Project(0),
+                kind: TouchKind::Write,
+                source: TouchSource::Window("bash".into()),
+                start: ts(at),
+                end: ts(at),
+                tool_call_id: Some(id.into()),
+                detail: EventDetail::Fs { change: antty::model::FsChange::Modified, diff: None },
+                context,
+                time_evidence: TimeEvidence::Recorded,
+                content: None,
+                observation: Some(antty::context::ObservationEvidence {
+                    observer: uuid::Uuid::from_u128(9),
+                    seq: at as u64,
+                    received_at: ts(at),
+                    captured_at: Some(ts(at)),
+                    attribution: antty::context::AttributionEvidence::WindowMatched,
+                }),
+                rename: None,
+                unavailable_author: None,
+            });
+            self.app.rebuild();
+            self.app.model.events.len() - 1
+        }
+    }
+
+    impl Drop for ScriptRunApp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    #[test]
+    fn script_run_detail_shows_each_attempt_with_its_own_revision_and_effects() {
+        let mut f = ScriptRunApp::new("detail");
+        let script = f.script.clone();
+        let command = format!("python3 {script}");
+        let w1 = serde_json::json!({"path": script, "content": "print(1)\n"});
+        f.send("main", omp_call("w1", "write", w1, (10, 11), false).to_vec());
+        // Detail is open before the run arrives: the live update exposes it without a new file event.
+        let who = f.participant_row("main");
+        f.app.handle_key(key(KeyCode::Enter));
+        assert!(f.runs().is_empty());
+        let events = f.app.model.events.len();
+        f.send("main", omp_call("r1", "bash", serde_json::json!({"command": command}), (30, 32), false).to_vec());
+        assert_eq!(f.app.model.events.len(), events, "a run is not a file event");
+        assert_eq!(f.runs(), [(who, "r1".to_owned())]);
+        let mut records = Vec::new();
+        records.extend(omp_call(
+            "w2",
+            "write",
+            serde_json::json!({"path": script, "content": "print(2)\n"}),
+            (50, 51),
+            false,
+        ));
+        records.extend(omp_call("r2", "bash", serde_json::json!({"command": command}), (70, 72), true));
+        f.send("main", records);
+        let effect = f.attributed_change(who, "r1", "out.txt", 31);
+        // A session that only reads the script has no run.
+        f.send("reader", omp_call("rd", "read", serde_json::json!({"path": script}), (80, 81), false).to_vec());
+        assert_eq!(f.app.model.script_runs.len(), 2);
+
+        assert_eq!(f.app.ui.mode, Mode::Detail);
+        assert_eq!(f.runs(), [(who, "r2".to_owned()), (who, "r1".to_owned())], "newest first");
+        let first = f.text(&ui::DetailItem::ScriptRun { who, id: "r1".into() });
+        for want in [
+            "Last recorded revision:",
+            "Outcome: tool reported completion",
+            "Changes attributed to this call:",
+            "out.txt",
+            "Recorded file text (not verified as executed):",
+            "print(1)",
+        ] {
+            assert!(first.contains(want), "{want}: {first}");
+        }
+        assert!(first.contains(&format!("Command: {command}")), "{first}");
+        assert!(!first.contains("print(2)"), "{first}");
+        let second = f.text(&ui::DetailItem::ScriptRun { who, id: "r2".into() });
+        for want in [
+            "Last recorded revision:",
+            "print(2)",
+            "Outcome: tool reported failure",
+            "No captured effects; effects unknown",
+        ] {
+            assert!(second.contains(want), "{want}: {second}");
+        }
+        assert!(!second.contains("print(1)") && !second.contains("out.txt"), "{second}");
+
+        // Reverse links on the revision and on the attributed change.
+        let w1 = f.app.model.events.iter().position(|e| e.tool_call_id.as_deref() == Some("w1")).unwrap();
+        assert!(f.text(&ui::DetailItem::Event(w1)).contains("Last recorded revision for script run"));
+        assert!(f.text(&ui::DetailItem::Event(effect)).contains("Attributed to script call"));
+
+        // The script's own leaf lists both attempts beside its writes.
+        let leaf = f.app.tree.nodes.iter().position(|n| !n.is_dir && n.events.contains(&w1)).unwrap();
+        f.app.rows.push(Row::Node(leaf));
+        f.app.ui.selected = f.app.rows.len() - 1;
+        assert_eq!(f.runs().len(), 2);
+        let items = ui::detail::resolve_items(&f.app.as_ref());
+        assert_eq!(items.iter().filter(|i| matches!(i, ui::DetailItem::Event(_))).count(), 2);
+        let shown = screen_at_size(&f.app, 150, 40);
+        assert!(shown.contains("script run  failed") && shown.contains("script run  completed"), "{shown}");
+
+        // Action-filtered lists stay event-only.
+        f.participant_row("main");
+        f.app.model.action_filter = Some(antty::filter::ActionFilter::default());
+        assert!(f.runs().is_empty());
+        assert!(ui::detail::runs_hidden_by_filter(&f.app.as_ref()), "the filter's omission is announced");
+        let mut keeps_effect = antty::filter::ActionFilter::default();
+        keeps_effect.fs_during.insert("bash".into());
+        f.app.model.action_filter = Some(keeps_effect);
+        let filtered = f.text(&ui::DetailItem::Event(effect));
+        f.app.model.action_filter = Some(antty::filter::ActionFilter::default());
+        assert!(filtered.contains("Script-run links hidden by action filter"), "{filtered}");
+        assert!(!filtered.contains("Attributed to script call"), "hidden runs are not named: {filtered}");
+        assert!(
+            screen_at_size(&f.app, 150, 40).contains("script runs hidden by action filter · q, F, a, Enter shows them")
+        );
+        let run_date = ts(30).with_timezone(&chrono::Local).format("Run: %Y-%m-%d").to_string();
+        let first = f.text(&ui::DetailItem::ScriptRun { who, id: "r1".into() });
+        assert!(first.contains(&run_date), "{first}");
+
+        // The hint's path really restores runs, even after the filename-only filter.
+        f.app.model.action_filter = None;
+        f.app.ui.mode = Mode::Normal;
+        f.app.rebuild();
+        f.participant_row("main");
+        for code in [KeyCode::Char('F'), KeyCode::Char('G'), KeyCode::Char(' '), KeyCode::Enter] {
+            f.app.handle_key(key(code));
+        }
+        assert!(f.app.model.action_filter.as_ref().is_some_and(|filter| filter.scripts_only));
+        for code in [KeyCode::Char('F'), KeyCode::Char('a'), KeyCode::Enter] {
+            f.app.handle_key(key(code));
+        }
+        assert!(f.app.model.action_filter.is_none(), "a restores the unfiltered view");
+        f.participant_row("main");
+        assert_eq!(f.runs().len(), 2);
+        // A caller's list leads with the outcome; a reverse link leads the changed file's Detail.
+        f.app.handle_key(key(KeyCode::Enter));
+        assert!(screen_at_size(&f.app, 80, 24).contains("run  failed  helper.py"), "the filename survives 80 columns");
+        let effect_text = f.text(&ui::DetailItem::Event(effect));
+        let link = effect_text.find("Attributed to script call").unwrap();
+        assert!(effect_text.find("Checkout:").is_none_or(|checkout| link < checkout), "{effect_text}");
+    }
+
+    #[test]
+    fn script_run_detail_respects_scope_and_history_cutoff() {
+        let mut f = ScriptRunApp::new("scope");
+        let script = f.script.clone();
+        let mut records = Vec::new();
+        records.extend(omp_call(
+            "w1",
+            "write",
+            serde_json::json!({"path": script, "content": "print(1)\n"}),
+            (10, 11),
+            false,
+        ));
+        records.extend(omp_call(
+            "r1",
+            "bash",
+            serde_json::json!({"command": format!("python3 {script}")}),
+            (30, 32),
+            false,
+        ));
+        records.extend(omp_call(
+            "r2",
+            "bash",
+            serde_json::json!({"command": format!("python3 {script}")}),
+            (70, 72),
+            true,
+        ));
+        f.send("main", records);
+        f.send_in(
+            "side",
+            1,
+            omp_call("r3", "bash", serde_json::json!({"command": format!("python3 {script}")}), (40, 42), false)
+                .to_vec(),
+        );
+        let side = f.participant_row("side");
+        let side_row = f.app.rows[f.app.ui.selected];
+        assert_eq!(f.runs(), [(side, "r3".to_owned())]);
+        let who = f.participant_row("main");
+        let row = f.app.rows[f.app.ui.selected];
+        assert_eq!(f.runs().len(), 2);
+        // Narrowed views can drop participant rows; select them explicitly to test admission.
+        let select = |f: &mut ScriptRunApp, row| {
+            f.app.rows.push(row);
+            f.app.ui.selected = f.app.rows.len() - 1;
+        };
+
+        command(&mut f.app, "scope unknown");
+        select(&mut f, row);
+        assert!(f.runs().is_empty(), "runs in an observed context are outside the unknown scope");
+        command(&mut f.app, "scope all");
+
+        // r2 started (70) but had not completed (72): neither the attempt nor its outcome shows.
+        history_at(&mut f.app, 71);
+        select(&mut f, row);
+        assert_eq!(f.runs(), [(who, "r1".to_owned())]);
+        // History is restricted to `repo`; a run executed in `side` stays out.
+        select(&mut f, side_row);
+        assert!(f.runs().is_empty());
     }
 }

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Model, Scope};
 use crate::sessions::{Harness, TailSource};
 
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 6;
 const TAIL_BYTES: u64 = 256;
 
 #[derive(Clone)]
@@ -173,6 +173,11 @@ fn remap(mut model: Model, cached: &[PathBuf], current: &[PathBuf]) -> Option<Mo
         if let crate::model::EventDetail::Moved { to } = &mut event.detail
             && let Scope::Project(root) = &mut to.scope
         {
+            *root = map[*root];
+        }
+    }
+    for run in model.script_runs.values_mut() {
+        if let Scope::Project(root) = &mut run.target.scope {
             *root = map[*root];
         }
     }
@@ -342,5 +347,28 @@ mod tests {
         assert!(remap(make(), &roots, &roots[..1]).is_none());
         assert!(remap(make(), &roots, &[roots[0].clone(), roots[1].clone(), PathBuf::from("/a/nested")]).is_none());
         assert!(remap(make(), &roots, &[roots[0].clone(), roots[1].clone(), PathBuf::from("/")]).is_none());
+    }
+
+    #[test]
+    fn script_run_facts_survive_the_index_and_follow_reordered_roots() {
+        use crate::script_runs::{RunOutcome, ScriptRun};
+        let roots = vec![PathBuf::from("/a"), PathBuf::from("/b")];
+        let mut model = Model::new(roots.clone());
+        let at = chrono::Utc::now();
+        let run = ScriptRun {
+            target: crate::moves::FileTarget::project(1, "tools/run.py"),
+            cwd: Some("/b".into()),
+            start: at,
+            end: at,
+            time_evidence: crate::context::TimeEvidence::Recorded,
+            outcome: RunOutcome::Failed,
+        };
+        model.script_runs.insert((0, "r".into()), run.clone());
+        let bytes = rmp_serde::to_vec(&model).unwrap();
+        let model: Model = rmp_serde::from_slice(&bytes).unwrap();
+        let model = remap(model, &roots, &[roots[1].clone(), roots[0].clone()]).unwrap();
+        let warm = &model.script_runs[&(0, "r".into())];
+        assert_eq!(warm.target, crate::moves::FileTarget::project(0, "tools/run.py"));
+        assert_eq!((warm.start, warm.end, warm.outcome, &warm.cwd), (run.start, run.end, run.outcome, &run.cwd));
     }
 }

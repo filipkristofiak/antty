@@ -19,8 +19,9 @@ use crate::parse::{
     TranscriptOp, entry_time, full_text, interval_evidence, locate, locating_cwd, mcp_label, parse_ts_ms,
     push_mcp_event, push_raw_interval, recorded_cwd, timestamp, u64_at, write_detail,
 };
+use crate::script_runs::RunOutcome;
 use crate::sessions::scan_jsonl_files;
-use crate::shell::{ShellCall, push_shell};
+use crate::shell::{ShellCall, ShellCommand, push_shell, shell_command_body};
 
 const UNTITLED: &str = "(untitled)";
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -242,10 +243,15 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Pa
     }
     if ended {
         model.last_entry_ts.remove(&who.0);
+        let mut closed = false;
         for window in model.tool_windows.iter_mut().filter(|w| w.who == who && w.end.is_none()) {
             window.end = Some(ts);
             // This is a turn boundary, not an observed completion of the call.
             window.time_evidence = TimeEvidence::Fallback;
+            closed = true;
+        }
+        if closed {
+            model.revision += 1;
         }
         if model.participants[who.0].kind == ParticipantKind::Main
             && let Some(s) = session_idx
@@ -322,14 +328,25 @@ pub fn ingest(model: &mut Model, who: ParticipantId, v: &Value, project_dir: &Pa
             }
         }
         ("event_msg", "exec_command_end") if uses_history(model, who, HistoryMode::Legacy) => {
-            if let Some(id) = payload.get("call_id").and_then(Value::as_str) {
-                let script =
-                    argv_script(payload.get("command").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]));
+            if payload.get("call_id").and_then(Value::as_str).is_some() {
+                let argv = payload.get("command").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
                 let operation = legacy_operation(model, who, payload, time);
-                crate::remote::push_inferred(model, operation, &script);
-                let cwd = locating_cwd(model, who, None).to_path_buf();
-                push_shell(model, ShellCall { operation, script: &script, cwd: &cwd, label: "", assigns: &[] });
-                model.record_call(who, id, "bash".into(), script);
+                let invocation =
+                    recorded_cwd(&[payload, v]).or_else(|| call_cwd(model, operation).map(Path::to_path_buf));
+                let cwd = locating_cwd(model, who, invocation.as_deref()).to_path_buf();
+                let outcome = command_outcome(payload);
+                push_shell(
+                    model,
+                    ShellCall {
+                        operation,
+                        command: ShellCommand::Argv { argv, display: argv_script(argv) },
+                        invocation_cwd: invocation.as_deref(),
+                        outcome,
+                        cwd: &cwd,
+                        label: "",
+                        assigns: &[],
+                    },
+                );
             }
         }
         ("response_item", _) => ingest_response(model, who, v, payload, pty, time),
@@ -443,17 +460,29 @@ fn ingest_response(
 }
 
 fn argv_script(argv: &[Value]) -> String {
-    if argv.len() >= 3
-        && argv[0]
-            .as_str()
-            .and_then(|program| Path::new(program).file_name())
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| matches!(name, "sh" | "bash" | "zsh"))
-        && matches!(argv[1].as_str(), Some("-c" | "-lc"))
+    shell_command_body(argv)
+        .map_or_else(|| argv.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "), str::to_owned)
+}
+
+/// Attempt status of an agent command completion. Interactive stdin, user shell commands and
+/// declined approvals are not evidence that the agent's command started.
+fn command_outcome(record: &Value) -> Option<RunOutcome> {
+    let source = record.get("source").and_then(Value::as_str);
+    let status = record.get("status").and_then(Value::as_str);
+    if matches!(source, Some("user_shell" | "unified_exec_interaction"))
+        || record.get("interaction_input").is_some_and(|input| !input.is_null())
+        || status == Some("declined")
     {
-        return argv[2].as_str().unwrap_or("").to_string();
+        return None;
     }
-    argv.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")
+    let exit = record.get("exit_code").or_else(|| record.get("exitCode")).and_then(Value::as_i64);
+    Some(if status == Some("failed") || exit.is_some_and(|code| code != 0) {
+        RunOutcome::Failed
+    } else if status == Some("completed") || exit == Some(0) {
+        RunOutcome::Completed
+    } else {
+        RunOutcome::Unknown
+    })
 }
 
 fn push_prompt(model: &mut Model, who: ParticipantId, text: &str, (ts, time_evidence): (Ts, TimeEvidence)) {
@@ -528,13 +557,22 @@ fn ingest_item(model: &mut Model, who: ParticipantId, entry: &Value, payload: &V
             if !matches!(status, Some("completed" | "failed")) {
                 return;
             }
-            let cwd = locating_cwd(model, who, cwd.as_deref()).to_path_buf();
-            if let Some(id) = id {
-                let script =
-                    argv_script(item.get("command").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]));
-                crate::remote::push_inferred(model, operation, &script);
-                push_shell(model, ShellCall { operation, script: &script, cwd: &cwd, label: "", assigns: &[] });
-                model.record_call(who, id, "bash".into(), script);
+            let invocation = cwd;
+            let cwd = locating_cwd(model, who, invocation.as_deref()).to_path_buf();
+            if id.is_some() {
+                let argv = item.get("command").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+                push_shell(
+                    model,
+                    ShellCall {
+                        operation,
+                        command: ShellCommand::Argv { argv, display: argv_script(argv) },
+                        invocation_cwd: invocation.as_deref(),
+                        outcome: command_outcome(item),
+                        cwd: &cwd,
+                        label: "",
+                        assigns: &[],
+                    },
+                );
             }
             if status != Some("completed") {
                 return;
@@ -1454,5 +1492,120 @@ mod tests {
         ingest(&mut model, p, &record(20, "event_msg", json!({"type":"task_complete"})), &sessions);
         assert_eq!(model.sessions[0].title, "Final");
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn script_run_paginated_completions_select_agent_attempts_by_source_status_and_cwd() {
+        use crate::script_runs::RunOutcome;
+
+        let mut model = Model::new(vec![PathBuf::from("/Users/x/proj")]);
+        let dir = Path::new("/nonexistent/codex/sessions");
+        let who = ensure_participant(&mut model, &dir.join("rollout-script-runs.jsonl"), dir);
+        let item = |id: &str, fields: Value| {
+            let mut item = json!({"type":"CommandExecution","id":id,"source":"unified_exec_startup"});
+            for (key, value) in fields.as_object().unwrap() {
+                item[key.as_str()] = value.clone();
+            }
+            record(
+                9,
+                "event_msg",
+                json!({"type":"item_completed","started_at_ms":t(3).timestamp_millis(),
+                    "completed_at_ms":t(7).timestamp_millis(),"item":item}),
+            )
+        };
+        let cwd = "/Users/x/proj";
+        for v in [
+            item(
+                "ok",
+                json!({"status":"completed","exit_code":0,"cwd":cwd,"command":["python3","tools/build assets.py"]}),
+            ),
+            item("failed", json!({"status":"failed","cwd":cwd,"command":["/bin/zsh","-lc","./helper.sh --fast"]})),
+            item("exit", json!({"status":"completed","exit_code":2,"cwd":cwd,"command":["node","x.js"]})),
+            item(
+                "stdin",
+                json!({"status":"completed","source":"unified_exec_interaction","interaction_input":"y\n",
+                    "cwd":cwd,"command":["python3","a.py"]}),
+            ),
+            item("user", json!({"status":"completed","source":"user_shell","cwd":cwd,"command":["python3","a.py"]})),
+            item("eval", json!({"status":"completed","cwd":cwd,"command":["python3","-c","print(1)"]})),
+            item("running", json!({"status":"inProgress","cwd":cwd,"command":["python3","a.py"]})),
+            // No recorded or session cwd: a relative operand never falls back to the first root.
+            item("no-cwd", json!({"status":"completed","command":["python3","a.py"]})),
+            item("absolute", json!({"status":"completed","command":["python3","/tmp/antty-script-run.py"]})),
+        ] {
+            ingest(&mut model, who, &v, dir);
+        }
+        assert_eq!(model.script_runs.len(), 4);
+        let run = |id: &str| &model.script_runs[&(who.0, id.to_owned())];
+        let ok = run("ok");
+        assert_eq!(ok.target.scope, Scope::Project(0));
+        assert_eq!(ok.target.rel, Path::new("tools/build assets.py"));
+        assert_eq!((ok.start, ok.end, ok.time_evidence), (t(3), t(7), TimeEvidence::Recorded));
+        assert_eq!(ok.outcome, RunOutcome::Completed);
+        assert_eq!(ok.cwd.as_deref(), Some(Path::new(cwd)));
+        assert_eq!(run("failed").target.rel, Path::new("helper.sh"));
+        assert_eq!(run("failed").outcome, RunOutcome::Failed);
+        assert_eq!(run("exit").outcome, RunOutcome::Failed);
+        let absolute = run("absolute");
+        assert_eq!(absolute.target.scope, Scope::Session(0));
+        assert_eq!(absolute.target.rel, Path::new("/tmp/antty-script-run.py"));
+        assert_eq!(absolute.cwd, None);
+        assert_eq!(model.call(who, "ok").unwrap().input, "python3 tools/build assets.py");
+    }
+
+    #[test]
+    fn script_run_legacy_completions_use_call_cwd_skip_stdin_and_never_alias_ids() {
+        use crate::script_runs::RunOutcome;
+
+        let mut model = Model::new(vec![PathBuf::from("/Users/x/proj")]);
+        let dir = Path::new("/nonexistent/codex/sessions");
+        let who = ensure_participant(&mut model, &dir.join("rollout-script-runs-legacy.jsonl"), dir);
+        let end = |sec, id: &str, fields: Value| {
+            let mut payload = json!({"type":"exec_command_end","call_id":id});
+            for (key, value) in fields.as_object().unwrap() {
+                payload[key.as_str()] = value.clone();
+            }
+            record(sec, "event_msg", payload)
+        };
+        for v in [
+            record(
+                1,
+                "response_item",
+                json!({"type":"function_call","name":"exec_command","call_id":"c1",
+                    "arguments":"{\"cmd\":\"python3 run.py\",\"workdir\":\"/Users/x/proj/sub\"}"}),
+            ),
+            record(
+                2,
+                "response_item",
+                json!({"type":"function_call","name":"write_stdin","call_id":"s1",
+                    "arguments":"{\"session_id\":1,\"chars\":\"y\\n\"}"}),
+            ),
+            end(4, "c1", json!({"command":["/bin/bash","-lc","python3 run.py"],"exit_code":1,"status":"failed"})),
+            end(
+                5,
+                "s1",
+                json!({"command":["/bin/bash","-lc","python3 run.py"],"source":"unified_exec_interaction",
+                    "interaction_input":"y\n","exit_code":0,"status":"completed","cwd":"/Users/x/proj"}),
+            ),
+            end(6, "u1", json!({"command":["python3","/tmp/antty-legacy.py"]})),
+            end(8, "d1", json!({"command":["python3","/tmp/a.py"],"exit_code":0})),
+            end(8, "d1", json!({"command":["python3","/tmp/a.py"],"exit_code":0})),
+            end(9, "d2", json!({"command":["python3","/tmp/a.py"],"exit_code":0})),
+            end(9, "d2", json!({"command":["python3","/tmp/b.py"],"exit_code":0})),
+        ] {
+            ingest(&mut model, who, &v, dir);
+        }
+        let run = |id: &str| model.script_runs.get(&(who.0, id.to_owned()));
+        let c1 = run("c1").unwrap();
+        assert_eq!((&c1.target.scope, c1.target.rel.as_path()), (&Scope::Project(0), Path::new("sub/run.py")));
+        assert_eq!(c1.cwd.as_deref(), Some(Path::new("/Users/x/proj/sub")));
+        assert_eq!((c1.start, c1.end, c1.outcome), (t(1), t(4), RunOutcome::Failed));
+        assert!(run("s1").is_none());
+        assert_eq!(run("u1").unwrap().outcome, RunOutcome::Unknown);
+        assert_eq!(run("u1").unwrap().target.scope, Scope::Session(0));
+        assert_eq!(run("d1").unwrap().outcome, RunOutcome::Completed);
+        // Conflicting targets for one completion ID link neither.
+        assert!(run("d2").is_none());
+        assert_eq!(model.script_runs.len(), 3);
     }
 }

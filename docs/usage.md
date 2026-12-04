@@ -121,18 +121,30 @@ the whole footprint of each overlapping session. In antty, file and other event 
 `you` show `–` for the selection.
 
 In Actions, `Space` toggles the highlighted checkbox, `a` checks every action, and `n` unchecks
-every action. `Enter` applies; `q` or `Esc` cancels. The separate **scripts only** checkbox narrows
+every action. `Enter` applies; `q` or `Esc` cancels. The separate **script filenames only** checkbox narrows
 file-path actions to the listed extensions without hiding evals, web searches, fetches, or MCP
 calls that you checked. To see only evals, press `F`, `n`, `Space` on the eval row, then `Enter`.
 
 An active filter hides file and directory rows without matching events. The Gantt timeline,
 Detail, `n`/`N` activity jumps, idle gaps, and `f` fit use only matching events. The status bar
-lists the selection. To clear it, check all actions with `a`, turn off **scripts only** if checked,
+lists the selection. To clear it, check all actions with `a`, turn off **script filenames only** if checked,
 and apply. The filter is not saved between launches.
 
 Detail and full-screen Diff show the command/code behind watcher events attributed to
 a tool-call window, and JSON arguments for MCP calls. The watcher state log retains
 up to 4 KiB of command text (plus a truncation marker); live transcripts take precedence.
+
+On a caller's participant row or a script file, Detail lists explicit, local script attempts
+with a recorded call result; on the script's own row each `script run` names its outcome. Select
+one and press `Enter` for full text. It leads with the last recorded revision when the evidence
+identifies one, the outcome the tool reported, and any captured changes attributed to that call.
+The recorded file text is not verified as the bytes the interpreter loaded, and missing effects
+do not mean nothing changed. Any action filter hides script runs; Detail's title says so. In
+history, a run appears once its call finished.
+
+![Animated antty walkthrough: search for scripts/gen.py and open Detail, select the first script run to see its last recorded revision, command, completed outcome and the out/report.txt change attributed to the call, select the retry to see its own revision and a failed attempt with unknown effects, select the run after a heredoc rewrite to see the revision stay unknown, then open out/report.txt and see it link back to the script call](demo/script-runs.gif)
+
+[Open the animation at full size](demo/script-runs.gif) · [VHS source](demo/script-runs.tape)
 
 For project files, Detail and full-screen Diff also show the checkout, the observed ref and
 full HEAD (or `Context: Unknown` / `Context uncertain`), the capture time for watcher

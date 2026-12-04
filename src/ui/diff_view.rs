@@ -21,6 +21,7 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, item: Option<&Deta
                 e.start.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S")
             )
         }
+        DetailItem::ScriptRun { .. } => " script run ".to_string(),
         DetailItem::Coverage { .. } => " checkout coverage ".to_string(),
         _ => " detail ".to_string(),
     };

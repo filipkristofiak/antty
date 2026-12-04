@@ -21,6 +21,7 @@ mod parse;
 pub mod pricing;
 pub mod projection;
 mod remote;
+pub mod script_runs;
 pub mod search;
 pub mod sessions;
 mod shell;

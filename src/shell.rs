@@ -1,11 +1,18 @@
 //! Shell-command intent, not observed filesystem changes.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+
 use crate::context::ContentFacts;
 use crate::model::{EventDetail, Model, Scope, TouchKind, TouchSource};
-use crate::parse::{TranscriptOp, full_text, locate, session_cell_name, write_detail};
+use crate::moves::FileTarget;
+use crate::parse::{
+    TranscriptOp, full_text, invocation_cwd, lexical_clean, locate, locate_literal, session_cell_name, write_detail,
+};
+use crate::script_runs::{RunOutcome, ScriptRun};
 
 #[derive(Default)]
 pub(crate) struct Command {
@@ -481,18 +488,194 @@ fn walk(script: &str, state: &mut State, depth: usize) {
     }
 }
 
+/// Validate before word splitting: the effects lexer deliberately discards shell syntax.
+fn simple_command(script: &str) -> bool {
+    let mut chars = script.chars().peekable();
+    let mut quote = None;
+    let mut started = false;
+    while let Some(c) = chars.next() {
+        if matches!(c, '\n' | '\r' | '\0') {
+            return false;
+        }
+        match quote {
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                }
+            }
+            Some('"') => match c {
+                '"' => quote = None,
+                '$' | '`' | '!' => return false,
+                '\\' => match chars.peek() {
+                    Some('"' | '\\' | '$' | '`') => {
+                        chars.next();
+                    }
+                    None => return false,
+                    _ => {}
+                },
+                _ => {}
+            },
+            _ => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    started = true;
+                }
+                '\\' => {
+                    if chars.next().is_none_or(|next| matches!(next, '\n' | '\r' | '\0')) {
+                        return false;
+                    }
+                    started = true;
+                }
+                ' ' | '\t' => started = false,
+                ';' | '&' | '|' | '(' | ')' | '<' | '>' | '$' | '`' | '*' | '?' | '[' | ']' | '{' | '}' | '!' | '~'
+                | '^' => return false,
+                '#' | '=' if !started => return false,
+                c if c.is_whitespace() => return false,
+                _ => started = true,
+            },
+        }
+    }
+    quote.is_none()
+}
+
+fn python(program: &str) -> bool {
+    matches!(program, "python" | "python3")
+        || program.strip_prefix("python3.").is_some_and(|version| {
+            version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+/// The literal script operand of one interpreter or direct-execution command.
+fn script_operand<T: AsRef<str>>(mut words: impl Iterator<Item = T>) -> Option<T> {
+    let program = words.next()?;
+    let name = program.as_ref();
+    let base = basename(name);
+    let deno = base == "deno";
+    if !(deno || python(base) || matches!(base, "node" | "bash" | "sh" | "zsh" | "ruby" | "perl")) {
+        let script = !name.contains("://")
+            && name.contains('/')
+            && Path::new(name).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+                matches!(ext, "py" | "js" | "mjs" | "cjs" | "ts" | "sh" | "bash" | "zsh" | "rb" | "pl")
+            });
+        return script.then_some(program);
+    }
+    if deno && words.next()?.as_ref() != "run" {
+        return None;
+    }
+    let first = words.next()?;
+    let separated = !deno && first.as_ref() == "--";
+    let operand = if separated { words.next()? } else { first };
+    let path = operand.as_ref();
+    (!path.is_empty() && path != "-" && (separated || !path.starts_with('-'))).then_some(operand)
+}
+
+fn text_operand(script: &str) -> Option<String> {
+    if !simple_command(script) {
+        return None;
+    }
+    let [command] = <[Command; 1]>::try_from(commands(script)).ok()?;
+    if command.words.first().is_none_or(|word| assignment(word)) {
+        return None;
+    }
+    script_operand(command.words.into_iter())
+}
+
+/// The script of `sh|bash|zsh -c|-lc <script>`; other argv stays literal.
+pub(crate) fn shell_command_body(argv: &[Value]) -> Option<&str> {
+    let [program, flag, script, ..] = argv else { return None };
+    if matches!(basename(program.as_str()?), "sh" | "bash" | "zsh") && matches!(flag.as_str(), Some("-c" | "-lc")) {
+        script.as_str()
+    } else {
+        None
+    }
+}
+
+fn argv_operand(argv: &[Value]) -> Option<Cow<'_, str>> {
+    if argv.iter().any(|arg| arg.as_str().is_none_or(|arg| arg.contains('\0'))) {
+        return None;
+    }
+    if let Some(script) = shell_command_body(argv) {
+        return text_operand(script).map(Cow::Owned);
+    }
+    script_operand(argv.iter().filter_map(Value::as_str)).map(Cow::Borrowed)
+}
+
+pub(crate) fn result_outcome(is_error: Option<bool>) -> RunOutcome {
+    match is_error {
+        Some(true) => RunOutcome::Failed,
+        Some(false) => RunOutcome::Completed,
+        None => RunOutcome::Unknown,
+    }
+}
+
+pub(crate) enum ShellCommand<'a> {
+    Text(&'a str),
+    /// Literal argv plus its existing display rendering, which is never used to find a path.
+    Argv {
+        argv: &'a [Value],
+        display: String,
+    },
+}
+
 pub(crate) struct ShellCall<'a> {
     pub(crate) operation: TranscriptOp<'a>,
-    pub(crate) script: &'a str,
+    pub(crate) command: ShellCommand<'a>,
+    /// The recorded invocation directory, without any project-root fallback.
+    pub(crate) invocation_cwd: Option<&'a Path>,
+    /// None when this result is not evidence of a script attempt.
+    pub(crate) outcome: Option<RunOutcome>,
+    /// Base for inferred shell writes, which keeps the established display fallback.
     pub(crate) cwd: &'a Path,
     pub(crate) label: &'a str,
     pub(crate) assigns: &'a [(String, String)],
 }
 
 pub(crate) fn push_shell(model: &mut Model, call: ShellCall<'_>) {
-    let who = call.operation.who;
+    let operation = call.operation;
+    let who = operation.who;
+    let mut located = false;
+    if let (Some(id), Some(outcome)) = (operation.id, call.outcome.clone()) {
+        let operand = match &call.command {
+            ShellCommand::Text(script) => text_operand(script).map(Cow::Owned),
+            ShellCommand::Argv { argv, .. } => argv_operand(argv),
+        };
+        let cwd = invocation_cwd(model, who, call.invocation_cwd);
+        if let Some(path) = operand
+            && let Some((scope, rel)) = locate_literal(model, who, &path, cwd)
+        {
+            let run = ScriptRun {
+                target: FileTarget { scope, rel },
+                cwd: cwd.map(lexical_clean),
+                start: operation.start,
+                end: operation.end,
+                time_evidence: operation.time_evidence,
+                outcome,
+            };
+            located = true;
+            model.record_script_run(who, id, run);
+        }
+    }
+    let script = match &call.command {
+        ShellCommand::Text(script) => *script,
+        ShellCommand::Argv { display, .. } => display.as_str(),
+    };
+    crate::remote::push_inferred(model, operation, script);
+    push_effects(model, operation, script, &call);
+    let Some(id) = operation.id else { return };
+    match call.command {
+        // Result-only omp traces have no start record that could have stored the command.
+        ShellCommand::Text(script) if located && model.call(who, id).is_none() => {
+            model.record_call(who, id, "bash".into(), script.to_owned());
+        }
+        ShellCommand::Text(_) => {}
+        ShellCommand::Argv { display, .. } => model.record_call(who, id, "bash".into(), display),
+    }
+}
+
+fn push_effects(model: &mut Model, operation: TranscriptOp<'_>, script: &str, call: &ShellCall<'_>) {
+    let who = operation.who;
     let mut inline = 0;
-    for effect in effects(call.script, call.cwd, call.assigns) {
+    for effect in effects(script, call.cwd, call.assigns) {
         let (source, scope, rel, detail, content) = match effect {
             Effect::Write { target, cwd, content, append } => {
                 let Some((scope @ (Scope::Project(_) | Scope::External | Scope::Session(_)), rel)) =
@@ -533,7 +716,7 @@ pub(crate) fn push_shell(model: &mut Model, call: ShellCall<'_>) {
                 let rel = model.sessions[s].file.with_extension("").join("shell").join(session_cell_name(
                     label,
                     ext,
-                    call.operation.start,
+                    operation.start,
                 ));
                 let after = full_text(Some(&body));
                 (
@@ -545,7 +728,7 @@ pub(crate) fn push_shell(model: &mut Model, call: ShellCall<'_>) {
                 )
             }
         };
-        let mut event = call.operation.event(rel, scope, TouchKind::Write, TouchSource::Tool(source.into()), detail);
+        let mut event = operation.event(rel, scope, TouchKind::Write, TouchSource::Tool(source.into()), detail);
         event.content = content;
         model.push_event(event);
     }
@@ -648,5 +831,82 @@ mod tests {
             assert_eq!(run(&format!("{command} <<EOF\nx\nEOF")), [], "{command}");
         }
         assert_eq!(run("python3 - > out.txt <<EOF\nx\nEOF"), [inline("py", "x\n"), write("out.txt", None, false)]);
+    }
+
+    #[test]
+    fn script_run_recognizes_one_literal_script_command() {
+        for (command, path) in [
+            ("python3 \"tools/build assets.py\"", "tools/build assets.py"),
+            ("./helper.sh", "./helper.sh"),
+            ("python3.12 run.py --flag value", "run.py"),
+            ("/usr/bin/python3 /tmp/helper.py", "/tmp/helper.py"),
+            ("node -- -dash.js", "-dash.js"),
+            ("deno run main.ts", "main.ts"),
+            ("bash scripts/x.sh a b", "scripts/x.sh"),
+            ("perl 'a b.pl'", "a b.pl"),
+            ("tools/a\\ b.rb", "tools/a b.rb"),
+        ] {
+            assert_eq!(text_operand(command).as_deref(), Some(path), "{command}");
+        }
+        for command in [
+            "",
+            "cat helper.py",
+            "helper.py",
+            "python -m tool",
+            "python -c 'print(1)'",
+            "python3 -u run.py",
+            "python3 -",
+            "python3 < run.py",
+            "python3 - <<'EOF'\nprint(1)\nEOF",
+            "python3 run.py\necho done",
+            "python3 $D/run.py",
+            "python3 \"$D/run.py\"",
+            "python3 ~/run.py",
+            "python3 *.py",
+            "python3 `x`.py",
+            "false && python3 run.py",
+            "python3 run.py | tee out",
+            "python3 run.py; echo",
+            "python3 run.py > out",
+            "python3 run.py &",
+            "(python3 run.py)",
+            "f() { python3 run.py; }",
+            "python3 run.py # note",
+            "python3 'run.py",
+            "ssh host python3 run.py",
+            "ssh host 'python3 run.py'",
+            "X=1 python3 run.py",
+            "env python3 run.py",
+            "time python3 run.py",
+            "echo python3 run.py",
+            "python2 run.py",
+            "deno run -- main.ts",
+            "./notes.txt",
+        ] {
+            assert_eq!(text_operand(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn script_run_keeps_codex_argv_boundaries() {
+        use serde_json::json;
+        let operand = |argv: Value| argv_operand(argv.as_array().unwrap()).map(Cow::into_owned);
+        for (argv, path) in [
+            (json!(["python3", "tools/build assets.py", "--out", "x y"]), "tools/build assets.py"),
+            (json!(["/bin/zsh", "-lc", "python3 'a b.py'"]), "a b.py"),
+            (json!(["./run;rm.sh"]), "./run;rm.sh"),
+        ] {
+            assert_eq!(operand(argv.clone()).as_deref(), Some(path), "{argv}");
+        }
+        for argv in [
+            json!(["/bin/zsh", "-lc", "python3 a.py && rm x"]),
+            json!(["python3", "-c", "print(1)"]),
+            json!(["ssh", "h", "python3", "a.py"]),
+            json!(["bash", "-lc"]),
+            json!(["python3", 1]),
+            json!([]),
+        ] {
+            assert_eq!(operand(argv.clone()), None, "{argv}");
+        }
     }
 }

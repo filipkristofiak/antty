@@ -10,11 +10,13 @@ use crate::context::{
     ObservedFs, PathPresence, PathSample, RenameEndpoint, SampleId, TimeEvidence,
 };
 use crate::context_log::{WatchAuthor, WatchRecord};
-use crate::model::{EventDetail, FileEvent, FsChange, Model, ParticipantId, Scope, TouchKind, TouchSource, Ts};
+use crate::model::{
+    EventDetail, FileEvent, FsChange, Model, ParticipantId, Scope, ToolWindow, TouchKind, TouchSource, Ts,
+};
 use crate::watch::FsKind;
 
 const CLASSIFY_DELAY_SECS: i64 = 5;
-const TOOL_RECEIPT_SLACK_SECS: i64 = 8;
+pub(crate) const TOOL_RECEIPT_SLACK_SECS: i64 = 8;
 const PERSIST_INPUT_MAX: usize = 4096;
 
 fn cap_input(s: &str) -> String {
@@ -403,14 +405,40 @@ fn is_echo(
         })
 }
 
+/// A closed window could have produced a change received at `at` in checkout `root`, `context`.
+fn window_compatible(model: &Model, window: &ToolWindow, root: usize, at: Ts, context: EventContext) -> bool {
+    let Some(end) = window.end else { return false };
+    window.start <= at
+        && at <= end + Duration::seconds(TOOL_RECEIPT_SLACK_SECS)
+        && model.execution_root(window.who, window.cwd.as_deref()) == Some(root)
+        && model.resolve_context(root, window.start, end.max(at), window.time_evidence) == context
+}
+
+/// The current window of call `(who, id)` matches a change at `at`, and no other window in that
+/// checkout competes for it: neither a compatible closed one nor one still open at `at`.
+pub(crate) fn call_owns_change(
+    model: &Model,
+    (who, id): (ParticipantId, &str),
+    root: usize,
+    at: Ts,
+    context: EventContext,
+) -> bool {
+    let mut own = false;
+    for window in &model.tool_windows {
+        if window.who == who && window.tool_call_id == id {
+            own |= window_compatible(model, window, root, at, context);
+        } else if match window.end {
+            Some(_) => window_compatible(model, window, root, at, context),
+            None => window.start <= at && model.execution_root(window.who, window.cwd.as_deref()) == Some(root),
+        } {
+            return false;
+        }
+    }
+    own
+}
+
 fn window_author(model: &Model, root: usize, at: Ts, context: EventContext) -> Option<WatchAuthor> {
-    let mut matching = model.tool_windows.iter().filter(|window| {
-        let Some(end) = window.end else { return false };
-        window.start <= at
-            && at <= end + Duration::seconds(TOOL_RECEIPT_SLACK_SECS)
-            && model.execution_root(window.who, window.cwd.as_deref()) == Some(root)
-            && model.resolve_context(root, window.start, end.max(at), window.time_evidence) == context
-    });
+    let mut matching = model.tool_windows.iter().filter(|window| window_compatible(model, window, root, at, context));
     let window = matching.next()?;
     if matching.next().is_some() {
         return None;

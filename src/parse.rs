@@ -5,10 +5,10 @@ use serde_json::Value;
 
 use crate::context::{ContentFacts, ContentState, ContentUnavailable, EventContext, TimeEvidence};
 use crate::model::{
-    self, ActivityInterval, EventDetail, FileEvent, Model, ParticipantId, ParticipantKind, Pending, ProjectRoot,
-    Prompt, Scope, Tokens, TouchKind, TouchSource, Ts, Usage,
+    self, ActivityInterval, EventDetail, FileEvent, Model, ParticipantId, ParticipantKind, Pending, Prompt, Scope,
+    Tokens, TouchKind, TouchSource, Ts, Usage,
 };
-use crate::shell::{ShellCall, push_shell};
+use crate::shell::{ShellCall, ShellCommand, push_shell, result_outcome};
 
 // ---------------------------------------------------------------------------
 // path normalization
@@ -30,7 +30,7 @@ fn strip_selector(p: &str) -> &str {
     strip_one_selector(strip_one_selector(p))
 }
 
-fn lexical_clean(p: &Path) -> PathBuf {
+pub(crate) fn lexical_clean(p: &Path) -> PathBuf {
     use std::path::Component;
     let mut out: Vec<Component> = Vec::new();
     for comp in p.components() {
@@ -73,7 +73,8 @@ fn absolutize(raw: &str, file_cwd: &Path) -> Option<PathBuf> {
 
 /// Resolve a tool-arg path string to a project-root-relative path, or None if it
 /// falls outside every project root (or is a URL / tool device target).
-pub fn normalize(raw: &str, file_cwd: &Path, roots: &[ProjectRoot]) -> Option<(usize, PathBuf)> {
+#[cfg(test)]
+pub fn normalize(raw: &str, file_cwd: &Path, roots: &[model::ProjectRoot]) -> Option<(usize, PathBuf)> {
     model::project_rel(roots, &absolutize(raw, file_cwd)?)
 }
 
@@ -118,19 +119,48 @@ pub(crate) fn locate(model: &Model, who: ParticipantId, raw: &str, file_cwd: &Pa
         }
         return Some((Scope::Session(s), model.sessions[s].file.with_extension("").join("local").join(name)));
     }
-    if let Some((root, rel)) = normalize(raw, file_cwd, &model.roots) {
-        return Some((Scope::Project(root), rel));
+    Some(classify(model, who, absolutize(raw, file_cwd)?))
+}
+
+/// Section and `FileEvent.rel` for an absolute, lexically-clean path.
+fn classify(model: &Model, who: ParticipantId, abs: PathBuf) -> (Scope, PathBuf) {
+    if let Some((root, rel)) = model::project_rel(&model.roots, &abs) {
+        return (Scope::Project(root), rel);
     }
-    let abs = absolutize(raw, file_cwd)?;
     if let Some((s, _)) = model.session_dir_split(&abs) {
-        return Some((Scope::Session(s), abs));
+        return (Scope::Session(s), abs);
     }
     if let Some(s) = model.participants[who.0].session
         && temp_roots().iter().any(|t| abs.starts_with(t))
     {
-        return Some((Scope::Session(s), abs));
+        return (Scope::Session(s), abs);
     }
-    Some((Scope::External, abs))
+    (Scope::External, abs)
+}
+
+/// Classify a literal argv path as the process saw it: no selector or query stripping,
+/// tool-URI mapping or home expansion. A relative path needs a recorded absolute `cwd`.
+pub(crate) fn locate_literal(
+    model: &Model,
+    who: ParticipantId,
+    raw: &str,
+    cwd: Option<&Path>,
+) -> Option<(Scope, PathBuf)> {
+    if raw.is_empty() || raw.contains("://") {
+        return None;
+    }
+    let path = Path::new(raw);
+    let abs = if path.is_absolute() { lexical_clean(path) } else { lexical_clean(&cwd?.join(path)) };
+    Some(classify(model, who, abs))
+}
+
+/// The absolute invocation directory: recorded for the call, else its session's. Unlike
+/// [`locating_cwd`], never the first project root.
+pub(crate) fn invocation_cwd<'a>(model: &'a Model, who: ParticipantId, cwd: Option<&'a Path>) -> Option<&'a Path> {
+    cwd.filter(|cwd| cwd.is_absolute()).or_else(|| {
+        let session = model.participants[who.0].session?;
+        Some(model.sessions[session].cwd.as_path()).filter(|cwd| cwd.is_absolute())
+    })
 }
 
 /// These fields describe the recorded invocation, not a directory inferred from a command.
@@ -627,8 +657,11 @@ fn ingest_assistant(model: &mut Model, who: ParticipantId, v: &Value, msg: &Valu
             if let Some(call) = model.tool_calls.get_mut(&key) {
                 call.cwd = cwd.clone();
             }
-            if let Some(window) = model.tool_windows.iter_mut().rev().find(|w| w.who == who && w.tool_call_id == id) {
+            if let Some(window) = model.tool_windows.iter_mut().rev().find(|w| w.who == who && w.tool_call_id == id)
+                && window.cwd != cwd
+            {
                 window.cwd = cwd;
+                model.revision += 1;
             }
             if let Some(call) = model.calls.get_mut(&key) {
                 call.input = omp_call_input(&pending.tool, &pending.args);
@@ -722,11 +755,18 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
         model.record_call(who, tool_call_id, mcp_label(server, tool), pending.args.to_string());
     }
     let file_cwd = locating_cwd(model, who, pending.cwd.as_deref()).to_path_buf();
+    let is_error = msg.get("isError").and_then(Value::as_bool);
     if pending.tool == "bash"
         && let Some(script) = pending.args.get("command").and_then(Value::as_str)
     {
-        crate::remote::push_inferred(model, operation, script);
-        let cwd = pending.args.get("cwd").and_then(Value::as_str).map(|p| file_cwd.join(p));
+        let arg_cwd = pending.args.get("cwd").and_then(Value::as_str).map(Path::new);
+        let cwd = arg_cwd.map(|p| file_cwd.join(p));
+        // A relative `cwd` argument joins once against the recorded or session directory.
+        let invocation = match arg_cwd {
+            Some(p) if p.is_absolute() => Some(p.to_path_buf()),
+            Some(p) => invocation_cwd(model, who, pending.cwd.as_deref()).map(|base| base.join(p)),
+            None => pending.cwd.clone(),
+        };
         let assigns = details
             .pointer("/trace/history")
             .and_then(Value::as_array)
@@ -743,7 +783,9 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
             model,
             ShellCall {
                 operation,
-                script,
+                command: ShellCommand::Text(script),
+                invocation_cwd: invocation.as_deref(),
+                outcome: Some(result_outcome(is_error)),
                 cwd: cwd.as_deref().unwrap_or(&file_cwd),
                 label: pending.args.get("i").and_then(Value::as_str).unwrap_or_default(),
                 assigns: &assigns,
@@ -768,7 +810,7 @@ fn ingest_tool_result(model: &mut Model, who: ParticipantId, v: &Value, msg: &Va
         model.push_event(event);
     }
 
-    if msg.get("isError").and_then(|x| x.as_bool()).unwrap_or(false) {
+    if is_error.unwrap_or(false) {
         return;
     }
     if let Some(raw_tool) = pending.tool.strip_prefix("mcp__") {
@@ -989,7 +1031,7 @@ mod tests {
         PathBuf::from("/Users/x/projects/tools/hlit")
     }
 
-    fn roots(r: &Path) -> Vec<ProjectRoot> {
+    fn roots(r: &Path) -> Vec<model::ProjectRoot> {
         Model::new(vec![r.to_path_buf()]).roots
     }
 
@@ -1912,5 +1954,60 @@ mod tests {
             EventDetail::Search { sources } => assert_eq!(sources.len(), 2),
             other => panic!("expected Search, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn script_run_omp_results_record_attempts_from_the_participant_cwd() {
+        use crate::script_runs::RunOutcome;
+        use serde_json::json;
+
+        let a = PathBuf::from("/projects/repo");
+        let b = PathBuf::from("/projects/repo-feature");
+        let (mut model, who) = model_with_main(b.clone());
+        model.roots = Model::new(vec![a, b.clone()]).roots;
+        let call = |model: &mut Model, id: &str, args: Value, is_error: Option<bool>| {
+            let assistant = json!({"type":"message","timestamp":"2026-01-01T00:00:00Z","message":{
+                "role":"assistant","content":[{"type":"toolCall","id":id,"name":"bash","arguments":args}]
+            }});
+            ingest(model, who, &assistant, 30);
+            let mut result = json!({"role":"toolResult","toolCallId":id,"timestamp":1767225605000i64});
+            if let Some(is_error) = is_error {
+                result["isError"] = json!(is_error);
+            }
+            ingest(model, who, &json!({"type":"message","message":result}), 30);
+        };
+        call(&mut model, "ok", json!({"command":"python3 \"tools/build assets.py\""}), Some(false));
+        call(&mut model, "failed", json!({"command":"./helper.sh","cwd":"sub"}), Some(true));
+        call(&mut model, "unknown", json!({"command":"python3 /tmp/antty-script-run.py"}), None);
+        call(&mut model, "eval", json!({"command":"python3 -c 'print(1)'"}), Some(false));
+        call(&mut model, "cat", json!({"command":"cat tools/x.py"}), Some(false));
+
+        assert_eq!(model.script_runs.len(), 3);
+        let run = |id: &str| &model.script_runs[&(who.0, id.to_owned())];
+        let ok = run("ok");
+        assert_eq!(ok.target.scope, Scope::Project(1));
+        assert_eq!(ok.target.rel, Path::new("tools/build assets.py"));
+        assert_eq!(ok.cwd.as_deref(), Some(b.as_path()));
+        assert_eq!(ok.outcome, RunOutcome::Completed);
+        assert_eq!(
+            (ok.start, ok.end, ok.time_evidence),
+            (
+                parse_ts_iso("2026-01-01T00:00:00Z").unwrap(),
+                parse_ts_iso("2026-01-01T00:00:05Z").unwrap(),
+                TimeEvidence::Recorded
+            )
+        );
+        // The assistant/result-only trace had no start record holding the command.
+        assert_eq!(model.call(who, "ok").unwrap().input, "python3 \"tools/build assets.py\"");
+        let failed = run("failed");
+        assert_eq!(failed.target.scope, Scope::Project(1));
+        assert_eq!(failed.target.rel, Path::new("sub/helper.sh"));
+        assert_eq!(failed.cwd.as_deref(), Some(b.join("sub").as_path()));
+        assert_eq!(failed.outcome, RunOutcome::Failed);
+        let unknown = run("unknown");
+        assert_eq!(unknown.target.scope, Scope::Session(0));
+        assert_eq!(unknown.target.rel, Path::new("/tmp/antty-script-run.py"));
+        assert_eq!(unknown.outcome, RunOutcome::Unknown);
+        assert!(model.call(who, "cat").is_none());
     }
 }

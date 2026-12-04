@@ -13,8 +13,9 @@ use antty::context::{
     TimeEvidence,
 };
 
-use antty::model::{EventDetail, FileEvent, FsChange, Model, ParticipantKind, Scope, TouchSource, Ts};
-use antty::tree::Row;
+use antty::model::{EventDetail, FileEvent, FsChange, Model, ParticipantId, ParticipantKind, Scope, TouchSource, Ts};
+use antty::script_runs::{Revision, RunOutcome, ScriptRun};
+use antty::tree::{FileOwner, NodeKey, Row};
 
 use super::gantt_pane::branch_span;
 use super::{AppRef, DetailItem};
@@ -105,6 +106,81 @@ pub fn display_scoped(model: &Model, scope: Scope, rel: &Path) -> String {
     }
 }
 
+fn run_admitted(app: &AppRef, who: ParticipantId, run: &ScriptRun) -> bool {
+    if !app.model.visible(who)
+        || app.projection.cutoff.is_some_and(|at| run.time_evidence != TimeEvidence::Recorded || run.end > at)
+    {
+        return false;
+    }
+    let root = app.model.execution_root(who, run.cwd.as_deref());
+    if let Some(checkout) = &app.projection.checkout
+        && (root.is_none() || root != app.model.checkout_root(checkout))
+    {
+        return false;
+    }
+    let context = root
+        .map_or(EventContext::Unknown, |root| app.model.resolve_context(root, run.start, run.end, run.time_evidence));
+    app.projection.scope.admits(app.model, context)
+}
+
+fn append_runs(app: &AppRef, row: Row, items: &mut Vec<(Ts, DetailItem)>) {
+    if app.model.action_filter.is_none() {
+        items.extend(row_runs(app, row));
+    }
+}
+
+/// The selected row has admitted script runs that the action filter keeps out of Detail.
+pub(crate) fn runs_hidden_by_filter(app: &AppRef) -> bool {
+    app.model.action_filter.is_some()
+        && app.rows.get(app.ui.selected).is_some_and(|&row| !row_runs(app, row).is_empty())
+}
+
+/// Admitted runs belonging to `row`, before action filtering.
+fn row_runs(app: &AppRef, row: Row) -> Vec<(Ts, DetailItem)> {
+    let mut items = Vec::new();
+    if app.model.script_runs.is_empty() {
+        return items;
+    }
+    let leaf = match row {
+        Row::Participant(..) => None,
+        Row::Node(idx) if !app.tree.nodes[idx].is_dir => Some(&app.tree.nodes[idx]),
+        _ => return items,
+    };
+    // Display paths can be compacted or lossy. Match non-project leaves by event identity.
+    let mut scoped = std::collections::HashSet::new();
+    if let Some(node) = leaf
+        && matches!(node.key, NodeKey::Other(_))
+    {
+        scoped.extend(node.events.iter().filter_map(|&i| {
+            let e = &app.model.events[i];
+            matches!(e.scope, Scope::Session(_) | Scope::External).then_some((e.scope, e.rel.as_path()))
+        }));
+    }
+    for ((who, id), run) in &app.model.script_runs {
+        let caller = ParticipantId(*who);
+        let matched = match (row, leaf.map(|node| &node.key)) {
+            (Row::Participant(pid, _), _) => pid == caller,
+            (_, Some(NodeKey::File { owner, rel, .. })) => {
+                matches!(run.target.scope, Scope::Project(root)
+                if run.target.rel == *rel
+                    && match owner {
+                        FileOwner::Merged => true,
+                        FileOwner::Checkout(checkout) => app.model.checkout_root(checkout) == Some(root),
+                    })
+            }
+            _ => scoped.contains(&(run.target.scope, run.target.rel.as_path())),
+        };
+        if matched && run_admitted(app, caller, run) {
+            items.push((run.end, DetailItem::ScriptRun { who: caller, id: id.clone() }));
+        }
+    }
+    items
+}
+
+pub(super) fn script_run<'a>(app: &AppRef<'a>, who: ParticipantId, id: &str) -> &'a ScriptRun {
+    &app.model.script_runs[&(who.0, id.to_owned())]
+}
+
 /// The selected row's events/spans/prompts, newest first.
 pub fn resolve_items(app: &AppRef) -> Vec<DetailItem> {
     if let Some(activity) = &app.ui.linked_activity {
@@ -113,7 +189,8 @@ pub fn resolve_items(app: &AppRef) -> Vec<DetailItem> {
     if app.ui.selected >= app.rows.len() {
         return Vec::new();
     }
-    let mut items: Vec<(Ts, DetailItem)> = match app.rows[app.ui.selected] {
+    let row = app.rows[app.ui.selected];
+    let mut items: Vec<(Ts, DetailItem)> = match row {
         Row::Node(idx) => app.tree.nodes[idx]
             .events
             .iter()
@@ -170,7 +247,17 @@ pub fn resolve_items(app: &AppRef) -> Vec<DetailItem> {
         }
         Row::Section(_) | Row::Fold | Row::BranchFold | Row::Branch(_) => Vec::new(),
     };
-    items.sort_by_key(|a| std::cmp::Reverse(a.0));
+    append_runs(app, row, &mut items);
+    items.sort_by(|(a_time, a), (b_time, b)| {
+        b_time.cmp(a_time).then_with(|| match (a, b) {
+            (DetailItem::ScriptRun { who: a, id: a_id }, DetailItem::ScriptRun { who: b, id: b_id }) => {
+                (a, a_id).cmp(&(b, b_id))
+            }
+            (DetailItem::ScriptRun { .. }, _) => std::cmp::Ordering::Greater,
+            (_, DetailItem::ScriptRun { .. }) => std::cmp::Ordering::Less,
+            _ => std::cmp::Ordering::Equal,
+        })
+    });
     items.into_iter().map(|(_, it)| it).collect()
 }
 
@@ -186,6 +273,7 @@ pub(super) fn item_at(items: &[DetailItem], selected: usize) -> Option<&DetailIt
 pub fn item_time(item: &DetailItem, app: &AppRef) -> Ts {
     match item {
         DetailItem::Event(idx) => app.model.events[*idx].end,
+        DetailItem::ScriptRun { who, id } => script_run(app, *who, id).end,
         DetailItem::Span { end, .. } => *end,
         DetailItem::Prompt { at, .. } => *at,
         DetailItem::Coverage { start, .. } => *start,
@@ -330,6 +418,16 @@ fn item_line(app: &AppRef, item: &DetailItem, selected: bool) -> Line<'static> {
                 Line::from(spans)
             }
         }
+        DetailItem::ScriptRun { who, id } => {
+            let run = script_run(app, *who, id);
+            // On the script's own row the path repeats the row; the outcome tells attempts apart.
+            let label = if matches!(app.rows.get(app.ui.selected), Some(Row::Node(_))) {
+                outcome_short(run.outcome).to_owned()
+            } else {
+                safe_label(&display_scoped(app.model, run.target.scope, &run.target.rel))
+            };
+            Line::from(format!("{}  script run  {label}", local(run.start).format("%H:%M:%S")))
+        }
         DetailItem::Span { who, start, .. } => {
             Line::from(format!("{}  {}  active", local(*start).format("%H:%M:%S"), app.model.participants[who.0].label))
         }
@@ -446,15 +544,52 @@ fn content_change(lines: &mut Vec<Line<'static>>, model: &Model, e: &FileEvent) 
 }
 
 fn safe_label(text: &str) -> String {
-    text.chars()
-        .flat_map(|c| if c.is_control() { c.escape_default().to_string().chars().collect::<Vec<_>>() } else { vec![c] })
-        .collect()
+    let mut safe = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() {
+            safe.extend(ch.escape_default());
+        } else {
+            safe.push(ch);
+        }
+    }
+    safe
 }
 
 fn strong_line(lines: &mut Vec<Line<'static>>, text: &str, width: u16) {
     let mut wrapped = Vec::new();
     evidence_line(&mut wrapped, text, width);
     lines.extend(wrapped.into_iter().map(Stylize::bold));
+}
+
+/// Bold, wrapped at word boundaries so times and labels stay whole.
+fn strong_words(lines: &mut Vec<Line<'static>>, text: &str, width: u16) {
+    for row in antty::tui::wrap_words(text, usize::from(width.max(1))) {
+        lines.push(Line::from(row).bold());
+    }
+}
+
+/// Truncate a list row to `width` cells, marking the cut with an ellipsis.
+fn fit_line(line: Line<'static>, width: usize) -> Line<'static> {
+    if line.width() <= width || width == 0 {
+        return line;
+    }
+    let mut out = Line::default().style(line.style);
+    let mut used = 0;
+    for span in line.spans {
+        let mut text = String::new();
+        for c in span.content.chars() {
+            let cols = c.width().unwrap_or(0);
+            if used + cols + 1 > width {
+                out.push_span(TSpan::styled(text, span.style));
+                out.push_span(TSpan::styled("…", span.style));
+                return out;
+            }
+            used += cols;
+            text.push(c);
+        }
+        out.push_span(TSpan::styled(text, span.style));
+    }
+    out
 }
 
 fn context_lines(app: &AppRef, i: usize, lines: &mut Vec<Line<'static>>, foot: &mut Vec<Line<'static>>, width: u16) {
@@ -542,6 +677,143 @@ fn context_lines(app: &AppRef, i: usize, lines: &mut Vec<Line<'static>>, foot: &
     }
 }
 
+fn link_visible(app: &AppRef, i: usize) -> bool {
+    app.projection.visible(app.model, i) && withheld(app, &app.model.events[i]).is_none()
+}
+
+fn change_lines(app: &AppRef, effects: &[usize], lines: &mut Vec<Line<'static>>, width: u16) {
+    let visible: Vec<usize> = effects.iter().copied().filter(|&i| link_visible(app, i)).collect();
+    if visible.is_empty() {
+        let label = if effects.is_empty() {
+            "No captured effects; effects unknown"
+        } else {
+            "No attributed changes visible in this view"
+        };
+        evidence_line(lines, label, width);
+        return;
+    }
+    let lead = if visible.len() == effects.len() {
+        "Changes attributed to this call:"
+    } else {
+        "Visible changes attributed to this call:"
+    };
+    evidence_line(lines, lead, width);
+    for i in visible {
+        evidence_line(lines, &format!("  {}", safe_label(&display_target(app.model, &app.model.events[i]))), width);
+    }
+}
+
+fn outcome_label(outcome: RunOutcome) -> &'static str {
+    match outcome {
+        RunOutcome::Completed => "Outcome: tool reported completion",
+        RunOutcome::Failed => "Outcome: tool reported failure",
+        RunOutcome::Unknown => "Outcome: unknown",
+    }
+}
+
+fn outcome_short(outcome: RunOutcome) -> &'static str {
+    match outcome {
+        RunOutcome::Completed => "completed",
+        RunOutcome::Failed => "failed",
+        RunOutcome::Unknown => "outcome unknown",
+    }
+}
+
+fn run_lines(app: &AppRef, who: ParticipantId, id: &str, width: u16) -> Vec<Line<'static>> {
+    let index = app.script_run_index();
+    let run = script_run(app, who, id);
+    let mut lines = Vec::new();
+    let revision = match index.revision_for(who, id) {
+        Revision::Event(i) if link_visible(app, i) => {
+            let e = &app.model.events[i];
+            strong_words(
+                &mut lines,
+                &format!(
+                    "Last recorded revision: {} {} · {}",
+                    local(e.start).format("%Y-%m-%d"),
+                    super::history::interval(e.start, e.end),
+                    safe_label(author_label(app.model, e)),
+                ),
+                width,
+            );
+            e.content.as_ref().and_then(|facts| match &facts.after {
+                ContentState::Text(text) => Some(text.as_ref()),
+                _ => None,
+            })
+        }
+        Revision::Event(_) => {
+            strong_words(&mut lines, "Revision unknown: not visible in this view", width);
+            None
+        }
+        Revision::Unknown(reason) => {
+            strong_words(&mut lines, &format!("Revision unknown: {reason}"), width);
+            None
+        }
+    };
+    // The answer first: revision, outcome and effects stay above long paths and commands.
+    evidence_line(&mut lines, outcome_label(run.outcome), width);
+    change_lines(app, index.effects(who, id), &mut lines, width);
+    let target = safe_label(&display_scoped(app.model, run.target.scope, &run.target.rel));
+    evidence_line(&mut lines, &format!("Script: {target}"), width);
+    let caller = safe_label(&app.model.participants[who.0].label);
+    let time = super::history::interval(run.start, run.end);
+    let timing = if run.time_evidence == TimeEvidence::Recorded { "" } else { " (fallback time)" };
+    evidence_line(&mut lines, &format!("Caller: {caller} · {time}{timing}"), width);
+    if let Some(call) = app.model.call(who, id) {
+        evidence_line(&mut lines, &format!("Command: {}", safe_label(&call.input)), width);
+    }
+    if let Some(text) = revision {
+        lines.push(Line::default());
+        lines.push(Line::from("Recorded file text (not verified as executed):").bold());
+        if text.is_empty() {
+            lines.push(Line::from("(empty file)"));
+        } else {
+            for line in text.split_terminator('\n') {
+                evidence_line(&mut lines, &safe_label(line), width);
+            }
+        }
+    }
+    lines
+}
+
+fn event_run_lines(app: &AppRef, i: usize, lines: &mut Vec<Line<'static>>, width: u16) {
+    if app.ui.linked_activity.is_some() || !link_visible(app, i) {
+        return;
+    }
+    let event = &app.model.events[i];
+    let source_cell = matches!(&event.source, TouchSource::Tool(tool) if matches!(tool.as_str(), "inline" | "eval"));
+    if !source_cell && (app.model.script_runs.is_empty() || app.model.action_filter.is_some()) {
+        return;
+    }
+    let index = app.script_run_index();
+    if source_cell {
+        change_lines(app, index.cell_effects(i), lines, width);
+    }
+    if app.model.action_filter.is_some() {
+        return;
+    }
+    for (keys, revision) in [(index.revisions_using(i), true), (index.runs_affecting(i), false)] {
+        for key in keys {
+            let who = ParticipantId(key.0);
+            let run = &app.model.script_runs[key];
+            if !run_admitted(app, who, run) {
+                continue;
+            }
+            let lead = if revision { "Last recorded revision for script run" } else { "Attributed to script call" };
+            let target = safe_label(&display_scoped(app.model, run.target.scope, &run.target.rel));
+            let caller = safe_label(&app.model.participants[who.0].label);
+            let at = local(run.start).format("%H:%M:%S");
+            evidence_line(lines, &format!("{lead}: {target} · {caller} · {at}"), width);
+            if revision {
+                if let Some(call) = app.model.calls.get(key) {
+                    evidence_line(lines, &format!("  Command: {}", safe_label(&call.input)), width);
+                }
+                evidence_line(lines, outcome_label(run.outcome), width);
+            }
+        }
+    }
+}
+
 pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'static>> {
     match item {
         DetailItem::Event(idx) => {
@@ -574,7 +846,11 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
             }
             let mut evidence_tail = Vec::new();
             context_lines(app, *idx, &mut lines, &mut evidence_tail, width);
-            let call = e.tool_call_id.as_deref().and_then(|id| app.model.call(e.who, id));
+            let call = e
+                .tool_call_id
+                .as_deref()
+                .and_then(|id| app.model.call(e.who, id))
+                .filter(|_| !matches!(e.source, TouchSource::Window(_)) || withheld(app, e).is_none());
             let title = match (&e.source, call) {
                 (TouchSource::Window(tool), Some(_)) => Some(format!("during {tool} call:")),
                 (TouchSource::Inferred, Some(call)) => Some(format!("inferred from {} command:", call.tool)),
@@ -587,13 +863,18 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
             let mut printed_call = false;
             if let (Some(title), Some(call)) = (title, call) {
                 lines.push(Line::from(title));
-                lines.extend(call.input.lines().map(|line| Line::from(format!("  {line}"))));
+                for line in call.input.lines() {
+                    evidence_line(&mut lines, &format!("  {}", safe_label(line)), width);
+                }
                 lines.push(Line::default());
                 printed_call = true;
-            } else if let TouchSource::Window(tool) = &e.source {
+            } else if let TouchSource::Window(tool) = &e.source
+                && withheld(app, e).is_none()
+            {
                 lines.push(Line::from(format!("during {tool} call (command unknown)")));
                 printed_call = true;
             }
+            event_run_lines(app, *idx, &mut lines, width);
             match &e.detail {
                 EventDetail::Diff(d) => lines.extend(diff_lines(d)),
                 EventDetail::Written { content } => {
@@ -643,6 +924,7 @@ pub fn detail_lines(app: &AppRef, item: &DetailItem, width: u16) -> Vec<Line<'st
             }
             lines
         }
+        DetailItem::ScriptRun { who, id } => run_lines(app, *who, id, width),
         DetailItem::Span { who, start, end } => vec![Line::from(format!(
             "{} active {} – {}",
             app.model.participants[who.0].label,
@@ -722,7 +1004,10 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailIte
     let footer = if items.is_empty() {
         " q back ".to_string()
     } else {
-        let full = if matches!(item, Some(DetailItem::Coverage { .. })) { "full text" } else { "full diff" };
+        let full = match item {
+            Some(DetailItem::Coverage { .. } | DetailItem::ScriptRun { .. }) => "full text",
+            _ => "full diff",
+        };
         let edit = edit_hint(app, item);
         let delta = delta_hint(app, item);
         format!(" q back · Enter {full} · Ctrl-d/u scroll{edit}{delta} ")
@@ -730,6 +1015,11 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailIte
     let title = match &heading {
         Some((title, _)) => title.clone(),
         None if linked => " Recorded activity ".into(),
+        None if runs_hidden_by_filter(app) => "Detail · script runs hidden by action filter (F)".into(),
+        // A general rule, so nothing hints that a particular later run exists.
+        None if app.spec.history.is_some() && !app.model.script_runs.is_empty() => {
+            "Detail · script runs appear once their call finished".into()
+        }
         None => "Detail".into(),
     };
     let mut block = Block::default().borders(Borders::ALL).title(title).title_bottom(footer);
@@ -749,7 +1039,13 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailIte
         f.render_widget(block, area);
         draw_legend(f);
         if !inner.is_empty() {
-            let message = if linked { "No recorded activity in this scope" } else { "(no events for this row)" };
+            let message = if linked {
+                "No recorded activity in this scope"
+            } else if app.spec.activity != antty::projection::ActivityScope::All {
+                "No recorded items for this row in this scope · :scope all resets"
+            } else {
+                "(no events for this row)"
+            };
             f.render_widget(Paragraph::new(message), inner);
         }
         return;
@@ -764,8 +1060,12 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailIte
     draw_legend(f);
 
     let selected = app.ui.detail_selected.min(items.len() - 1);
-    let list_items: Vec<ListItem> =
-        items.iter().enumerate().map(|(i, it)| ListItem::new(item_line(app, it, i == selected))).collect();
+    let width = usize::from(cols[0].width);
+    let list_items: Vec<ListItem> = items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| ListItem::new(fit_line(item_line(app, it, i == selected), width)))
+        .collect();
     let mut state = ListState::default();
     state.select(Some(selected));
     let list = List::new(list_items).highlight_style(Style::default().bg(SELECTED_BG));

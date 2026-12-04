@@ -238,8 +238,8 @@ inside a shell window. Most of the "how" lives in what the agent ran.
   shell commands, shown in WEB as inferred.
 - [ ] Exploration marks: grep/glob/find/ls (and Codex `parsed_cmd`
   search/list_files) as a "scanned" mark on directory rows, not a section.
-- [ ] Script-run linking: a temp script the session wrote → the command that ran
-  it → the files that run changed.
+- [x] Script-run linking in Detail: explicit local attempts, last recorded
+  revisions and changes attributed to the call.
 - [ ] Watch temp roots too, so shell writes outside the project (`/tmp`,
   `$TMPDIR`) show under the session row.
 

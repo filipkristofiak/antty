@@ -12,7 +12,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     f.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title("Actions  (Space toggle · a all · n none · Enter apply · q/Esc cancel)");
+        .title("Actions  (Space toggle · a all · n none · Enter apply · q/Esc cancel)")
+        .title_bottom(" any action filter hides script runs from Detail ");
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -28,7 +29,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
                 ActionRow::FsDuring(tool, count) => (ActionKey::FsDuring(tool), count),
                 ActionRow::ScriptsOnly => {
                     let checked = if app.ui.actions_scripts { 'x' } else { ' ' };
-                    return ListItem::new(format!("[{checked}] scripts only  ({})", SCRIPT_EXTS.join(", ")));
+                    return ListItem::new(format!("[{checked}] script filenames only  ({})", SCRIPT_EXTS.join(", ")));
                 }
             };
             ListItem::new(format!("[{checked}] {}  ({count})", label(key)))

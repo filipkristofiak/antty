@@ -13,7 +13,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title("Actions  (Space toggle · a all · n none · Enter apply · q/Esc cancel)")
-        .title_bottom(" any action filter hides script runs from Detail ");
+        .title_bottom(" any filter hides script runs ");
     let inner = block.inner(area);
     f.render_widget(block, area);
 

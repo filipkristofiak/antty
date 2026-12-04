@@ -439,7 +439,7 @@ fn ingest_response(
             "custom_tool_call" => payload["input"].as_str().unwrap_or_default().to_owned(),
             "function_call" => {
                 if let Some(command) = args.get("command").and_then(Value::as_array) {
-                    command.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")
+                    crate::shell::quote_argv(command.iter().filter_map(Value::as_str))
                 } else {
                     args["cmd"]
                         .as_str()
@@ -451,7 +451,7 @@ fn ingest_response(
             }
             "local_shell_call" => payload["action"]["command"]
                 .as_array()
-                .map(|command| command.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+                .map(|command| crate::shell::quote_argv(command.iter().filter_map(Value::as_str)))
                 .unwrap_or_default(),
             _ => String::new(),
         };
@@ -459,9 +459,11 @@ fn ingest_response(
     }
 }
 
+/// Display text for a command array: the script of a `sh -c` wrapper, otherwise the argv quoted so
+/// argument boundaries survive. Never used to identify a script path.
 fn argv_script(argv: &[Value]) -> String {
     shell_command_body(argv)
-        .map_or_else(|| argv.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "), str::to_owned)
+        .map_or_else(|| crate::shell::quote_argv(argv.iter().filter_map(Value::as_str)), str::to_owned)
 }
 
 /// Attempt status of an agent command completion. Interactive stdin, user shell commands and
@@ -837,13 +839,17 @@ mod tests {
     }
 
     #[test]
-    fn argv_scripts_unwrap_shells_and_join_other_commands() {
+    fn argv_scripts_unwrap_shells_and_quote_other_commands() {
         for (argv, expected) in [
             (json!(["/bin/zsh", "-lc", "ssh h ls"]), "ssh h ls"),
             (json!(["bash", "-c", "ssh h uptime", "extra"]), "ssh h uptime"),
             (json!(["sh", "-lc", "ssh h pwd"]), "ssh h pwd"),
             (json!(["ssh", "h", "ls"]), "ssh h ls"),
-            (json!(["fish", "-c", "ssh h ls"]), "fish -c ssh h ls"),
+            (json!(["fish", "-c", "ssh h ls"]), "fish -c 'ssh h ls'"),
+            (
+                json!(["python3", "scripts/build assets.py", "it's", "a\nb"]),
+                r"python3 'scripts/build assets.py' 'it'\''s' $'a\nb'",
+            ),
             (json!([]), ""),
         ] {
             assert_eq!(argv_script(argv.as_array().unwrap()), expected);
@@ -1550,7 +1556,11 @@ mod tests {
         assert_eq!(absolute.target.scope, Scope::Session(0));
         assert_eq!(absolute.target.rel, Path::new("/tmp/antty-script-run.py"));
         assert_eq!(absolute.cwd, None);
-        assert_eq!(model.call(who, "ok").unwrap().input, "python3 tools/build assets.py");
+        assert_eq!(
+            model.call(who, "ok").unwrap().input,
+            "python3 'tools/build assets.py'",
+            "argument boundaries survive"
+        );
     }
 
     #[test]

@@ -742,7 +742,7 @@ fn run_lines(app: &AppRef, who: ParticipantId, id: &str, width: u16) -> Vec<Line
             })
         }
         Revision::Event(_) => {
-            strong_words(&mut lines, "Revision unknown: not visible in this view", width);
+            strong_words(&mut lines, "Recorded revision outside this view", width);
             None
         }
         Revision::Unknown(reason) => {
@@ -753,18 +753,27 @@ fn run_lines(app: &AppRef, who: ParticipantId, id: &str, width: u16) -> Vec<Line
     // The answer first: revision, outcome and effects stay above long paths and commands.
     evidence_line(&mut lines, outcome_label(run.outcome), width);
     change_lines(app, index.effects(who, id), &mut lines, width);
+    // The date makes each attempt citeable on its own, even in full text without the list.
+    let timing = if run.time_evidence == TimeEvidence::Recorded { "" } else { " (fallback time)" };
+    evidence_line(
+        &mut lines,
+        &format!(
+            "Run: {} {}{timing}",
+            local(run.start).format("%Y-%m-%d"),
+            super::history::interval(run.start, run.end)
+        ),
+        width,
+    );
     let target = safe_label(&display_scoped(app.model, run.target.scope, &run.target.rel));
     evidence_line(&mut lines, &format!("Script: {target}"), width);
     let caller = safe_label(&app.model.participants[who.0].label);
-    let time = super::history::interval(run.start, run.end);
-    let timing = if run.time_evidence == TimeEvidence::Recorded { "" } else { " (fallback time)" };
-    evidence_line(&mut lines, &format!("Caller: {caller} · {time}{timing}"), width);
+    evidence_line(&mut lines, &format!("Caller: {caller}"), width);
     if let Some(call) = app.model.call(who, id) {
         evidence_line(&mut lines, &format!("Command: {}", safe_label(&call.input)), width);
     }
     if let Some(text) = revision {
         lines.push(Line::default());
-        lines.push(Line::from("Recorded file text (not verified as executed):").bold());
+        strong_words(&mut lines, "Recorded file text (not verified as executed):", width);
         if text.is_empty() {
             lines.push(Line::from("(empty file)"));
         } else {
@@ -802,7 +811,7 @@ fn event_run_lines(app: &AppRef, i: usize, lines: &mut Vec<Line<'static>>, width
             let lead = if revision { "Last recorded revision for script run" } else { "Attributed to script call" };
             let target = safe_label(&display_scoped(app.model, run.target.scope, &run.target.rel));
             let caller = safe_label(&app.model.participants[who.0].label);
-            let at = local(run.start).format("%H:%M:%S");
+            let at = local(run.start).format("%Y-%m-%d %H:%M:%S");
             evidence_line(lines, &format!("{lead}: {target} · {caller} · {at}"), width);
             if revision {
                 if let Some(call) = app.model.calls.get(key) {
@@ -1015,10 +1024,12 @@ pub(super) fn render(f: &mut Frame, area: Rect, app: &AppRef, items: &[DetailIte
     let title = match &heading {
         Some((title, _)) => title.clone(),
         None if linked => " Recorded activity ".into(),
-        None if runs_hidden_by_filter(app) => "Detail · script runs hidden by action filter (F)".into(),
+        None if runs_hidden_by_filter(app) => {
+            "Detail · script runs hidden by action filter · q, then F to clear".into()
+        }
         // A general rule, so nothing hints that a particular later run exists.
         None if app.spec.history.is_some() && !app.model.script_runs.is_empty() => {
-            "Detail · script runs appear once their call finished".into()
+            "Detail · script runs appear after their calls finish".into()
         }
         None => "Detail".into(),
     };

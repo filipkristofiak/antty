@@ -590,6 +590,39 @@ pub(crate) fn shell_command_body(argv: &[Value]) -> Option<&str> {
     }
 }
 
+/// Render literal argv as shell text that keeps each argument's boundaries: plain words as-is,
+/// others single-quoted, and control characters in `$'…'` so the display stays one line.
+pub(crate) fn quote_argv<'a>(args: impl IntoIterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    for arg in args {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b)) {
+            out.push_str(arg);
+        } else if arg.chars().any(char::is_control) {
+            out.push_str("$'");
+            for c in arg.chars() {
+                match c {
+                    '\n' => out.push_str("\\n"),
+                    '\t' => out.push_str("\\t"),
+                    '\r' => out.push_str("\\r"),
+                    '\\' => out.push_str("\\\\"),
+                    '\'' => out.push_str("\\'"),
+                    c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+                    c => out.push(c),
+                }
+            }
+            out.push('\'');
+        } else {
+            out.push('\'');
+            out.push_str(&arg.replace('\'', "'\\''"));
+            out.push('\'');
+        }
+    }
+    out
+}
+
 fn argv_operand(argv: &[Value]) -> Option<Cow<'_, str>> {
     if argv.iter().any(|arg| arg.as_str().is_none_or(|arg| arg.contains('\0'))) {
         return None;

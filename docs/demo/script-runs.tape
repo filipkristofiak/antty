@@ -114,7 +114,7 @@ Enter
 Wait+Screen@20s /continuing at TOP|Compare file \(d\)/
 Sleep 1s
 Enter
-Wait+Screen@20s /Attributed to script call: scripts\/gen\.py · agent · 10:00:20/
+Wait+Screen@20s /Attributed to script call: scripts\/gen\.py · agent · 2026-01-01 10:00:20/
 Wait+Screen@20s /\+rows: 3/
 Sleep 4.5s
 

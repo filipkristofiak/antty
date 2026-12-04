@@ -4501,7 +4501,10 @@ mod tests {
         f.app.model.action_filter = Some(antty::filter::ActionFilter::default());
         assert!(f.runs().is_empty());
         assert!(ui::detail::runs_hidden_by_filter(&f.app.as_ref()), "the filter's omission is announced");
-        assert!(screen_at_size(&f.app, 150, 40).contains("script runs hidden by action filter (F)"));
+        assert!(screen_at_size(&f.app, 150, 40).contains("script runs hidden by action filter · q, then F to clear"));
+        let run_date = ts(30).with_timezone(&chrono::Local).format("Run: %Y-%m-%d").to_string();
+        let first = f.text(&ui::DetailItem::ScriptRun { who, id: "r1".into() });
+        assert!(first.contains(&run_date), "{first}");
     }
 
     #[test]

@@ -352,6 +352,9 @@ pub struct Model {
     pub revision: u64,
     #[serde(skip)]
     pub context_history: ContextHistory,
+    /// Display estimates indexed by checkout root; never persisted as evidence.
+    #[serde(skip)]
+    pub reflogs: Vec<crate::reflog::Reflog>,
     #[serde(skip)]
     project_snapshots: HashMap<ContextId, HashMap<PathBuf, SnapshotTimeline>>,
     #[serde(skip)]
@@ -423,6 +426,7 @@ impl Model {
             dirty_spans: HashSet::new(),
             revision: 0,
             context_history: ContextHistory::default(),
+            reflogs: Vec::new(),
             project_snapshots: HashMap::new(),
             transcript_times: Vec::new(),
             other_snapshots: HashMap::new(),
@@ -430,6 +434,17 @@ impl Model {
             harness_roots: Vec::new(),
             last_entry_ts: HashMap::new(),
         }
+    }
+
+    pub fn install_reflogs(&mut self, reflogs: Vec<crate::reflog::Reflog>) {
+        self.reflogs = reflogs;
+        self.revision += 1;
+    }
+
+    pub fn reflog_estimate(&self, root: usize, start: Ts, end: Ts) -> Option<(usize, &crate::reflog::Estimate)> {
+        let log = self.reflogs.get(root)?;
+        let i = log.covering(start, end)?;
+        Some((i, log.get(i)?))
     }
 
     pub fn record_call(&mut self, who: ParticipantId, id: &str, tool: String, input: String) {

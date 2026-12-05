@@ -233,13 +233,13 @@ fn glyph_for_node(app: &AppRef, idx: usize, bs: Ts, be: Ts) -> (char, Option<Col
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BranchCell {
     Empty,
-    Named { lane: usize, root: usize, write: bool },
+    Named { lane: usize, root: usize, write: bool, estimated: bool },
     Unassigned { root: usize, reason: Unassigned },
     Mixed,
 }
 
 impl BranchCell {
-    /// A named-branch cell recorded in a linked worktree; merged file rows underline it.
+    /// Merged file rows underline named activity from a linked worktree.
     fn linked(self, linked_worktrees: &[bool]) -> bool {
         matches!(self, Self::Named { root, .. } if linked_worktrees[root])
     }
@@ -247,6 +247,7 @@ impl BranchCell {
     fn glyph(self, colors: &[Option<Color>]) -> (char, Option<Color>) {
         match self {
             Self::Empty => (' ', None),
+            Self::Named { lane, estimated: true, .. } => ('≈', colors[lane]),
             Self::Named { lane, write, .. } => (if write { '█' } else { 'r' }, colors[lane]),
             Self::Unassigned { reason, .. } => (
                 match reason {
@@ -272,18 +273,26 @@ fn branch_cell(app: &AppRef, members: &[usize], bs: Ts, be: Ts) -> BranchCell {
         }
         let (Some(lane), Scope::Project(root)) = (band.lane_of(i), e.scope) else { continue };
         let next = match band.lanes[lane].key {
-            LaneKey::Named { .. } => BranchCell::Named { lane, root, write: e.kind == TouchKind::Write },
+            LaneKey::Named { .. } => BranchCell::Named {
+                lane,
+                root,
+                write: e.kind == TouchKind::Write,
+                estimated: app.branches.estimate(app.model, i).is_some(),
+            },
             LaneKey::Unassigned => {
                 BranchCell::Unassigned { root, reason: unassigned(app.model, app.branches.evidence(app.model, i)) }
             }
         };
         cell = match (cell, next) {
             (BranchCell::Empty, next) => next,
-            (BranchCell::Named { lane: a, root: r, write: x }, BranchCell::Named { lane: b, root: s, write: y })
-                if a == b && r == s =>
-            {
-                BranchCell::Named { lane: a, root: r, write: x || y }
-            }
+            (
+                BranchCell::Named { lane: a, root: r, write: x, estimated: p },
+                BranchCell::Named { lane: b, root: s, write: y, estimated: q },
+            ) if a == b && r == s => match (p, q) {
+                (true, false) => next,
+                (false, true) => cell,
+                _ => BranchCell::Named { lane: a, root: r, write: x || y, estimated: p },
+            },
             (BranchCell::Unassigned { root: r, reason: a }, BranchCell::Unassigned { root: s, reason: b })
                 if a == b && (!merged || r == s) =>
             {

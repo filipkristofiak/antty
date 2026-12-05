@@ -20,6 +20,7 @@ pub mod moves;
 mod parse;
 pub mod pricing;
 pub mod projection;
+pub mod reflog;
 mod remote;
 pub mod script_runs;
 pub mod search;

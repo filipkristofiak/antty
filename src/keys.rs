@@ -1561,10 +1561,7 @@ mod tests {
             .collect::<Vec<String>>()
             .join(" ");
         let legend = first_cell.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            legend.contains("underline Linked-worktree activity on a merged file row; the cell keeps r or █."),
-            "{git}"
-        );
+        assert!(legend.starts_with("underline ") && legend.contains("r, █ or ≈"), "{git}");
 
         app.handle_key(key(KeyCode::Char('G')));
         let git_max = antty::tui::help_max_scroll(HelpTab::Git.sections(), area);
@@ -2007,7 +2004,7 @@ mod tests {
         app.view.zoom_out();
         app.view.origin = ts(0);
         assert_eq!(draw(&app)[(x, y(&app))].symbol(), "≋");
-        let main = app.tree.branches.lanes.iter().position(|lane| lane.key.label(&app.model) == "━ main").unwrap();
+        let main = app.tree.branches.lanes.iter().position(|lane| lane.label(&app.model) == "━ main").unwrap();
         app.reveal(Row::Branch(main));
         app.handle_key(key(KeyCode::Enter));
         let items = ui::detail::resolve_items(&app.as_ref());
@@ -2240,7 +2237,7 @@ mod tests {
         assert_eq!(panned[(x, y)].symbol(), "█");
         assert!(panned[(x, y)].modifier.contains(Modifier::UNDERLINED), "a linked run stays underlined after panning");
 
-        let main = app.tree.branches.lanes.iter().position(|l| l.key.label(&app.model) == "━ main").unwrap();
+        let main = app.tree.branches.lanes.iter().position(|l| l.label(&app.model) == "━ main").unwrap();
         assert_eq!(main, 0, "the default branch leads the band");
         app.reveal(Row::Branch(main));
         app.target = 1;
@@ -2275,6 +2272,9 @@ mod tests {
         assert!(!app.rows.contains(&Row::Section("branches")));
         assert!(app.ui.flash.is_none());
         app.ui.loading = None;
+        app.rebuild();
+        assert!(app.ui.flash.is_none(), "wait for the reflog worker too");
+        app.handle_message(crate::Msg::Reflogs(vec![Default::default()]));
         app.ui.status_extra = Some("loading error".into());
         app.rebuild();
         assert_eq!(app.ui.status_extra.as_deref(), Some("loading error"));
@@ -2957,6 +2957,76 @@ mod tests {
         let end = ts(51).with_timezone(&chrono::Local).format("%H:%M:%S");
         assert!(shown.contains(&format!("{start} → {end}  ? unknown  you  write  shared.rs")), "{shown}");
         assert!(shown.contains("Context unknown: no recorded context for this operation"), "{shown}");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn detail_shows_reflog_estimate_without_recorded_context() {
+        let (mut app, base) = context_app("detail-estimate");
+        let text = format!(
+            "old new {} +0000\tcheckout: moving from feat to main\nold new {} +0000\tcheckout: moving from main to feat",
+            ts(40).timestamp(),
+            ts(60).timestamp()
+        );
+        app.model.install_reflogs(vec![antty::reflog::Reflog::parse(&text, |_| false)]);
+        app.rebuild();
+        app.update_layout(Rect::new(0, 0, 140, 24));
+        command(&mut app, "context");
+        select_file(&mut app, "shared.rs");
+        app.handle_key(key(KeyCode::Enter));
+        let shown = screen_at(&app, 140);
+        for expected in [
+            "≈ main  you  write  shared.rs",
+            "Reflog estimate: ≈ main",
+            "Context unknown: no recorded context for this operation",
+            "≈ Branch estimate: main",
+            "Unknown checkout context",
+            "reflog: estimate start",
+            "reflog: estimate end",
+        ] {
+            assert!(shown.contains(expected), "missing {expected:?}:\n{shown}");
+        }
+        let mark = format!("● {} operation", ts(51).with_timezone(&chrono::Local).format("%H:%M:%S"));
+        let (Some(start), Some(mark), Some(end)) =
+            (shown.find("reflog: estimate start"), shown.find(&mark), shown.find("reflog: estimate end"))
+        else {
+            panic!("missing estimate bounds or operation marker:\n{shown}");
+        };
+        assert!(start < mark && mark < end, "estimate bounds out of order:\n{shown}");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn recorded_read_wins_over_estimated_write_in_same_cell() {
+        let (mut app, base) = context_app("estimate-shared-cell");
+        let text = format!("old new {} +0000\tcheckout: moving from feat to main", ts(40).timestamp());
+        app.model.install_reflogs(vec![antty::reflog::Reflog::parse(&text, |_| false)]);
+        let mut read = app.model.events[0].clone();
+        read.rel = "shared.rs".into();
+        read.kind = TouchKind::Read;
+        app.rebuild();
+        let main = app.tree.branches.lane_of(2).unwrap();
+        app.reveal(Row::Branch(main));
+        app.view = View::new(false);
+        app.view.origin = ts(0);
+        let cell = |app: &App, at| {
+            let area = app.layout.gantt_area;
+            let x = area.x + 1 + app.view.col_for(ts(at)) as u16;
+            let y = area.y + 3 + (app.ui.selected - app.ui.scroll) as u16;
+            render_buffer(app, 80, 24)[(x, y)].symbol().to_owned()
+        };
+        assert_eq!(cell(&app, 50), "≈");
+        // Isolate both operations on a file row, then zoom them into one column.
+        app.model.push_event(read);
+        app.rebuild();
+        select_file(&mut app, "shared.rs");
+        for _ in 0..3 {
+            app.view.zoom_out();
+        }
+        app.view.origin = ts(0);
+        assert_eq!(cell(&app, 1), "r");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

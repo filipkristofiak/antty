@@ -10,6 +10,7 @@ use crate::context::{
 };
 use crate::model::{FileEvent, Model, Scope, Ts};
 use crate::projection::ActivityProjection;
+use crate::reflog::Estimate;
 use crate::tree::{FileOwner, FilesView, Node, NodeKey};
 
 pub enum BoundsEvidence<'a> {
@@ -91,6 +92,7 @@ enum Tag {
     Observed(ContextId),
     Gap(usize),
     Switch(usize),
+    Estimated { root: usize, estimate: usize },
     Ambiguous,
     Unknown,
     NotApplicable,
@@ -101,6 +103,7 @@ pub struct BranchIndex {
     revision: Option<u64>,
     tags: Vec<Tag>,
     mapped_git: bool,
+    estimated: bool,
     /// Any checkout context mapped to a root, Git or not.
     mapped_any: bool,
 }
@@ -130,10 +133,27 @@ impl Matches {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Edges {
+    Open,
+    Closed,
+}
+
+impl Edges {
+    fn before(self, a: Ts, b: Ts) -> bool {
+        a < b || (matches!(self, Self::Closed) && a == b)
+    }
+}
+
 /// Sweep by decreasing operation start. A Fenwick prefix over interval starts
 /// counts every active candidate and preserves the original journal priority.
-fn sweep(intervals: &mut Vec<Interval>, queries: impl Iterator<Item = Query>, mut apply: impl FnMut(Query, Matches)) {
-    intervals.retain(|(first, last, _)| last.is_none_or(|last| *first < last));
+fn sweep(
+    intervals: &mut Vec<Interval>,
+    edges: Edges,
+    queries: impl Iterator<Item = Query>,
+    mut apply: impl FnMut(Query, Matches),
+) {
+    intervals.retain(|(first, last, _)| last.is_none_or(|last| edges.before(*first, last)));
     let mut starts: Vec<_> = intervals.iter().map(|&(first, _, _)| first).collect();
     starts.sort_unstable();
     starts.dedup();
@@ -141,7 +161,7 @@ fn sweep(intervals: &mut Vec<Interval>, queries: impl Iterator<Item = Query>, mu
     let mut pending = intervals.iter().peekable();
     let mut prefix = vec![Matches::EMPTY; starts.len() + 1];
     for q in queries {
-        while pending.peek().is_some_and(|&&(_, last, _)| last.is_none_or(|last| last > q.start)) {
+        while pending.peek().is_some_and(|&&(_, last, _)| last.is_none_or(|last| edges.before(q.start, last))) {
             let &(first, _, index) = pending.next().unwrap();
             let mut pos = starts.partition_point(|&s| s < first) + 1;
             while pos < prefix.len() {
@@ -149,7 +169,7 @@ fn sweep(intervals: &mut Vec<Interval>, queries: impl Iterator<Item = Query>, mu
                 pos += pos & pos.wrapping_neg();
             }
         }
-        let mut pos = starts.partition_point(|&s| s < q.end);
+        let mut pos = starts.partition_point(|&s| edges.before(s, q.end));
         let mut matching = Matches::EMPTY;
         while pos > 0 {
             matching.add(prefix[pos]);
@@ -174,6 +194,7 @@ impl BranchIndex {
         let contexts: HashMap<_, _> =
             journal.contexts.iter().filter_map(|(&id, c)| Some((id, *roots.get(c.checkout.0.as_path())?))).collect();
         self.mapped_git = contexts.keys().any(|id| journal.contexts[id].head != HeadState::NonGit);
+        self.estimated = false;
         self.mapped_any = !contexts.is_empty();
         self.tags.clear();
         self.tags.reserve(model.events.len());
@@ -205,27 +226,70 @@ impl BranchIndex {
                 transitions[root].push((t.earliest, Some(t.latest), i));
             }
         }
+        let mut coverage = vec![Vec::new(); model.reflogs.len().min(queries.len())];
+        for (&id, &root) in &contexts {
+            if let Some(intervals) = coverage.get_mut(root)
+                && !model.reflogs[root].is_empty()
+            {
+                let c = &journal.contexts[&id];
+                intervals.push((c.first_observed, Some(c.last_observed), 0));
+            }
+        }
+        let mut candidates = Vec::new();
         for (root, queries) in queries.iter_mut().enumerate() {
             queries.sort_unstable_by_key(|q| std::cmp::Reverse(q.start));
-            sweep(&mut gaps[root], queries.iter().copied(), |q, m| {
+            sweep(&mut gaps[root], Edges::Open, queries.iter().copied(), |q, m| {
                 if m.count > 0 {
                     self.tags[q.event] = Tag::Gap(m.first);
                 }
             });
-            queries.retain(|q| q.uncertain && !matches!(self.tags[q.event], Tag::Gap(_)));
-            sweep(&mut transitions[root], queries.iter().copied(), |q, m| {
-                if m.count == 1
+            let has_reflog = model.reflogs.get(root).is_some_and(|log| !log.is_empty());
+            queries.retain(|q| match self.tags[q.event] {
+                Tag::Ambiguous => true,
+                Tag::Unknown => {
+                    has_reflog && model.events[q.event].context == EventContext::Unknown && q.start <= q.end
+                }
+                _ => false,
+            });
+            sweep(&mut transitions[root], Edges::Open, queries.iter().copied(), |q, m| {
+                if q.uncertain
+                    && m.count == 1
                     && endpoints(model, &journal.transitions[m.first], |c| contexts.get(&c.id) == Some(&root)).is_some()
                 {
                     self.tags[q.event] = Tag::Switch(m.first);
+                } else if !q.uncertain && m.count == 0 {
+                    candidates.push(q);
                 }
             });
+            if !candidates.is_empty() {
+                // Unlike gaps and switches, recorded contexts include both observed endpoints.
+                sweep(&mut coverage[root], Edges::Closed, candidates.drain(..), |q, m| {
+                    if m.count == 0
+                        && let Some((estimate, _)) = model.reflog_estimate(root, q.start, q.end)
+                    {
+                        self.tags[q.event] = Tag::Estimated { root, estimate };
+                        self.estimated = true;
+                    }
+                });
+            }
         }
         self.revision = Some(model.revision);
     }
 
     pub fn has_mapped_git(&self, model: &Model) -> bool {
         self.revision == Some(model.revision) && self.mapped_git
+    }
+
+    pub fn has_estimates(&self, model: &Model) -> bool {
+        self.revision == Some(model.revision) && self.estimated
+    }
+
+    pub fn estimate<'a>(&self, model: &'a Model, event: usize) -> Option<&'a Estimate> {
+        if self.revision != Some(model.revision) {
+            return None;
+        }
+        let &Tag::Estimated { root, estimate } = self.tags.get(event)? else { return None };
+        model.reflogs.get(root)?.get(estimate)
     }
 
     /// Checkout context was recorded for some root, even if none of it is Git.
@@ -250,7 +314,7 @@ impl BranchIndex {
             Some(Tag::Gap(i)) => journal.gaps.get(i).map_or_else(fallback, BoundsEvidence::Gap),
             Some(Tag::Switch(i)) => journal.transitions.get(i).map_or_else(fallback, BoundsEvidence::Switch),
             Some(Tag::Ambiguous) => BoundsEvidence::Ambiguous,
-            Some(Tag::Unknown) => BoundsEvidence::Unknown,
+            Some(Tag::Unknown | Tag::Estimated { .. }) => BoundsEvidence::Unknown,
             Some(Tag::NotApplicable) => BoundsEvidence::NotApplicable,
             None => fallback(),
         }
@@ -323,6 +387,10 @@ pub fn unassigned(model: &Model, evidence: BoundsEvidence<'_>) -> Unassigned {
 
 impl LaneKey {
     pub fn label(&self, model: &Model) -> String {
+        self.format(model, "━")
+    }
+
+    fn format(&self, model: &Model, mark: &str) -> String {
         let escape = |text: &str| {
             let mut out = String::with_capacity(text.len());
             for c in text.chars() {
@@ -336,9 +404,9 @@ impl LaneKey {
         };
         match self {
             Self::Unassigned => "? Unassigned".into(),
-            Self::Named { name, root: None } => format!("━ {}", escape(name)),
+            Self::Named { name, root: None } => format!("{mark} {}", escape(name)),
             Self::Named { name, root: Some(root) } => {
-                format!("━ {}:{}", escape(&model.roots[*root].label), escape(name))
+                format!("{mark} {}:{}", escape(&model.roots[*root].label), escape(name))
             }
         }
     }
@@ -347,6 +415,13 @@ impl LaneKey {
 pub struct Lane {
     pub key: LaneKey,
     pub events: Vec<usize>,
+    pub estimated_only: bool,
+}
+
+impl Lane {
+    pub fn label(&self, model: &Model) -> String {
+        if self.estimated_only { self.key.format(model, "≈") } else { self.key.label(model) }
+    }
 }
 
 #[derive(Default)]
@@ -394,12 +469,12 @@ impl BranchBand {
         view: FilesView,
         nodes: &[Node],
     ) -> Self {
-        if !evidence.has_mapped_git(model) {
+        if !evidence.has_mapped_git(model) && !evidence.has_estimates(model) {
             return Self::default();
         }
         let checkout = projection.checkout.as_ref().map(|c| model.checkout_root(c));
         let mut names = HashMap::<&str, Arc<str>>::new();
-        let mut grouped = HashMap::<LaneKey, Vec<usize>>::new();
+        let mut grouped = HashMap::<LaneKey, (Vec<usize>, bool)>::new();
         for (i, e) in model.events.iter().enumerate() {
             let Scope::Project(root) = e.scope else { continue };
             if checkout.is_some_and(|want| want != Some(root))
@@ -408,25 +483,28 @@ impl BranchBand {
             {
                 continue;
             }
-            let key = match evidence.evidence(model, i) {
-                BoundsEvidence::Observed(c) if let Some(raw) = local_branch(c) => LaneKey::Named {
-                    name: names.entry(raw).or_insert_with(|| Arc::from(raw)).clone(),
-                    root: (view == FilesView::Separate).then_some(root),
-                },
-                _ => LaneKey::Unassigned,
+            let estimate = evidence.estimate(model, i);
+            let name = match evidence.evidence(model, i) {
+                BoundsEvidence::Observed(c) => local_branch(c),
+                _ => estimate.map(|est| est.branch.as_ref()),
             };
-            let members = grouped.entry(key).or_default();
+            let key = name.map_or(LaneKey::Unassigned, |raw| LaneKey::Named {
+                name: names.entry(raw).or_insert_with(|| Arc::from(raw)).clone(),
+                root: (view == FilesView::Separate).then_some(root),
+            });
+            let (members, has_non_estimated) = grouped.entry(key).or_default();
             if projection.visible(model, i) {
                 members.push(i);
+                *has_non_estimated |= estimate.is_none();
             }
         }
         let mut band = Self::default();
-        band.lanes.extend(grouped.into_iter().filter_map(|(key, events)| {
+        band.lanes.extend(grouped.into_iter().filter_map(|(key, (events, has_non_estimated))| {
             if events.is_empty() {
                 band.hidden += 1;
                 None
             } else {
-                Some(Lane { key, events })
+                Some(Lane { key, events, estimated_only: !has_non_estimated })
             }
         }));
         band.lanes.sort_unstable_by(|a, b| match (&a.key, &b.key) {
@@ -491,7 +569,7 @@ mod tests {
         let queries = (0..=15).rev().flat_map(|start| {
             (start..=15).map(move |end| Query { event: 0, start: at(start), end: at(end), uncertain: true })
         });
-        sweep(&mut intervals.to_vec(), queries, |q, actual| {
+        sweep(&mut intervals.to_vec(), Edges::Open, queries, |q, actual| {
             let expected: Vec<_> =
                 intervals.iter().filter(|&&(start, end, _)| overlaps((q.start, q.end), start, end)).collect();
             assert_eq!((actual.count, actual.first), (expected.len(), expected.first().map_or(usize::MAX, |i| i.2)));
@@ -655,6 +733,57 @@ mod tests {
     }
 
     #[test]
+    fn estimates_only_unknown_recorded_time_outside_checkout_coverage() {
+        let mut model = journal_model();
+        model.install_reflogs(vec![crate::reflog::Reflog::parse(
+            "old new -100 +0000\tcheckout: moving from feat to main",
+            |_| false,
+        )]);
+        for (root, start, end, context, time) in [
+            (0, -20, -10, EventContext::Unknown, TimeEvidence::Recorded),
+            (0, -1, 2, EventContext::Unknown, TimeEvidence::Recorded),
+            (0, -1, 0, EventContext::Unknown, TimeEvidence::Recorded),
+            (0, -20, -10, EventContext::Unknown, TimeEvidence::Fallback),
+            (0, 14, 16, EventContext::Unknown, TimeEvidence::Recorded),
+            (0, -20, -10, EventContext::Observed(id(3)), TimeEvidence::Recorded),
+            (0, 32, 33, EventContext::Uncertain, TimeEvidence::Recorded),
+            (0, 32, 33, EventContext::Unknown, TimeEvidence::Recorded),
+            (1, -20, -10, EventContext::Unknown, TimeEvidence::Recorded),
+        ] {
+            model.push_event(event(Scope::Project(root), start, end, context, time));
+        }
+        let mut index = BranchIndex::default();
+        index.refresh(&model);
+        assert!(index.has_estimates(&model));
+        assert_eq!(index.estimate(&model, 0).map(|est| &*est.branch), Some("main"));
+        assert!(matches!(index.evidence(&model, 0), BoundsEvidence::Unknown));
+        assert!(matches!(index.evidence(&model, 4), BoundsEvidence::Gap(_)));
+        assert!(matches!(index.evidence(&model, 6), BoundsEvidence::Switch(_)));
+        for i in 1..model.events.len() {
+            assert!(index.estimate(&model, i).is_none(), "event {i}");
+        }
+        let projection = ActivityProjection::unrestricted(&model);
+        let band = BranchBand::build(&model, &index, &projection, FilesView::Merged, &[]);
+        let lane = &band.lanes[band.lane_of(0).unwrap()];
+        assert_eq!(lane.events, [0]);
+        assert_eq!(lane.label(&model), "≈ main");
+
+        let observed = model.events.len();
+        model.push_event(event(Scope::Project(0), 2, 3, EventContext::Observed(id(1)), TimeEvidence::Recorded));
+        index.refresh(&model);
+        let projection = ActivityProjection::unrestricted(&model);
+        let band = BranchBand::build(&model, &index, &projection, FilesView::Merged, &[]);
+        assert_eq!(band.lane_of(0), band.lane_of(observed));
+        assert_eq!(band.lanes[band.lane_of(0).unwrap()].label(&model), "━ main");
+
+        model.install_reflogs(Vec::new());
+        assert!(index.estimate(&model, 0).is_none());
+        assert!(!index.has_estimates(&model));
+        index.refresh(&model);
+        assert!(!index.has_estimates(&model));
+    }
+
+    #[test]
     fn band_counts_hidden_lanes_only_for_placed_events() {
         use crate::projection::ActivityScope;
         let mut model = journal_model();
@@ -670,7 +799,7 @@ mod tests {
         model.push_event(event(Scope::WebFetch, 4, 4, EventContext::Observed(id(1)), TimeEvidence::Recorded));
         let mut index = BranchIndex::default();
         index.refresh(&model);
-        let labels = |band: &BranchBand| band.lanes.iter().map(|l| l.key.label(&model)).collect::<Vec<_>>();
+        let labels = |band: &BranchBand| band.lanes.iter().map(|l| l.label(&model)).collect::<Vec<_>>();
         let all = ActivityProjection::unrestricted(&model);
         let merged = BranchBand::build(&model, &index, &all, FilesView::Merged, &[]);
         assert_eq!(labels(&merged), ["━ main", "━ feature", "? Unassigned"], "the default branch leads");

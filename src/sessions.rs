@@ -127,6 +127,7 @@ pub enum Msg {
     ObserverStopped,
     JournalFlushed(Result<(), String>),
     JournalLoaded(crate::context_log::Replay),
+    Reflogs(Vec<crate::reflog::Reflog>),
     GitResult { request_id: u64, result: Result<crate::git::GitAnswer, String> },
     Disk { snapshot: Box<crate::disk::DiskSnapshot>, walked: Vec<usize> },
     Footprints(Vec<(PathBuf, u64)>),

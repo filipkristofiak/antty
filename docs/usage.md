@@ -318,11 +318,12 @@ Press `;` in Normal, Detail or Diff for actions on the selected row or event
 
 | Glyph | Meaning |
 | --- | --- |
-| underline | Linked-worktree activity on a merged file row; the cell keeps `r` or `█`. Not a branch switch. |
+| underline | Linked-worktree activity on a merged file row; the cell keeps `r`, `█` or `≈`. Not a branch switch. |
 | `r` | Read on the recorded branch: a filled cell with `r` cut out. |
 | `█` | Write on the recorded branch; a write takes precedence over a read in the same cell. |
 | `░` | Activity during a recorded branch switch. The bottom line shows the switch bounds, not an exact switch time. |
 | `▒` | Activity during a gap in checkout recording. |
+| `≈` | Read or write on a branch estimated from the checkout's HEAD reflog, before antty recorded it. Display only: `:scope`, baselines and Git actions never use the estimate. A recorded mark for the same branch and checkout wins the cell. |
 | `?` | No local branch can be assigned: unknown or uncertain evidence, detached HEAD, another ref, or non-Git. |
 | `≋` | Mixed activity in one time column: different branches, checkouts or assignment states. Zoom in to inspect. |
 
@@ -330,7 +331,8 @@ Press `;` in Normal, Detail or Diff for actions on the selected row or event
 
 | Key or label | Meaning |
 | --- | --- |
-| `━ <branch>` | Activity attributed to the named local branch, not commits or coverage. Enter lists its recorded events. |
+| `━ <branch>` | Activity attributed to the named local branch, not commits or coverage. Enter lists its events, including any estimates. |
+| `≈ <branch>` | A lane with only reflog-estimated activity. |
 | `? Unassigned` | Activity without a named local branch. |
 | `b` | toggle branch lanes; with lanes off, file bars use participant colours and still show `r` for reads |
 | `w` | switch merged/separate FILES views: merged lanes group by branch name; separate lanes qualify by checkout |
@@ -370,6 +372,12 @@ event, when known. An uncertain event shows its recorded bounds without assignin
 it to either branch. Detail names both branches when the evidence identifies a unique
 switch, emphasizing the destination. History's context lane shows the same names on
 its recorded switch interval, not as a file edit.
+
+Outside recorded coverage, Detail and Context can show a display-only branch estimate
+from the checkout's own HEAD reflog. The event's recorded context still reads as
+unknown. An estimate needs an operation entirely between switches, excluding the
+second a switch was logged. Missing or expired reflog entries limit how far back
+estimates reach; estimates before a branch rename keep the old name.
 
 Activity scope and tree source are independent. `:scope` narrows which recorded activity the
 tree, Gantt, Detail, search and stats show; it is the branch where activity was observed, not

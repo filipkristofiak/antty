@@ -589,7 +589,7 @@ pub fn row_label(model: &Model, tree: &Tree, row: Row) -> String {
             let hidden = tree.branches.named_count() - crate::branches::LANE_LIMIT;
             format!("+{hidden} more")
         }
-        Row::Branch(i) => tree.branches.lanes[i].key.label(model),
+        Row::Branch(i) => tree.branches.lanes[i].label(model),
         Row::ContextLane => "CHECKOUT CONTEXT".to_string(),
         Row::Participant(pid, _) => {
             let p = &model.participants[pid.0];

@@ -136,7 +136,10 @@ static GIT: antty::tui::HelpSections = &[
     (
         "Branch & file cells",
         &[
-            ("underline", "Linked-worktree activity on a merged file row; the cell keeps r or █. Not a branch switch."),
+            (
+                "underline",
+                "Linked-worktree activity on a merged file row; the cell keeps r, █ or ≈. Not a branch switch.",
+            ),
             ("r", "Read on the recorded branch: a filled cell with r cut out."),
             ("█", "Write on the recorded branch; a write takes precedence over a read in the same cell."),
             (
@@ -144,6 +147,10 @@ static GIT: antty::tui::HelpSections = &[
                 "Activity during a recorded branch switch. The bottom line shows the switch bounds, not an exact switch time.",
             ),
             ("▒", "Activity during a gap in checkout recording."),
+            (
+                "≈",
+                "Read or write on a branch estimated from the checkout's HEAD reflog, before antty recorded it. Display only: :scope, baselines and Git actions never use the estimate. A recorded mark for the same branch and checkout wins the cell.",
+            ),
             (
                 "?",
                 "No local branch can be assigned: unknown or uncertain evidence, detached HEAD, another ref, or non-Git.",
@@ -160,8 +167,9 @@ static GIT: antty::tui::HelpSections = &[
             ("; Git actions", "review a branch, browse revisions, or act on recorded activity without typing commands"),
             (
                 "━ <branch>",
-                "Activity attributed to the named local branch, not commits or coverage. Enter lists its recorded events.",
+                "Activity attributed to the named local branch, not commits or coverage. Enter lists its events, including any estimates.",
             ),
+            ("≈ <branch>", "A lane with only reflog-estimated activity."),
             ("? Unassigned", "Activity without a named local branch."),
             ("b", "toggle branch lanes; with lanes off, file bars use participant colours and still show r for reads"),
             (

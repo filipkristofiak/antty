@@ -340,6 +340,7 @@ pub(super) fn linked_checkout_suffix(app: &AppRef, root: usize) -> Option<String
 
 enum EventBranch<'a> {
     Local(&'a str),
+    Estimated(&'a str),
     Plain(&'static str),
 }
 
@@ -347,6 +348,9 @@ fn event_branch_evidence<'a>(app: &AppRef<'a>, i: usize) -> Option<(usize, Event
     let Scope::Project(root) = app.model.events[i].scope else { return None };
     let label = match app.branches.evidence(app.model, i) {
         BoundsEvidence::Observed(c) if let Some(name) = local_branch(c) => EventBranch::Local(name),
+        BoundsEvidence::Unknown if let Some(est) = app.branches.estimate(app.model, i) => {
+            EventBranch::Estimated(&est.branch)
+        }
         evidence => EventBranch::Plain(unassigned(app.model, evidence).text()),
     };
     Some((root, label))
@@ -354,10 +358,15 @@ fn event_branch_evidence<'a>(app: &AppRef<'a>, i: usize) -> Option<(usize, Event
 
 pub(super) fn event_branch_spans(app: &AppRef, i: usize, spans: &mut Vec<TSpan<'static>>) {
     let Some((root, label)) = event_branch_evidence(app, i) else { return };
-    spans.push(match label {
+    let branch = match label {
         EventBranch::Local(name) => branch_span(app, root, name),
+        EventBranch::Estimated(name) => {
+            spans.push(TSpan::raw("≈ "));
+            branch_span(app, root, name)
+        }
         EventBranch::Plain(label) => TSpan::raw(label),
-    });
+    };
+    spans.push(branch);
     if let Some(suffix) = linked_checkout_suffix(app, root) {
         spans.push(TSpan::raw(suffix));
     }
@@ -367,6 +376,7 @@ pub(super) fn event_branch(app: &AppRef, i: usize) -> Cow<'static, str> {
     let Some((root, label)) = event_branch_evidence(app, i) else { return Cow::Borrowed("") };
     let name = match label {
         EventBranch::Local(name) => Cow::Owned(super::compare::safe(name)),
+        EventBranch::Estimated(name) => Cow::Owned(format!("≈ {}", super::compare::safe(name))),
         EventBranch::Plain(label) => Cow::Borrowed(label),
     };
     if let Some(suffix) = linked_checkout_suffix(app, root) {
@@ -656,6 +666,15 @@ fn context_lines(app: &AppRef, i: usize, lines: &mut Vec<Line<'static>>, foot: &
         strong_line(lines, "Context uncertain: checkout state changed or was unobserved during this operation", width);
     } else if root.is_some() || e.observation.is_some() {
         strong_line(lines, "Context unknown: no recorded context for this operation", width);
+        if let Scope::Project(r) = e.scope
+            && let Some(est) = app.branches.estimate(app.model, i)
+        {
+            wrap_evidence(
+                lines,
+                Line::from(vec![TSpan::raw("Reflog estimate: ≈ "), branch_span(app, r, &est.branch)]),
+                width,
+            );
+        }
         if e.time_evidence == TimeEvidence::Fallback {
             lines.push(Line::from("Operation time not fully recorded"));
         }

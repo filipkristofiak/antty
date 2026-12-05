@@ -314,6 +314,10 @@ Git actions Help tab, then close Help to return to the same draft.
 - On eligible file selections, the launcher also offers file comparison (`d` on a
   reviewable FILES row), move history, and opening the live file in your editor.
 
+![Animated antty walkthrough: select the Extract auth session and press ; for Git actions, choose Review branch changes, pick the newest recorded branch feat/auth, read the commit graph with its suggested base and FROM/TO marks, open the comparison questions with m, show the full command bound to the checkout with :, press Enter for the native comparison with rename? 100%, then from a recorded write in Detail press ; to open history at that event and return to the live timeline](demo/git-actions.gif)
+
+[Open the animation at full size](demo/git-actions.gif) · [VHS source](demo/git-actions.tape)
+
 ### Branch & file cells
 
 | Glyph | Meaning |

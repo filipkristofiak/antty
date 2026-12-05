@@ -275,6 +275,33 @@ already there when antty opens. It discovers projects the way formi does, hence 
 - [ ] Install/uninstall and status commands; formi and antty show when formid is not
   running, so missing coverage has a visible reason.
 
+## 8. Repeated scripts across sessions (parked)
+
+Goal: show when agents in different sessions recreate the same helper, as
+evidence for turning it into a maintained tool. Script runs already link to
+their last recorded revision (§5); this would group them across sessions.
+
+A probe of 381 local omp sessions (2026-12-05; approximate, regex-based, not
+antty's parser) found exact matching robust but nearly empty:
+
+- Same checkout path: 18 scripts ran in 2+ sessions, all existing project
+  scripts reused unchanged (at most one session wrote each). That says "already
+  a tool", not "should become one".
+- Temp scripts: 97 runs, none repeated by name or content in another session.
+- Identical code: no script revisions or inline scripts; eval matches were
+  one-liners such as `d = await commit.draft()`.
+- Similar code (token-shingle overlap, 12+ lines, ≥ 50%): 5 cross-session pairs
+  in about 1,300 bodies, one of them real: a tmux screen-probe helper written
+  inline in three sessions (84%, 53%, 52%).
+
+Reinvention rarely produces identical bytes, so exact grouping finds little and
+only a similarity candidate surfaced the real case. Revisit with more data:
+
+- [ ] Re-run the probe on more sessions and harnesses before building UI.
+- [ ] If similarity is pursued, present it like Git's `rename? N%`: a labelled
+  candidate with its percentage and a diff, never merging groups transitively.
+  Count distinct sessions, not retries within one session.
+
 ## Done
 
 - PARTICIPANTS fold: up to 12 recent sessions (live ones always) stay as

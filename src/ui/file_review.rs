@@ -13,7 +13,7 @@ use antty::projection::ActivityProjection;
 use antty::tree::{NodeKey, Tree};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap};
 
@@ -825,7 +825,9 @@ fn answer_state(review: &FileReview, rows: &[ActionRow], lens: usize) -> String 
 }
 
 /// `[1 Recorded › 10:14:00 write]  2 Disk vs HEAD · same 11:59  3 Commits · not read`: every
-/// answer, the active one bracketed and highlighted. Narrow, labels shorten, then states go.
+/// answer, the active one in the selection style. The others' numbers are bold and underlined
+/// so they read as keys without a colour, which stays free for branches. Narrow, labels
+/// shorten, then states go.
 fn answer_line(review: &FileReview, width: usize) -> Line<'static> {
     use unicode_width::UnicodeWidthStr;
     let rows = action_rows(review);
@@ -850,12 +852,20 @@ fn answer_line(review: &FileReview, width: usize) -> Line<'static> {
         .map(|(short, stated)| entries(short, stated))
         .find(|candidate| fits(candidate))
         .unwrap_or_else(|| entries(true, false));
-    let mut spans = Vec::with_capacity(5);
+    let key = Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    let mut spans = Vec::with_capacity(11);
     for (lens, entry) in chosen.into_iter().enumerate() {
         if lens > 0 {
             spans.push(Span::raw("  "));
         }
-        spans.push(if review.active == Some(lens) { Span::styled(entry, selection()) } else { Span::raw(entry) });
+        if review.active == Some(lens) {
+            spans.push(Span::styled(entry, selection()));
+        } else {
+            // Inactive entries are ` N label… `; the digit is the second character.
+            spans.push(Span::raw(entry[..1].to_owned()));
+            spans.push(Span::styled(entry[1..2].to_owned(), key));
+            spans.push(Span::raw(entry[2..].to_owned()));
+        }
     }
     Line::from(spans)
 }

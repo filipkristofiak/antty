@@ -3843,6 +3843,14 @@ mod tests {
         );
         let shown = screen_at(&app, 140);
         assert!(shown.contains("[1 Recorded › ") && shown.contains(" 2 Disk vs HEAD · same "), "{shown}");
+        let buffer = render_buffer(&app, 140, 24);
+        let full = Rect::new(0, 0, 140, 24);
+        let (_, inactive) = token(&buffer, full, " 2 Disk vs HEAD").unwrap();
+        let key_style = Modifier::BOLD | Modifier::UNDERLINED;
+        assert!(inactive[1].modifier.contains(key_style) && inactive[1].fg == Color::Reset, "a key, not a colour");
+        assert!(!inactive[3].modifier.contains(Modifier::UNDERLINED), "only the number is the key");
+        let (_, active) = token(&buffer, full, "[1 Recorded").unwrap();
+        assert!(active.iter().all(|cell| cell.bg == antty::tui::SELECTED_BG), "the active answer is selected");
         app.handle_key(key(KeyCode::Char('2')));
         assert!(screen(&app).contains("No difference from HEAD"), "{}", screen(&app));
         assert!(rx.try_recv().is_err(), "switching back never re-reads");

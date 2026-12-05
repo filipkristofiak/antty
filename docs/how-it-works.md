@@ -66,11 +66,13 @@ are not transitions; a changed HEAD/ref or staged entries starts a new interval,
 opens a coverage gap followed by a fresh interval. Intervals never resume across a gap
 or a restart, so leaving and returning to a branch yields separate intervals.
 
-Git runs read-only with argument vectors, `--no-lazy-fetch --no-replace-objects
---no-optional-locks`, `core.fsmonitor=false`, no terminal prompt and inherited
-repository/config environment variables cleared. Captures open regular files only, read
-at most 1 MiB, verify metadata before and after, and record binary, oversized, symlink,
-unreadable and changed-during-capture states explicitly instead of as empty text.
+Git runs read-only with argument vectors, `GIT_NO_LAZY_FETCH=1` (Git before 2.45
+ignores it, so partial clones may still fetch missing objects there),
+`--no-replace-objects --no-optional-locks`, `core.fsmonitor=false`, no terminal prompt
+and inherited repository/config environment variables cleared. Captures open regular
+files only, read at most 1 MiB, verify metadata before and after, and record binary,
+oversized, symlink, unreadable and changed-during-capture states explicitly instead of
+as empty text.
 
 `context_log.rs` appends each run's intervals, gaps, transitions, samples and
 observations to `<state-dir>/contexts/<checkout>/<observer-uuid>.jsonl` (one writer per

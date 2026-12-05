@@ -5,6 +5,8 @@
 A Rust toolchain via [rustup](https://rustup.rs), 1.88 or newer (edition 2024
 plus let-chains, used in `src/dirs.rs`).
 
+Git 2.43 or newer for checkout and Git features (`git show-ref --exists` is the newest Git option antty uses). With older Git those features stay unavailable; the rest of antty works.
+
 ## Install
 
 ```

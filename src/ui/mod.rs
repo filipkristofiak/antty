@@ -224,6 +224,17 @@ pub struct UiState {
     pub moves: Option<moves::MovesView>,
     pub file_review: Option<file_review::FileReview>,
     pub(crate) git_actions: Option<crate::git_actions::GitActions>,
+    /// The view restriction changed most recently; its strip pill is accented.
+    pub last_applied: Option<Immersion>,
+}
+
+/// A restriction of what the main view shows, applied by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Immersion {
+    Scope,
+    Tree,
+    History,
+    Filter,
 }
 
 impl UiState {
@@ -274,6 +285,7 @@ impl UiState {
             moves: None,
             file_review: None,
             git_actions: None,
+            last_applied: None,
         }
     }
 

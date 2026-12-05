@@ -87,7 +87,7 @@ file or `you` does not attribute model usage to it. Action filters do not split 
 
 Runs of six or more columns idle across all visible sessions collapse into three display columns (` ~ `) by default, with the marker centered between two blank columns. The header shows `~<duration>` when it fits; closely spaced breaks retain a bare `~` rather than a truncated duration. Press `c` to toggle collapsing without moving the time cursor.
 
-Bottom: a status bar with key hints and current zoom/session/watch/gap-collapse state, plus the worktree view when multiple roots are shown.
+Bottom: a status bar with key hints and current zoom/session/watch/gap-collapse state, plus the worktree view when multiple roots are shown. While a scope, pinned tree, history or action filter restricts the view, the status bar sits on a dark band.
 
 The selected row is bold in the tree, Detail event list, and session picker.
 Selecting a file or directory also bolds the visible participants that touched it
@@ -377,8 +377,9 @@ commit reachability, so merging a branch never relabels its activity. `:tree ref
 the FILES shape: paths with activity but absent from that tree are labelled `activity only`
 (`act only` in a narrow tree pane), not removed. The picker marks the applied scope
 (`· applied`, or `· current target` for `:checkout`) and opens on it. While either is narrowed,
-two lines above the status bar show the target checkout,
-scope and tree, how to reset (`:scope all`, `:tree work`), and how much activity is hidden:
+two lines above the status bar show the target checkout and each active restriction (scope,
+pinned tree, history, action filter) as a segment; the one you applied most recently is
+highlighted in the selection colour (bold under `NO_COLOR`). The second line shows how to reset (`:scope all`, `:tree work`), and how much activity is hidden:
 known activity outside the scope (the selection itself under `:scope outside`), and activity
 with an unknown or uncertain context. With several checkouts the tree names the checkout it
 pins; in the separate view (`w`) the other checkout groups stay live and `e` opens their files

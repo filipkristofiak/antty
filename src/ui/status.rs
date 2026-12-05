@@ -1,14 +1,15 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use antty::filter::{Action, ActionKey, label};
 
-use super::AppRef;
-use antty::tui::truncate;
+use super::{AppRef, Immersion};
+use antty::tui::{BAND_BG, HIGHLIGHT_FG, PILL_BG, SELECTED_BG, truncate};
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     if let Some(line) = &app.ui.cmdline {
@@ -40,11 +41,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         return;
     }
     let width = area.width as usize;
+    // While the view is restricted the bar sits on a band, so the restriction is visible at
+    // a glance even where the strip above it is not drawn (a filter alone).
+    let band = immersed(app).then(|| Style::default().fg(HIGHLIGHT_FG).bg(BAND_BG));
+    let paint = |style: Style| band.map_or(style, |band| band.patch(style));
     if let Some(msg) = &app.ui.flash {
         // A flash (e.g. an unknown `:` command) replaces the whole bar, like vim's error line,
         // so it's never at risk of being truncated away by the hints/right-side text.
         let text = truncate(msg, width);
-        f.render_widget(Paragraph::new(text).style(Style::default().fg(Color::Red)), area);
+        f.render_widget(Paragraph::new(text).style(paint(Style::default().fg(Color::Red))), area);
         return;
     }
     const HINTS: &str = "; Git actions | Nav (j/k/h/l) | Zoom (+/-) | Now (t) | Fit (f) | Detail (⏎) | Sessions (s) | Help (?) | Quit (:q)";
@@ -77,7 +82,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         // with it. Notices and an applied filter still change what the review shows.
         let notices = [app.ui.evidence_notice.as_deref(), app.ui.status_extra.as_deref(), filtered.strip_prefix(" · ")];
         let text = notices.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        f.render_widget(Paragraph::new(truncate(&text, width)), area);
+        f.render_widget(Paragraph::new(truncate(&text, width)).style(paint(Style::default())), area);
         return;
     }
     if let Some(query) = &app.ui.search {
@@ -128,7 +133,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     text.push_str(&notice);
     text.push_str(&filtered);
     text.push_str(stats);
-    f.render_widget(Paragraph::new(text), area);
+    f.render_widget(Paragraph::new(text).style(paint(Style::default())), area);
+}
+
+/// A scope, pinned tree, history or action filter restricts what the main view shows.
+fn immersed(app: &AppRef) -> bool {
+    !app.spec.is_default() || app.model.action_filter.is_some()
 }
 
 fn command_suffix(text: &str, room: usize) -> &str {
@@ -212,34 +222,76 @@ fn source_label(app: &AppRef, oid: bool) -> String {
     format!("{pinned} {label}{at} [pinned]{live}")
 }
 
-/// Two lines while a non-default scope or source is active: what is selected, then how to
-/// reset it and what it leaves out. Reset text comes first so narrow terminals keep it.
+/// One strip segment: an active restriction and which kind of change applies it.
+#[derive(Clone)]
+struct Pill {
+    text: String,
+    part: Option<Immersion>,
+}
+
+/// Pills on one line, the last applied restriction accented (and bold, which survives
+/// NO_COLOR). A pill that does not fit is cut at the edge.
+fn pill_line(pills: &[Pill], last: Option<Immersion>, width: usize) -> Line<'static> {
+    let neutral = Style::default().fg(HIGHLIGHT_FG).bg(PILL_BG);
+    let accent = Style::default().fg(HIGHLIGHT_FG).bg(SELECTED_BG).add_modifier(Modifier::BOLD);
+    let mut spans = Vec::with_capacity(pills.len() * 2);
+    let mut room = width;
+    for pill in pills {
+        if !spans.is_empty() {
+            if room < 4 {
+                break;
+            }
+            spans.push(Span::raw(" "));
+            room -= 1;
+        }
+        if room < 3 {
+            break;
+        }
+        let text = antty::tui::fit_head(&pill.text, room - 2);
+        room -= text.width() + 2;
+        let style = if pill.part.is_some() && pill.part == last { accent } else { neutral };
+        spans.push(Span::styled(format!(" {text} "), style));
+    }
+    Line::from(spans)
+}
+
+fn pills_width(pills: &[Pill]) -> usize {
+    pills.iter().map(|pill| pill.text.width() + 3).sum::<usize>().saturating_sub(1)
+}
+
+/// Two lines while a non-default scope or source is active: the active restrictions as
+/// pills, then how to reset them and what they leave out. Reset text comes first so narrow
+/// terminals keep it.
 pub fn render_strip(f: &mut Frame, area: Rect, app: &AppRef) {
-    use antty::projection::ActivityScope;
+    use antty::projection::{ActivityScope, TreeSource};
     let width = usize::from(area.width);
+    let last = app.ui.last_applied;
     let hidden_lanes = app.tree.branches.hidden;
     let lanes = if hidden_lanes == 0 { String::new() } else { format!(" · lanes {hidden_lanes}") };
+    let scope = match &app.spec.activity {
+        ActivityScope::All => None,
+        scope => Some(Pill { text: format!("scope {}", scope_label(app, scope)), part: Some(Immersion::Scope) }),
+    };
+    let filter =
+        filter_label(app).map(|actions| Pill { text: format!("filter {actions}"), part: Some(Immersion::Filter) });
     if let Some([first, second]) = super::history::strip_lines(app) {
-        let scope = match &app.spec.activity {
-            ActivityScope::All => String::new(),
-            scope => format!(" · scope {}", scope_label(app, scope)),
-        };
-        let text = vec![
-            ratatui::text::Line::from(truncate(&format!("{first}{scope}"), width))
-                .style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)),
-            ratatui::text::Line::from(truncate(&format!("{second}{lanes}"), width)),
-        ];
+        let history = Pill { text: first, part: Some(Immersion::History) };
+        let pills: Vec<Pill> = [Some(history), scope, filter].into_iter().flatten().collect();
+        let text = vec![pill_line(&pills, last, width), Line::from(truncate(&format!("{second}{lanes}"), width))];
         f.render_widget(Paragraph::new(text), area);
         return;
     }
     let target = &app.model.roots[app.target.min(app.model.roots.len() - 1)].label;
-    let scope = scope_label(app, &app.spec.activity);
+    let pinned = matches!(app.spec.source, TreeSource::Pinned { .. });
+    let pills_with = |oid: bool| -> Vec<Pill> {
+        let checkout = Pill { text: format!("checkout {target}"), part: None };
+        let tree =
+            pinned.then(|| Pill { text: format!("tree {}", source_label(app, oid)), part: Some(Immersion::Tree) });
+        [Some(checkout), scope.clone(), tree, filter.clone()].into_iter().flatten().collect()
+    };
     // The commit OID is the first thing a narrow terminal gives up.
-    let first = [true, false]
-        .map(|oid| format!("checkout {target} · scope {scope} · tree {}", source_label(app, oid)))
-        .into_iter()
-        .reduce(|full, short| if full.chars().count() <= width { full } else { short })
-        .unwrap_or_default();
+    let full = pills_with(true);
+    let pills = if pills_width(&full) <= width { full } else { pills_with(false) };
     let p = app.projection;
     let empty = !p.is_unrestricted() && p.visible_events(app.model).next().is_none() && p.spans(app.model).is_empty();
     // Known activity the scope leaves out: the selection itself while viewing what is outside it.
@@ -260,10 +312,6 @@ pub fn render_strip(f: &mut Frame, area: Rect, app: &AppRef) {
     if let Some(super::GitOp::Tree { revision, label, .. }) = app.git_pending {
         second = format!("resolving {}… · {second}", label.as_deref().unwrap_or(revision));
     }
-    let text = vec![
-        ratatui::text::Line::from(truncate(&first, width))
-            .style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)),
-        ratatui::text::Line::from(truncate(&second, width)),
-    ];
+    let text = vec![pill_line(&pills, last, width), Line::from(truncate(&second, width))];
     f.render_widget(Paragraph::new(text), area);
 }

@@ -23,6 +23,11 @@ pub const CURSOR_BG: Color = Color::Rgb(40, 40, 60);
 /// Text drawn on SELECTED_BG/CURSOR_BG. Explicit RGB so it stays light when the terminal's
 /// default foreground is dark (light themes).
 pub const HIGHLIGHT_FG: Color = Color::Rgb(235, 235, 235);
+/// Status bar band while the view is restricted (scope, tree, history or filter): a tmux-style
+/// bar under HIGHLIGHT_FG. Explicit RGB, so it reads the same on light and dark themes.
+pub const BAND_BG: Color = Color::Rgb(36, 38, 54);
+/// Strip pills for the active restrictions; the last applied one uses SELECTED_BG instead.
+pub const PILL_BG: Color = Color::Rgb(66, 68, 92);
 
 /// Sessions (and formi projects) active this recently are never folded.
 pub const LIVE_HOURS: i64 = 2;

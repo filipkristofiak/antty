@@ -898,6 +898,7 @@ impl App {
             }
             Some(filter)
         };
+        self.ui.last_applied = Some(ui::Immersion::Filter);
         self.ui.mode = Mode::Normal;
         self.rebuild();
     }

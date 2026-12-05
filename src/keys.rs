@@ -2745,6 +2745,42 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    #[test]
+    fn restricted_view_bands_the_status_bar_and_accents_the_last_applied_pill() {
+        use antty::tui::{BAND_BG, PILL_BG, SELECTED_BG};
+        let (mut app, base) = context_app("strip-pills");
+        let size = Rect::new(0, 0, 150, 32);
+        let status_bg = |app: &mut App| {
+            app.update_layout(size);
+            let buffer = render_buffer(app, size.width, size.height);
+            buffer[(0, size.height - 1)].bg
+        };
+        assert_eq!(status_bg(&mut app), Color::Reset, "the default view has no band");
+
+        command(&mut app, "scope ref feature");
+        let buffer = context_frame(&mut app);
+        let strip = app.layout.strip_area.unwrap();
+        let (_, scope) = token(&buffer, strip, " scope repo feature ").unwrap();
+        assert!(scope.iter().all(|cell| cell.bg == SELECTED_BG && cell.modifier.contains(Modifier::BOLD)));
+        let (_, checkout) = token(&buffer, strip, " checkout repo ").unwrap();
+        assert!(checkout.iter().all(|cell| cell.bg == PILL_BG && !cell.modifier.contains(Modifier::BOLD)));
+        assert_eq!(status_bg(&mut app), BAND_BG);
+
+        command(&mut app, &format!("history at {}", ts(25).to_rfc3339()));
+        let buffer = context_frame(&mut app);
+        let strip = app.layout.strip_area.unwrap();
+        let (_, scope) = token(&buffer, strip, " scope repo feature ").unwrap();
+        assert!(scope.iter().all(|cell| cell.bg == PILL_BG), "the scope is no longer the latest change");
+        let (_, history) = token(&buffer, strip, " repo @ ").unwrap();
+        assert!(history.iter().all(|cell| cell.bg == SELECTED_BG), "history was applied last");
+
+        command(&mut app, "history off");
+        command(&mut app, "scope all");
+        assert_eq!(status_bg(&mut app), Color::Reset, "back to the default view, no band");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     fn select_file(app: &mut App, rel: &str) {
         let idx = app
             .tree

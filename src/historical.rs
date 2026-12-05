@@ -60,6 +60,7 @@ impl App {
             });
         }
         self.spec.history = Some(HistoricalSpec { checkout, at });
+        self.ui.last_applied = Some(crate::ui::Immersion::History);
         self.place_cursor(at);
         self.rebuild();
     }

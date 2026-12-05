@@ -105,6 +105,7 @@ impl App {
 
     fn set_scope(&mut self, scope: ActivityScope) {
         self.spec.activity = scope;
+        self.ui.last_applied = Some(ui::Immersion::Scope);
         self.ui.context_picker = None;
         if self.ui.mode == Mode::Context {
             self.ui.mode = self.ui.context_back;
@@ -221,6 +222,7 @@ impl App {
                 };
                 self.ui.flash = Some(format!("tree: {label} @ {short}"));
                 self.spec.source = TreeSource::Pinned { checkout: self.checkout_id(root), commit, tree, label };
+                self.ui.last_applied = Some(ui::Immersion::Tree);
                 self.pinned = Some(entries);
                 self.rebuild();
             }

@@ -416,6 +416,25 @@ fn git_actions_deleted_observed_branch_uses_its_recorded_head_not_the_files_pin(
 }
 
 #[test]
+fn git_actions_branch_selection_ignores_estimated_event_times() {
+    let (mut app, base) = super::tests::context_app("git-actions-estimate");
+    let text = format!("old new {} +0000\tcheckout: moving from feat to main", ts(40).timestamp());
+    app.model.install_reflogs(vec![antty::reflog::Reflog::parse(&text, |_| false)]);
+    app.rebuild();
+    let lane = app.tree.branches.lane_of(2).unwrap();
+    app.reveal(Row::Branch(lane));
+    app.update_layout(Rect::new(0, 0, 140, 24));
+    keys(&mut app, [KeyCode::Char(';'), KeyCode::End, KeyCode::Up]);
+    highlighted(&app, "View recorded history");
+    keys(&mut app, [KeyCode::Enter, KeyCode::End, KeyCode::Enter]);
+    let shown = screen(&app);
+    assert!(shown.contains("Choose a recorded event"), "{shown}");
+    assert!(shown.contains("· repo · write · main.rs") && !shown.contains("· repo · write · shared.rs"), "{shown}");
+    drop(app);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn git_actions_event_history_uses_completion_or_watcher_receipt_in_its_own_checkout() {
     for watcher in [false, true] {
         let mut f = Fixture::new(false);

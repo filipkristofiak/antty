@@ -189,11 +189,11 @@ Activity from before antty recorded a checkout has no branch (`?`, unassigned la
 HEAD reflog (per worktree) records every switch and commit with a timestamp, so it can
 estimate the branch at an older instant.
 
-- [ ] Rebuild per-checkout HEAD intervals from `checkout: moving from X to Y` and commit
+- [x] Rebuild per-checkout HEAD intervals from `checkout: moving from X to Y` and commit
   entries; read-only, never across worktrees.
-- [ ] Show the result as an estimate, distinct from observed evidence: `≈ main` in cells,
+- [x] Show the result as an estimate, distinct from observed evidence: `≈ main` in cells,
   Detail, Context and lanes, with a key or legend saying it comes from the reflog.
-- [ ] Observed intervals always win; estimates fill only the time outside recorded coverage
+- [x] Observed intervals always win; estimates fill only the time outside recorded coverage
   and never provide snapshot baselines or `:history` trees.
 - [ ] Say where it cannot reach: reflog entries expire (90 days by default), fresh clones
   and other machines have none, uncommitted work and stashes leave no trace, and renamed or

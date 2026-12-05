@@ -275,6 +275,14 @@ fn event_evidence(app: &AppRef, i: usize) -> EventEvidence {
             keep_heading = !matches!(evidence, BoundsEvidence::Switch(_));
         }
         lines.extend(bounds_lines(app, evidence, range, marker, keep_heading));
+        if let Some(est) = app.branches.estimate(app.model, i) {
+            result.header =
+                Some(Line::from(vec![Span::raw("≈ Branch estimate: "), branch_span(app, root, &est.branch).bold()]));
+            lines.push(format!("{} reflog: estimate start", clock(est.start, callback)).into());
+            if let Some(end) = est.end {
+                lines.push(format!("{} reflog: estimate end", clock(end, callback)).into());
+            }
+        }
     } else if e.time_evidence == TimeEvidence::Fallback {
         lines.push(format!("● {} fallback timestamp", hms(callback)).into());
     } else {

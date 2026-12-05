@@ -266,12 +266,14 @@ impl App {
     }
 
     fn maybe_branch_hint(&mut self) {
-        // A live observer's first batch can land after loading settles; wait for it.
+        // Loading the reflogs or receiving the live observer's first batch can finish after the tailer.
         if !self.branch_hint_shown
             && self.ui.loading.is_none()
             && self.ui.expand.show_branches
             && (self.observer.is_none() || self.observations_applied)
+            && !self.model.reflogs.is_empty()
             && !self.branches.has_mapped_context(&self.model)
+            && !self.branches.has_estimates(&self.model)
             && self.ui.status_extra.is_none()
             && self.ui.flash.is_none()
             && self.projection.visible_events(&self.model).any(|(_, e)| matches!(e.scope, model::Scope::Project(_)))
@@ -1118,6 +1120,11 @@ impl App {
                 self.needs_rebuild = true;
                 true
             }
+            Msg::Reflogs(reflogs) => {
+                self.model.install_reflogs(reflogs);
+                self.needs_rebuild = true;
+                true
+            }
             Msg::Progress { done, total } => {
                 let previous = self.ui.loading.map_or(0, |(done, _)| done);
                 self.ui.loading = Some((previous.max(done), total));
@@ -1129,6 +1136,7 @@ impl App {
             }
             Msg::Cached(mut model) => {
                 let disk = std::mem::take(&mut self.model.disk);
+                let reflogs = std::mem::take(&mut self.model.reflogs);
                 let footprints = std::mem::take(&mut self.model.footprints);
                 let session_roots = std::mem::take(&mut self.model.session_roots);
                 let harness_roots = std::mem::take(&mut self.model.harness_roots);
@@ -1136,6 +1144,7 @@ impl App {
                 self.model = *model;
                 self.branches = Default::default();
                 self.model.disk = disk;
+                self.model.reflogs = reflogs;
                 self.model.footprints = footprints;
                 self.model.session_roots = session_roots;
                 self.model.harness_roots = harness_roots;
@@ -1233,6 +1242,13 @@ fn main() -> anyhow::Result<()> {
             if tx.send(Msg::JournalLoaded(replay)).is_ok() {
                 sessions::spawn_tailer(sources, Some(spec), tx);
             }
+        });
+    }
+    {
+        let roots = roots.clone();
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Reflogs(roots.iter().map(|root| antty::reflog::Reflog::load(root)).collect()));
         });
     }
 

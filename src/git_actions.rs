@@ -358,7 +358,12 @@ impl App {
                 }
             }
             (_, Some(Row::Node(i))) => self.tree.nodes[i].events.iter().copied().for_each(add),
-            (_, Some(Row::Branch(i))) => self.tree.branches.lanes[i].events.iter().copied().for_each(add),
+            (_, Some(Row::Branch(i))) => self.tree.branches.lanes[i]
+                .events
+                .iter()
+                .copied()
+                .filter(|&e| self.branches.estimate(&self.model, e).is_none())
+                .for_each(add),
             (_, Some(Row::Participant(who, _))) => {
                 let p = &self.model.participants[who.0];
                 let session = (p.kind == ParticipantKind::Main).then_some(p.session).flatten();

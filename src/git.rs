@@ -476,7 +476,7 @@ fn require_git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     if out.status.success() { Ok(out.stdout) } else { Err(git_error(args[0], &out)) }
 }
 
-fn checkout_layout(root: &Path) -> Result<Option<GitLayout>, String> {
+pub(crate) fn checkout_layout(root: &Path) -> Result<Option<GitLayout>, String> {
     // A user may open a subdirectory of a checkout. Git's index output is relative
     // to that working directory, but the observer must still watch the parent HEAD.
     for dir in root.ancestors() {

@@ -2987,6 +2987,13 @@ mod tests {
         ] {
             assert!(shown.contains(expected), "missing {expected:?}:\n{shown}");
         }
+        let mark = format!("● {} operation", ts(51).with_timezone(&chrono::Local).format("%H:%M:%S"));
+        let (Some(start), Some(mark), Some(end)) =
+            (shown.find("reflog: estimate start"), shown.find(&mark), shown.find("reflog: estimate end"))
+        else {
+            panic!("missing estimate bounds or operation marker:\n{shown}");
+        };
+        assert!(start < mark && mark < end, "estimate bounds out of order:\n{shown}");
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

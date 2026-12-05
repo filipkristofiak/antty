@@ -278,7 +278,9 @@ fn event_evidence(app: &AppRef, i: usize) -> EventEvidence {
         if let Some(est) = app.branches.estimate(app.model, i) {
             result.header =
                 Some(Line::from(vec![Span::raw("≈ Branch estimate: "), branch_span(app, root, &est.branch).bold()]));
-            lines.push(format!("{} reflog: estimate start", clock(est.start, callback)).into());
+            // Estimated events have Unknown evidence, whose bounds end with the operation marker.
+            let mark = lines.len() - 1;
+            lines.insert(mark, format!("{} reflog: estimate start", clock(est.start, callback)).into());
             if let Some(end) = est.end {
                 lines.push(format!("{} reflog: estimate end", clock(end, callback)).into());
             }

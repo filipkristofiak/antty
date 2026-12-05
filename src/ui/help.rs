@@ -149,7 +149,7 @@ static GIT: antty::tui::HelpSections = &[
             ("▒", "Activity during a gap in checkout recording."),
             (
                 "≈",
-                "Read or write on a branch estimated from the checkout's HEAD reflog, from before antty recorded it. Recorded marks win in a shared cell.",
+                "Read or write on a branch estimated from the checkout's HEAD reflog, before antty recorded it. Display only: :scope, baselines and Git actions never use the estimate. A recorded mark for the same branch and checkout wins the cell.",
             ),
             (
                 "?",
@@ -169,10 +169,7 @@ static GIT: antty::tui::HelpSections = &[
                 "━ <branch>",
                 "Activity attributed to the named local branch, not commits or coverage. Enter lists its events, including any estimates.",
             ),
-            (
-                "≈ <branch>",
-                "A lane with only reflog-estimated activity. :scope, baselines and Git actions use recorded activity only.",
-            ),
+            ("≈ <branch>", "A lane with only reflog-estimated activity."),
             ("? Unassigned", "Activity without a named local branch."),
             ("b", "toggle branch lanes; with lanes off, file bars use participant colours and still show r for reads"),
             (

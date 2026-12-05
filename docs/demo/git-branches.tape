@@ -98,19 +98,20 @@ Sleep 400ms
 Hide
 Ctrl+b
 Type ":"
-Type@1ms `set-option -g 'status-format[0]' '3/5  Scope filters events; tree picks the files to display  ·  Search /index.rs'`
+Type@1ms `set-option -g 'status-format[0]' '3/5  Scope filters events · tree picks files · the last change is highlighted'`
 Enter
 Sleep 300ms
 Show
 Type ":scope ref feat/auth"
 Sleep 600ms
 Enter
-Wait+Screen@20s /scope repo feat.auth/
-Sleep 600ms
+Wait+Screen@20s /scope repo feat\/auth/
+Sleep 1.8s
 Type ":tree ref main"
 Sleep 600ms
 Enter
-Wait+Screen@20s /\[pinned\]/
+Wait+Screen@20s /tree repo main @ [0-9a-f]{7} \[pinned\]/
+Wait+Screen@20s /:scope all · :tree work reset/
 Sleep 1.8s
 Type "/index.rs"
 Sleep 650ms
@@ -124,6 +125,7 @@ Sleep 350ms
 Type ":tree work"
 Sleep 450ms
 Enter
+Wait+Screen@20s /tree: working/
 Sleep 450ms
 
 # 4. The fixture has five comparison rows; the rename candidate is fifth.
@@ -183,7 +185,7 @@ Show
 Type ":history at 2026-01-01T10:14:00Z"
 Sleep 650ms
 Enter
-Wait+Screen@20s /Committed tree: exact/
+Wait+Screen@20s /Committed tree exact \| Uncommitted overlay partial/
 Sleep 2.5s
 Type "/auth.rs"
 Sleep 650ms
@@ -205,7 +207,8 @@ Show
 Type ":history at 2026-01-01T10:20:30Z"
 Sleep 650ms
 Enter
-Wait+Screen@20s /Committed tree: unavailable/
+Wait+Screen@20s /Committed tree unavailable/
+Wait+Screen@20s /context uncertain \(checkout changing\)/
 Sleep 2.6s
 Type "?"
 Wait+Screen@20s /gap · ≋ mixed/

@@ -71,13 +71,32 @@ Sleep 300ms
 Show
 Enter
 Wait+Screen@20s /TO > B: extract auth package/
+Wait+Screen@20s /FROM: common base @ [0-9a-f]{7}/
+Wait+Screen@20s /TO: [^│\r\n]+ · r subject +│/
 Wait+Screen@20s /suggested by name/
 Sleep 3.4s
+Hide
+Ctrl+b
+Type ":"
+Type@1ms `set-option -g 'status-format[0]' '3/5  t pins TO · m restores the comparison question'`
+Enter
+Sleep 300ms
+Show
 Type "m"
-Wait+Screen@20s /Compare the two tips now/
-Sleep 2.8s
+Wait+Screen@20s /Since the branches diverged · applied/
+Sleep 1.5s
 Escape
-Sleep 600ms
+Down
+Type "t"
+Wait+Screen@20s /TO: A: auth in src @ [0-9a-f]{7}/
+Wait+Screen@20s /Custom endpoints · m resets to a question/
+Sleep 2s
+Type "m"
+Wait+Screen@20s /Custom endpoints apply; choosing a question resets them/
+Sleep 1.5s
+Enter
+Wait+Screen@20s /TO > B: extract auth package/
+Sleep 1.5s
 Hide
 Ctrl+b
 Type ":"
@@ -130,6 +149,7 @@ Wait+Screen@20s /▸ At selected event/
 Sleep 2.4s
 Enter
 Wait+Screen@20s /observed feat\/auth · HEAD/
+Wait+Screen@20s /Committed tree exact/
 Sleep 3.2s
 Hide
 Ctrl+b

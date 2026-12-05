@@ -285,25 +285,21 @@ With an action filter (`F`) active, PARTICIPANTS keeps `you` and sessions with a
 
 ### Git actions
 
-Press `;` on a session, branch or file row, or while viewing an event in Detail or Diff.
-Choose an action with `j`/`k` or the arrow keys. `q` or `Esc` goes back one page;
-backing out of the menu cancels without applying anything. Press `?` for the
-Git actions Help tab, then close Help to return to the same draft.
+Press `;` in Normal, Detail or Diff for actions on the selected row or event
+(feature build). `j`/`k` or arrows select; `Esc`/`q` backs out; `?` opens help.
 
 - **Review branch changes…** uses the recorded checkout and branch when the selection
   identifies them, or lets you choose. Recorded HEAD and the branch tip now are
   different choices. Use `r` for the subject, `b` for the base, and `/` to filter
   the revision chooser. The graph shows commit ancestry, not which session wrote a commit.
-- `m` switches between changes since a unique common base, tip-to-tip changes,
-  and uncommitted changes. Uncommitted changes use the chosen checkout's HEAD and
-  capture the working tree only when you run Compare. If there's no unique common
-  base, compare the tips or pick endpoints explicitly. Use `f` and `t` to mark the
-  highlighted commit **FROM** or **TO**. Select **More commits…** to load another page,
-  or use **Other revision…** to choose an endpoint outside the range.
-- `Enter` compares the displayed endpoints, not the highlighted commit, unless
-  the highlight is a chooser or **More commits…** row. On a complete comparison
-  or tree draft, `:` opens the command with full commit IDs. `Esc` cancels editing
-  and returns to the draft. Existing typed commands still work.
+  Highlight a ref to check its name and short ID.
+- `m` chooses changes since divergence, tip to tip, or HEAD vs work (captured when
+  Compare runs; unavailable in history). Without a unique common base, compare tips
+  or pin endpoints.
+- `f`/`t` pin the highlighted commit as **FROM**/**TO**; choosing a question with `m`
+  clears those pins. `Enter` compares the displayed pair. **More commits…** loads
+  another page; **Other revision…** opens the chooser. `:` edits the checkout-bound
+  command with full IDs; `Esc` returns.
 - **Browse files at a revision…** pins the shape of FILES to a commit without changing
   the activity scope. **Return to working tree** removes the pin.
 - **Filter recorded activity…** and **Choose target checkout…** use the recorded scope
@@ -314,9 +310,9 @@ Git actions Help tab, then close Help to return to the same draft.
 - On eligible file selections, the launcher also offers file comparison (`d` on a
   reviewable FILES row), move history, and opening the live file in your editor.
 
-![Animated antty walkthrough: select the Extract auth session and press ; for Git actions, choose Review branch changes, pick the newest recorded branch feat/auth, read the commit graph with its suggested base and FROM/TO marks, open the comparison questions with m, show the full command bound to the checkout with :, press Enter for the native comparison with rename? 100%, then from a recorded write in Detail press ; to open history at that event and return to the live timeline](demo/git-actions.gif)
+![Choose a recorded branch, override and restore its comparison, then revisit an event in history.](demo/git-actions.gif)
 
-[Open the animation at full size](demo/git-actions.gif) · [VHS source](demo/git-actions.tape)
+[Open the animation at full size](demo/git-actions.gif) · [VHS source](demo/git-actions.tape) · [60-column ref picker](demo/git-actions-compact.gif) ([source](demo/git-actions-compact.tape))
 
 ### Branch & file cells
 
@@ -351,7 +347,7 @@ Git actions Help tab, then close Help to return to the same draft.
 | `:scope` | choose recorded activity: checkout, branch, interval, outside, unknown |
 | `:scope all \| unknown \| outside` | all activity / unknown or uncertain context / the rest |
 | `:scope ref <branch>` | activity recorded on that branch of the target checkout |
-| `:checkout` | choose the target checkout for :scope ref and :tree |
+| `:checkout` | choose the target checkout for `:scope ref` and `:tree`; `target:<name>` and `[target: <name>]` indicate a non-default target |
 | `:tree ref <revision>` | FILES shape from a committed tree; activity stays as scoped |
 | `:tree work` | FILES shape from the working tree again |
 | `e (pinned tree)` | read-only committed content; never opens an editor |
@@ -380,11 +376,10 @@ tree, Gantt, Detail, search and stats show; it is the branch where activity was 
 commit reachability, so merging a branch never relabels its activity. `:tree ref` changes only
 the FILES shape: paths with activity but absent from that tree are labelled `activity only`
 (`act only` in a narrow tree pane), not removed. The picker marks the applied scope
-(`· applied`, or `· current target` for `:checkout`) and opens on it. While either is narrowed,
-two lines above the status bar show the target checkout and each active restriction (scope,
-pinned tree, history, action filter) as a segment; the one you applied most recently is
-drawn on its own teal background (bold under `NO_COLOR`). The second line shows how to reset
-(`:scope all`, `:tree work`), and how much activity is hidden:
+(`· applied`, or `· current target` for `:checkout`) and opens on it. An action filter alone
+appears in the status bar, without a two-line strip. An active scope, tree pin or history opens
+the strip; it lists the restrictions and accents the most recently applied one (bold without
+colour). The second line shows reset commands (`:scope all`, `:tree work`) and hidden activity:
 known activity outside the scope (the selection itself under `:scope outside`), and activity
 with an unknown or uncertain context. With several checkouts the tree names the checkout it
 pins; in the separate view (`w`) the other checkout groups stay live and `e` opens their files
@@ -521,8 +516,8 @@ and links outside the active scope are labelled rather than followed.
 that was observed then (never the latest commit dated before it, never today's disk), plus the
 uncommitted changes recorded in that same interval up to the instant. The strip says
 `Committed tree exact` or `unavailable` and `Uncommitted overlay partial` or `unknown`: watching
-never proves the dirty state complete. The strip shows the instant's full local date, time, and
-UTC offset. Without the committed tree (inside a checkout switch, an
+never proves the dirty state complete. The strip shows the full date and UTC offset when space
+permits; narrow views keep the time and read-only cue. Without the committed tree (inside a checkout switch, an
 unrecorded stretch, or a missing object) FILES says `evidenced paths only`. A watched change
 counts from its notification, but its bytes only from the time they were read. Activity after
 the instant is hidden, and other checkouts' files are not listed; `h`/`l` (and other cursor
@@ -537,17 +532,11 @@ leaves it.
 
 ### Watch the Git features
 
-This tour follows `auth.rs` through a checkout switch and a move using the Git-branches feature build, not the older tagged Quick start release.
+Follow `auth.rs` through a checkout switch, a move, and recorded history.
 
 ![Animated antty walkthrough: search for auth.rs, inspect checkout evidence, read branch lane colours and their Help, compare branches and revisit recorded history](demo/git-branches.gif)
 
 [Open the animation at full size](demo/git-branches.gif) · [VHS source](demo/git-branches.tape)
-
-1. **Evidence.** Type `/auth.rs` **inside antty**: the first Enter finds the row; the second opens Detail. The tour shows an unknown checkout context, a confirmed `main` write, and a switch with no reliable baseline.
-2. **Lane colours.** Each branch lane has its own colour. Press `?` on a lane row to open the Git Help tab at **Lanes & worktrees**.
-3. **Activity and tree.** Scope to `feat/auth` and pin `main`'s tree. `index.rs` is marked `activity only`: it had activity on the feature branch but is absent from `main`'s tree.
-4. **Comparison and moves.** `rename? 100%` is Git's similarity guess, not proof of identity. The comparison links A/B activity, and move links show the recorded tool move separately from the Git candidate.
-5. **History.** At 10:14 UTC, the committed tree is exact, the overlay is partial, and `e` shows the recorded `main-edited` content read-only. During the switch the tree is unavailable; `:history off` returns to the live timeline.
 
 ## Differences from vim
 

@@ -2,10 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState};
 
 use antty::context::{ContextId, EventContext, HeadState};
@@ -36,6 +37,18 @@ impl ContextPicker {
     /// A picker with the target checkout open, the applied interval's groups open, and the cursor
     /// on the applied entry.
     pub fn open(model: &Model, purpose: PickerPurpose, scope: &ActivityScope, target: usize) -> Self {
+        Self::open_focused(model, purpose, scope, target, None)
+    }
+
+    /// Highlight a recorded entry without applying it, opening the groups needed to show it.
+    /// If it is not available in this picker, highlight the applied entry instead.
+    pub fn open_focused(
+        model: &Model,
+        purpose: PickerPurpose,
+        scope: &ActivityScope,
+        target: usize,
+        focus: Option<&ContextEntry>,
+    ) -> Self {
         let mut expanded = HashSet::new();
         expanded.insert((target, None));
         if let ActivityScope::ObservedRef { checkout, .. } = scope
@@ -50,13 +63,51 @@ impl ContextPicker {
             expanded.insert((root, None));
             expanded.insert((root, Some(ref_label(&c.head).unwrap_or_default())));
         }
+        if purpose == PickerPurpose::Scope {
+            match focus {
+                Some(ContextEntry::Checkout(root) | ContextEntry::Ref { root, .. }) => {
+                    expanded.insert((*root, None));
+                }
+                Some(ContextEntry::Interval { root, id }) => {
+                    if let Some(context) = model.context_history.contexts.get(id)
+                        && model.checkout_root(&context.checkout) == Some(*root)
+                    {
+                        expanded.insert((*root, None));
+                        expanded.insert((*root, Some(ref_label(&context.head).unwrap_or_default())));
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut picker =
             ContextPicker { purpose, selected: 0, expanded, counts: antty::projection::context_counts(model) };
-        picker.selected = rows(model, &picker, scope)
-            .iter()
-            .position(|r| is_applied(model, purpose, &r.entry, scope, target))
+        let rows = rows(model, &picker, scope);
+        picker.selected = focus
+            .and_then(|entry| rows.iter().position(|row| row.entry == *entry))
+            .or_else(|| rows.iter().position(|row| is_applied(model, purpose, &row.entry, scope, target)))
             .unwrap_or(0);
         picker
+    }
+
+    pub fn key(&mut self, key: KeyCode, rows: &[PickerRow]) -> Option<ContextEntry> {
+        let last = rows.len().saturating_sub(1);
+        let selected = self.selected.min(last);
+        match key {
+            KeyCode::Char('j') | KeyCode::Down => self.selected = (selected + 1).min(last),
+            KeyCode::Char('k') | KeyCode::Up => self.selected = selected.saturating_sub(1),
+            KeyCode::Char('g') | KeyCode::Home => self.selected = 0,
+            KeyCode::Char('G') | KeyCode::End => self.selected = last,
+            KeyCode::Char(' ') => {
+                if let Some(group) = rows.get(selected).and_then(|row| row.group.as_ref())
+                    && !self.expanded.remove(group)
+                {
+                    self.expanded.insert(group.clone());
+                }
+            }
+            KeyCode::Enter => return rows.get(selected).map(|row| row.entry.clone()),
+            _ => {}
+        }
+        None
     }
 }
 
@@ -253,6 +304,24 @@ fn footer(purpose: PickerPurpose, width: u16) -> &'static str {
     options.iter().copied().find(|hint| hint.chars().count() <= room).unwrap_or(options[options.len() - 1])
 }
 
+/// A row's indented label; a branch row draws its name in the branch's lane colour.
+pub(crate) fn label_spans(app: &AppRef, row: &PickerRow) -> Vec<Span<'static>> {
+    let indent = Span::raw("  ".repeat(row.depth));
+    let hue = match &row.entry {
+        ContextEntry::Ref { root, full_ref: Some(full_ref) } => super::gantt_pane::ref_color(app, *root, full_ref),
+        _ => None,
+    };
+    // Ref labels start with a two-column `▸ `/`▾ ` expander; the name follows it.
+    match hue.zip(row.label.char_indices().nth(2)) {
+        Some((hue, (split, _))) => vec![
+            indent,
+            Span::raw(row.label[..split].to_owned()),
+            Span::styled(row.label[split..].to_owned(), Style::default().fg(hue)),
+        ],
+        None => vec![indent, Span::raw(row.label.clone())],
+    }
+}
+
 pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     let Some(picker) = &app.ui.context_picker else { return };
     let rows = rows(app.model, picker, &app.spec.activity);
@@ -273,10 +342,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         .iter()
         .map(|row| {
             let applied = is_applied(app.model, picker.purpose, &row.entry, &app.spec.activity, app.target);
-            let label = format!("{}{}{}", "  ".repeat(row.depth), row.label, if applied { marker } else { "" });
+            let mut spans = label_spans(app, row);
+            if applied {
+                spans.push(Span::raw(marker));
+            }
+            let used: usize = spans.iter().map(|span| span.content.chars().count()).sum();
             let count = row.count.map_or(String::new(), |n| format!("{n} {}", if n == 1 { "event" } else { "events" }));
-            let pad = width.saturating_sub(label.chars().count() + count.chars().count()).max(1);
-            let line = Line::from(format!("{label}{}{count}", " ".repeat(pad)));
+            let pad = width.saturating_sub(used + count.chars().count()).max(1);
+            spans.push(Span::raw(format!("{}{count}", " ".repeat(pad))));
+            let line = Line::from(spans);
             ListItem::new(if applied { line.style(Style::default().add_modifier(Modifier::BOLD)) } else { line })
         })
         .collect();

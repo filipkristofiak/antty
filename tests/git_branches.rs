@@ -1807,3 +1807,203 @@ fn file_review_history_pages_from_a_fixed_anchor_and_shallow_parents_are_unavail
     .unwrap_err();
     assert!(err.contains("unavailable"), "a missing parent is not a root: {err}");
 }
+
+struct ActionQueries {
+    worker: std::sync::mpsc::Sender<git::GitRequest>,
+    rx: Receiver<Msg>,
+}
+
+impl ActionQueries {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::sync_channel(8);
+        Self { worker: git::spawn_queries(tx), rx }
+    }
+
+    fn refs(&self, root: &Path) -> Result<std::sync::Arc<git::ActionRefs>, String> {
+        let request = git::GitRequest::ActionRefs { request_id: 1, checkout: CheckoutId(root.to_owned()) };
+        match query(&self.worker, &self.rx, request, 1)? {
+            git::GitAnswer::ActionRefs(found) => Ok(found),
+            _ => panic!("ref catalogue expected"),
+        }
+    }
+
+    fn range(
+        &self,
+        root: &Path,
+        tip: &Oid,
+        base: Option<&Oid>,
+        skip: usize,
+    ) -> Result<std::sync::Arc<git::ActionRangePage>, String> {
+        let request = git::GitRequest::ActionRange {
+            request_id: 1,
+            checkout: CheckoutId(root.to_owned()),
+            tip: tip.clone(),
+            base: base.cloned(),
+            skip,
+        };
+        match query(&self.worker, &self.rx, request, 1)? {
+            git::GitAnswer::ActionRange(found) => Ok(found),
+            _ => panic!("commit range expected"),
+        }
+    }
+}
+
+#[test]
+fn git_actions_ranges_and_catalogue_read_only() {
+    use antty::compare::{DriftKind, EndpointSpec};
+    use git::ActionSide;
+    let tmp = TempDir::new("actions-fork");
+    let repo = repo_with_branches(&tmp.0);
+    let common = oid(&repo, "main");
+    let feature = oid(&repo, "feature");
+    std::fs::write(repo.join("main.txt"), "main only\n").unwrap();
+    git(&repo, &["add", "main.txt"]);
+    git_dated(&repo, "2026-02-02T13:00:00-03:30", &["commit", "-qm", "main advances"]);
+    let base = oid(&repo, "main");
+    git(&repo, &["switch", "-qc", "merge-input", common.as_str()]);
+    git_dated(&repo, "2026-02-20T13:00:00Z", &["commit", "--allow-empty", "-qm", "late date"]);
+    let input = oid(&repo, "HEAD");
+    git(&repo, &["switch", "-q", "feature"]);
+    git_dated(&repo, "2026-01-03T13:00:00Z", &["merge", "--no-ff", "-qm", "early merge\u{1b}", "merge-input"]);
+    let tip = oid(&repo, "HEAD");
+    git(&repo, &["branch", "local-only"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/trunk", common.as_str()]);
+    git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+    git(&repo, &["tag", "-am", "release", "release", tip.as_str()]);
+    git(&repo, &["tag", "tree-only", "HEAD^{tree}"]);
+    std::fs::write(repo.join("a.txt"), "dirty before graph\n").unwrap();
+    let before = repo_state(&repo);
+    let q = ActionQueries::new();
+    let catalogue = q.refs(&repo).unwrap();
+    assert_eq!(catalogue.remote_defaults, [("refs/remotes/origin/HEAD".into(), "refs/remotes/origin/trunk".into())]);
+    let find = |name| catalogue.refs.iter().find(|r| r.full_ref == name).map(|r| &r.commit);
+    assert_eq!(find("refs/heads/local-only"), Some(&tip));
+    assert_eq!(find("refs/tags/release"), Some(&tip));
+    assert_eq!(find("refs/tags/tree-only"), None);
+    assert_eq!(find("refs/remotes/origin/HEAD"), None);
+
+    let page = q.range(&repo, &tip, Some(&base), 0).unwrap();
+    assert_eq!(page.common_bases, std::slice::from_ref(&common));
+    let index = |oid: &Oid| page.commits.iter().position(|c| &c.oid == oid).unwrap();
+    let merge = &page.commits[index(&tip)];
+    assert_eq!(merge.parents, [feature.clone(), input.clone()]);
+    assert!(index(&tip) < index(&input), "child precedes parent regardless of dates");
+    assert_eq!(merge.side, ActionSide::Tip);
+    assert!(!merge.subject.contains('\u{1b}'));
+    let main = &page.commits[index(&base)];
+    assert_eq!(main.side, ActionSide::Base);
+    assert_eq!(main.parents, std::slice::from_ref(&common));
+    assert_eq!(main.committed.unwrap().format("%:z").to_string(), "-03:30");
+    assert!(page.summaries.iter().any(|c| c.oid == common && c.subject == "A"));
+    assert!(page.summaries.iter().all(|c| c.side == ActionSide::Ancestry));
+    let equal = q.range(&repo, &tip, Some(&tip), 0).unwrap();
+    assert_eq!(equal.common_bases, std::slice::from_ref(&tip));
+    assert!(equal.commits.is_empty());
+    assert_eq!(equal.summaries.len(), 1);
+    assert_eq!(repo_state(&repo), before);
+    assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "dirty before graph\n");
+
+    git(&repo, &["switch", "-q", "--detach"]);
+    git(&repo, &["branch", "-D", "feature"]);
+    assert_eq!(q.refs(&repo).unwrap().head, HeadState::Detached(tip.clone()));
+    assert_eq!(q.range(&repo, &tip, None, 0).unwrap().commits[0].oid, tip);
+    let compare = |a: &Oid, b| {
+        let request = git::GitRequest::Compare {
+            request_id: 1,
+            checkout: CheckoutId(repo.clone()),
+            endpoints: [EndpointSpec::Ref(a.as_str().into()), b],
+            nested: Vec::new(),
+            watch: None,
+        };
+        let git::GitAnswer::Comparison(result) = query(&q.worker, &q.rx, request, 1).unwrap() else {
+            panic!("comparison expected");
+        };
+        result
+    };
+    let inspect = |comparison: std::sync::Arc<antty::compare::CompareResult>, path: &str| {
+        let row = comparison.relations.iter().position(|r| r.path() == Path::new(path)).unwrap();
+        let git::GitAnswer::Pair(pair) =
+            query(&q.worker, &q.rx, git::GitRequest::InspectPair { request_id: 1, comparison, row }, 1).unwrap()
+        else {
+            panic!("pair expected");
+        };
+        pair
+    };
+    git(&repo, &["update-ref", "refs/heads/main", tip.as_str()]);
+    let divergence = compare(&common, EndpointSpec::Ref(tip.as_str().into()));
+    let tips = compare(&base, EndpointSpec::Ref(tip.as_str().into()));
+    assert!(!divergence.relations.iter().any(|r| r.path() == Path::new("main.txt")));
+    assert!(tips.relations.iter().any(|r| r.path() == Path::new("main.txt") && r.changes == [DriftKind::OnlyA]));
+    assert!(inspect(tips, "main.txt").patch.unwrap().contains("-main only"));
+    std::fs::write(repo.join("a.txt"), "dirty when run\n").unwrap();
+    let work = compare(&tip, EndpointSpec::Work);
+    let pair = inspect(work, "a.txt");
+    assert_eq!(*pair.sides[1], ContentState::Text("dirty when run\n".into()));
+}
+
+#[test]
+fn git_actions_range_pagination_and_shallow_boundaries() {
+    let tmp = TempDir::new("actions-pages");
+    let repo = repo_with_branches(&tmp.0);
+    for i in 0..53 {
+        git(&repo, &["commit", "--allow-empty", "-qm", &format!("old {i}")]);
+    }
+    let q = ActionQueries::new();
+    let tip = oid(&repo, "HEAD");
+    let first = q.range(&repo, &tip, None, 0).unwrap();
+    assert_eq!((first.commits.len(), first.next_skip), (50, Some(50)));
+    git(&repo, &["commit", "--allow-empty", "-qm", "not in pinned walk"]);
+    let second = q.range(&repo, &tip, None, first.next_skip.unwrap()).unwrap();
+    assert_eq!(second.next_skip, None);
+    let commits: Vec<_> = first.commits.iter().chain(&second.commits).collect();
+    assert_eq!(commits.len(), 54);
+    assert_eq!(commits.first().unwrap().subject, "old 52");
+    assert_eq!(commits.last().unwrap().subject, "A");
+    assert!(commits.windows(2).all(|pair| pair[0].parents == [pair[1].oid.clone()]));
+    assert!(commits.iter().all(|c| c.side == git::ActionSide::Ancestry));
+
+    let shallow = tmp.0.join("shallow");
+    git(&tmp.0, &["clone", "-q", "--depth", "1", &format!("file://{}", repo.display()), shallow.to_str().unwrap()]);
+    let head = oid(&shallow, "HEAD");
+    let page = q.range(&shallow, &head, None, 0).unwrap();
+    assert_eq!(page.commits.len(), 1);
+    assert!(page.commits[0].shallow);
+    assert_eq!(page.commits[0].parents, std::slice::from_ref(&tip));
+    assert!(q.range(&shallow, &tip, None, 0).is_err());
+}
+
+#[test]
+fn git_actions_unborn_unrelated_and_criss_cross() {
+    let tmp = TempDir::new("actions-bases");
+    let repo = tmp.0.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let q = ActionQueries::new();
+    assert!(q.refs(&repo).unwrap_err().contains("Not a Git checkout"));
+    git(&repo, &["init", "-q"]);
+    assert_eq!(q.refs(&repo).unwrap().head, HeadState::Symbolic { full_ref: "refs/heads/main".into(), commit: None });
+    git(&repo, &["commit", "--allow-empty", "-qm", "common"]);
+    let common = oid(&repo, "HEAD");
+    let tree = oid(&repo, "HEAD^{tree}");
+    let make = |name: &str, parents: &[&Oid]| {
+        let mut args = vec!["commit-tree", tree.as_str(), "-m", name];
+        for parent in parents {
+            args.extend(["-p", parent.as_str()]);
+        }
+        Oid::parse(git(&repo, &args).trim()).unwrap()
+    };
+    let unrelated = make("unrelated", &[]);
+    let page = q.range(&repo, &common, Some(&unrelated), 0).unwrap();
+    assert!(page.common_bases.is_empty());
+    assert_eq!(page.commits.len(), 2);
+    let left = make("left", &[&common]);
+    let right = make("right", &[&common]);
+    let a = make("left merge", &[&left, &right]);
+    let b = make("right merge", &[&right, &left]);
+    let page = q.range(&repo, &b, Some(&a), 0).unwrap();
+    assert_eq!(page.common_bases.iter().collect::<std::collections::BTreeSet<_>>(), [&left, &right].into());
+    assert_eq!(page.commits.len(), 2);
+    assert_eq!(page.summaries.len(), 4);
+    let rel = left.as_str();
+    std::fs::remove_file(repo.join(".git/objects").join(&rel[..2]).join(&rel[2..])).unwrap();
+    assert!(q.range(&repo, &left, None, 0).is_err());
+}

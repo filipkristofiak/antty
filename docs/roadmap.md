@@ -101,8 +101,8 @@ Concept mockup (illustrative data; not implemented, controls not finalized):
   Git similarity detection). Keep original paths and offer follow-move history;
   do not force divergent renames, copies or splits into one global current path.
   Git rename detection is a heuristic, not permanent file identity.
-- [x] No merge-base mode: this is a two-endpoint comparison, and nothing labels
-  shared changes as a merge conflict.
+- [x] Compare inspects two endpoints, not merge conflicts. [Git actions](usage.md#git-actions)
+  can use their unique common base as FROM.
 
 Concept mockup (illustrative data; not implemented, controls not finalized):
 

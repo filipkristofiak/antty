@@ -104,14 +104,39 @@ pub(super) fn interval(start: Ts, end: Ts) -> String {
     }
 }
 
+pub struct HistoryStrip {
+    pub pill: [String; 3],
+    pub second: String,
+}
+
 /// The two strip lines shown while history is active.
-pub fn strip_lines(app: &AppRef) -> Option<[String; 2]> {
+pub fn strip_lines(app: &AppRef) -> Option<HistoryStrip> {
     let (spec, state) = (app.spec.history.as_ref()?, app.history?);
     let label = app.model.checkout_root(&spec.checkout).map_or("checkout", |i| app.model.roots[i].label.as_str());
     let context = app.model.checkout_root(&spec.checkout).map_or(EventContext::Unknown, |root| {
         app.model.resolve_context(root, spec.at, spec.at, antty::context::TimeEvidence::Recorded)
     });
-    let first = format!("{label} @ {} · read-only · {}", stamp(spec.at), head_text(app.model, context));
+    let time = hms(spec.at);
+    let full = format!("{label} @ {} · read-only · {}", stamp(spec.at), head_text(app.model, context));
+    // Drop the date and ref name before the HEAD cue; keep read-only and coverage in every tier.
+    let (short_head, cue) = match context {
+        EventContext::Observed(id) => match app.model.context_history.contexts.get(&id).map(|c| &c.head) {
+            Some(HeadState::Symbolic { commit, .. }) => (head_suffix(commit.as_ref()), ""),
+            Some(HeadState::Detached(c)) => (head_suffix(Some(c)), ""),
+            Some(HeadState::NonGit) => (Cow::Borrowed(" · not a Git checkout"), " · not Git"),
+            None => (Cow::Borrowed(" · context unavailable"), " · no context"),
+        },
+        EventContext::Uncertain => (Cow::Borrowed(" · checkout changing"), " · uncertain"),
+        EventContext::Unknown => (Cow::Borrowed(" · no recorded context"), " · no context"),
+    };
+    let short = format!("{label} @ {time} · read-only{short_head}");
+    // The compact form names the checkout only when it is not the target one.
+    let compact = if app.model.checkout_root(&spec.checkout) != Some(app.target) {
+        format!("{label} @ {time} · read-only{cue}")
+    } else {
+        format!("{time} · read-only{cue}")
+    };
+    let pill = [full, short, compact];
     let second = match (&state.base, &state.shown) {
         (Base::Pending, Some(shown)) if shown.at != spec.at => {
             format!(":history off · Loading tree at {}; showing {}", hms(spec.at), hms(shown.at))
@@ -135,7 +160,7 @@ pub fn strip_lines(app: &AppRef) -> Option<[String; 2]> {
         }
         (_, None) => ":history off · Committed tree unavailable | Uncommitted overlay unknown".into(),
     };
-    Some([first, second])
+    Some(HistoryStrip { pill, second })
 }
 
 /// A recorded interval, transition or gap: when, a short list label, and its full description.

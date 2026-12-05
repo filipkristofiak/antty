@@ -87,7 +87,7 @@ file or `you` does not attribute model usage to it. Action filters do not split 
 
 Runs of six or more columns idle across all visible sessions collapse into three display columns (` ~ `) by default, with the marker centered between two blank columns. The header shows `~<duration>` when it fits; closely spaced breaks retain a bare `~` rather than a truncated duration. Press `c` to toggle collapsing without moving the time cursor.
 
-Bottom: a status bar with key hints and current zoom/session/watch/gap-collapse state, plus the worktree view when multiple roots are shown.
+Bottom: a status bar with key hints and current zoom/session/watch/gap-collapse state, plus the worktree view when multiple roots are shown. While a scope, pinned tree, history or action filter restricts the view, the status bar sits on a dark band.
 
 The selected row is bold in the tree, Detail event list, and session picker.
 Selecting a file or directory also bolds the visible participants that touched it
@@ -101,12 +101,14 @@ With `NO_COLOR`, touched rows stay bold without the tint.
 
 - **Detail** (`Enter`) — event/span list for the selected row
 - **Diff** — full-screen scrollable diff or detail of the selected event (`Enter` again from Detail)
+- **Git actions** (`;`) — choose [Git and recorded activity actions](#git-actions) for the selected row or event
 - **Picker** (`s`) — session list, sorted by start time
 - **Actions** (`F`) — choose which action types to show
 - **Stats** (`I`) — selected row vs all visible activity, plus the full events-by-session ranking
 - **Help** (`?`) — opens [Keys](#keys) at the top in ordinary Normal mode, or goes to the
-  relevant Keys or [Git](#git) section from a contextual view. `Tab` or `Shift-Tab` switches tabs;
-  `1` selects Keys and `2` selects Git. Switching tabs starts at the top of that page.
+  relevant Keys, [Git](#git) or [Git actions](#git-actions) section from a contextual view.
+  `Tab` or `Shift-Tab` switches between Keys and Git; `1` selects Keys and `2` selects Git.
+  Switching tabs starts at the top of that page.
   `q`, `?`, or `Esc` closes Help and returns to the view it was opened from.
 
 Stats start in visible-range mode; the rail and popup titles end in `· range` or `· all time`. Press `v` in the Stats popup to switch both the KPIs and
@@ -185,6 +187,7 @@ key brings its destination into view. The wheel also scrolls the Detail text,
 full-screen diff, and Help when the pointer is over them.
 In Picker, Actions, and the Stats popup, each wheel event acts like one
 Up/Down keypress instead, moving the cursor or the underlying row selection.
+In Git actions, the wheel moves the highlight without scrolling the timeline.
 
 For terminal text selection, use your terminal's bypass modifier (typically
 Shift or Option while dragging), or start `antty --no-mouse`. With capture off,
@@ -232,6 +235,7 @@ terminal still move the selection.
 | --- | --- |
 | `Enter` | open Detail for the selected row |
 | `d` | compare the selected FILES file: its recorded changes, HEAD → work now, or the commits that change it |
+| `;` | open Git actions for the selected row or event (Normal, Detail, Diff) |
 | `Enter (Detail)` | full-screen diff of selected event |
 | `Ctrl-d/Ctrl-u (Detail)` | scroll the event text half a pane |
 | `e` | open a live file in `$EDITOR` or the parent Neovim (`$NVIM`) from a file row, Detail or Diff; jump to a known changed line |
@@ -259,8 +263,8 @@ For checkout paths, both `e` and `:edit-live` refuse symlinks, including symlink
 
 | Key | Action |
 | --- | --- |
-| `?` | open Keys at the top, or put the relevant heading first; branch rows and files with branch lanes open Git |
-| `Tab/Shift-Tab`, `1`/`2` | switch Help tabs or select Keys/Git directly |
+| `?` | open Keys or contextual Help; Git actions opens its own tab |
+| `Tab/Shift-Tab`, `1`/`2` | switch between Keys and Git or select either directly |
 | `j/k`, `Ctrl-d/u`, `g/G` | scroll Help by line, half page, or to the top/bottom; wheel also scrolls |
 | `q/?/Esc` (Help) | close Help and return to the view it was opened from |
 | `:q⏎, ZZ/ZQ` | quit |
@@ -278,6 +282,37 @@ With an action filter (`F`) active, PARTICIPANTS keeps `you` and sessions with a
 `D` pipes the selected event's diff to `delta --paging always` and suspends antty until delta's pager exits. delta chooses its pager from `DELTA_PAGER`, then `PAGER`, then `less`. After the pager exits, press any key to return to antty; this keeps short diffs visible even when the pager quits automatically. delta is optional; if it is not on PATH, `D` shows an error. omp edit diffs are converted from their recorded numbered lines, including when full before/after file contents are unavailable. Events without a unified diff show an error.
 
 ## Git
+
+### Git actions
+
+Press `;` in Normal, Detail or Diff for actions on the selected row or event
+(feature build). `j`/`k` or arrows select; `Esc`/`q` backs out; `?` opens help.
+
+- **Review branch changes…** uses the recorded checkout and branch when the selection
+  identifies them, or lets you choose. Recorded HEAD and the branch tip now are
+  different choices. Use `r` for the subject, `b` for the base, and `/` to filter
+  the revision chooser. The graph shows commit ancestry, not which session wrote a commit.
+  Highlight a ref to check its name and short ID.
+- `m` chooses changes since divergence, tip to tip, or HEAD vs work (captured when
+  Compare runs; unavailable in history). Without a unique common base, compare tips
+  or pin endpoints.
+- `f`/`t` pin the highlighted commit as **FROM**/**TO**; choosing a question with `m`
+  clears those pins. `Enter` compares the displayed pair. **More commits…** loads
+  another page; **Other revision…** opens the chooser. `:` edits the checkout-bound
+  command with full IDs; `Esc` returns.
+- **Browse files at a revision…** pins the shape of FILES to a commit without changing
+  the activity scope. **Return to working tree** removes the pin.
+- **Filter recorded activity…** and **Choose target checkout…** use the recorded scope
+  and target pickers. These take effect on Apply. Choosing a checkout for a comparison
+  or revision browse does not change the target or switch branches.
+- **View recorded history…** opens the recorded timeline at the cursor time or a
+  recorded event's time, when available. Choose **Return to live timeline** to leave history.
+- On eligible file selections, the launcher also offers file comparison (`d` on a
+  reviewable FILES row), move history, and opening the live file in your editor.
+
+![Choose a recorded branch, override and restore its comparison, then revisit an event in history.](demo/git-actions.gif)
+
+[Open the animation at full size](demo/git-actions.gif) · [VHS source](demo/git-actions.tape) · [60-column ref picker](demo/git-actions-compact.gif) ([source](demo/git-actions-compact.tape))
 
 ### Branch & file cells
 
@@ -312,7 +347,7 @@ With an action filter (`F`) active, PARTICIPANTS keeps `you` and sessions with a
 | `:scope` | choose recorded activity: checkout, branch, interval, outside, unknown |
 | `:scope all \| unknown \| outside` | all activity / unknown or uncertain context / the rest |
 | `:scope ref <branch>` | activity recorded on that branch of the target checkout |
-| `:checkout` | choose the target checkout for :scope ref and :tree |
+| `:checkout` | choose the target checkout for `:scope ref` and `:tree`; `target:<name>` and `[target: <name>]` indicate a non-default target |
 | `:tree ref <revision>` | FILES shape from a committed tree; activity stays as scoped |
 | `:tree work` | FILES shape from the working tree again |
 | `e (pinned tree)` | read-only committed content; never opens an editor |
@@ -341,9 +376,10 @@ tree, Gantt, Detail, search and stats show; it is the branch where activity was 
 commit reachability, so merging a branch never relabels its activity. `:tree ref` changes only
 the FILES shape: paths with activity but absent from that tree are labelled `activity only`
 (`act only` in a narrow tree pane), not removed. The picker marks the applied scope
-(`· applied`, or `· current target` for `:checkout`) and opens on it. While either is narrowed,
-two lines above the status bar show the target checkout,
-scope and tree, how to reset (`:scope all`, `:tree work`), and how much activity is hidden:
+(`· applied`, or `· current target` for `:checkout`) and opens on it. An action filter alone
+appears in the status bar, without a two-line strip. An active scope, tree pin or history opens
+the strip; it lists the restrictions and accents the most recently applied one (bold without
+colour). The second line shows reset commands (`:scope all`, `:tree work`) and hidden activity:
 known activity outside the scope (the selection itself under `:scope outside`), and activity
 with an unknown or uncertain context. With several checkouts the tree names the checkout it
 pins; in the separate view (`w`) the other checkout groups stay live and `e` opens their files
@@ -480,8 +516,8 @@ and links outside the active scope are labelled rather than followed.
 that was observed then (never the latest commit dated before it, never today's disk), plus the
 uncommitted changes recorded in that same interval up to the instant. The strip says
 `Committed tree exact` or `unavailable` and `Uncommitted overlay partial` or `unknown`: watching
-never proves the dirty state complete. The strip shows the instant's full local date, time, and
-UTC offset. Without the committed tree (inside a checkout switch, an
+never proves the dirty state complete. The strip shows the full date and UTC offset when space
+permits; narrow views keep the time and read-only cue. Without the committed tree (inside a checkout switch, an
 unrecorded stretch, or a missing object) FILES says `evidenced paths only`. A watched change
 counts from its notification, but its bytes only from the time they were read. Activity after
 the instant is hidden, and other checkouts' files are not listed; `h`/`l` (and other cursor
@@ -496,17 +532,11 @@ leaves it.
 
 ### Watch the Git features
 
-This tour follows `auth.rs` through a checkout switch and a move using the Git-branches feature build, not the older tagged Quick start release.
+Follow `auth.rs` through a checkout switch, a move, and recorded history.
 
 ![Animated antty walkthrough: search for auth.rs, inspect checkout evidence, read branch lane colours and their Help, compare branches and revisit recorded history](demo/git-branches.gif)
 
 [Open the animation at full size](demo/git-branches.gif) · [VHS source](demo/git-branches.tape)
-
-1. **Evidence.** Type `/auth.rs` **inside antty**: the first Enter finds the row; the second opens Detail. The tour shows an unknown checkout context, a confirmed `main` write, and a switch with no reliable baseline.
-2. **Lane colours.** Each branch lane has its own colour. Press `?` on a lane row to open the Git Help tab at **Lanes & worktrees**.
-3. **Activity and tree.** Scope to `feat/auth` and pin `main`'s tree. `index.rs` is marked `activity only`: it had activity on the feature branch but is absent from `main`'s tree.
-4. **Comparison and moves.** `rename? 100%` is Git's similarity guess, not proof of identity. The comparison links A/B activity, and move links show the recorded tool move separately from the Git candidate.
-5. **History.** At 10:14 UTC, the committed tree is exact, the overlay is partial, and `e` shows the recorded `main-edited` content read-only. During the switch the tree is unavailable; `:history off` returns to the live timeline.
 
 ## Differences from vim
 

@@ -28,9 +28,11 @@ use crate::snapshot::{self, CapturedPath};
 use crate::watch::{self, FsKind, GitignoreSet, RawFs};
 use crate::worktree::{self, GitLayout};
 
+mod action_queries;
 mod compare_queries;
 mod file_queries;
 
+pub use action_queries::{ActionCommit, ActionRangePage, ActionRef, ActionRefs, ActionSide, action_label};
 pub use file_queries::{FileCommit, FileEndpoint, FileHistory, FilePair, FilePairSource};
 
 const MAX_PENDING: usize = 4096;
@@ -163,6 +165,17 @@ pub enum GitRequest {
         request_id: u64,
         checkout: CheckoutId,
     },
+    ActionRefs {
+        request_id: u64,
+        checkout: CheckoutId,
+    },
+    ActionRange {
+        request_id: u64,
+        checkout: CheckoutId,
+        tip: Oid,
+        base: Option<Oid>,
+        skip: usize,
+    },
 }
 
 #[derive(Clone)]
@@ -176,6 +189,8 @@ pub enum GitAnswer {
     FileHistory(Arc<FileHistory>),
     FileParents(Vec<Oid>),
     Head(HeadState),
+    ActionRefs(Arc<ActionRefs>),
+    ActionRange(Arc<ActionRangePage>),
 }
 
 const TREE_CACHE: usize = 32;
@@ -272,6 +287,14 @@ pub fn spawn_queries(tx: SyncSender<Msg>) -> Sender<GitRequest> {
                 GitRequest::FileHead { request_id, checkout } => {
                     (request_id, file_queries::checkout_head(&checkout.0).map(GitAnswer::Head))
                 }
+                GitRequest::ActionRefs { request_id, checkout } => {
+                    (request_id, action_queries::refs(&checkout.0).map(|refs| GitAnswer::ActionRefs(Arc::new(refs))))
+                }
+                GitRequest::ActionRange { request_id, checkout, tip, base, skip } => (
+                    request_id,
+                    action_queries::range(&checkout.0, tip, base, skip)
+                        .map(|page| GitAnswer::ActionRange(Arc::new(page))),
+                ),
             };
             if tx.send(Msg::GitResult { request_id, result }).is_err() {
                 return;

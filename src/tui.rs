@@ -23,6 +23,14 @@ pub const CURSOR_BG: Color = Color::Rgb(40, 40, 60);
 /// Text drawn on SELECTED_BG/CURSOR_BG. Explicit RGB so it stays light when the terminal's
 /// default foreground is dark (light themes).
 pub const HIGHLIGHT_FG: Color = Color::Rgb(235, 235, 235);
+/// Status bar band while the view is restricted (scope, tree, history or filter): a tmux-style
+/// bar under HIGHLIGHT_FG. Explicit RGB, so it reads the same on light and dark themes.
+pub const BAND_BG: Color = Color::Rgb(36, 38, 54);
+/// Strip pills for active restrictions that were not applied most recently.
+pub const PILL_BG: Color = Color::Rgb(66, 68, 92);
+/// The restriction applied most recently. Not a branch palette hue, and lighter than PILL_BG,
+/// so SELECTED_BG keeps meaning only "cursor". HIGHLIGHT_FG on it is about 5:1.
+pub const APPLIED_BG: Color = Color::Rgb(22, 110, 100);
 
 /// Sessions (and formi projects) active this recently are never folded.
 pub const LIVE_HOURS: i64 = 2;
@@ -218,7 +226,7 @@ pub fn fit_head(text: &str, width: usize) -> Cow<'_, str> {
 }
 
 /// Fit `text` keeping its start and end around one `…`, for labels that share a long prefix.
-fn fit_middle(text: &str, width: usize) -> Cow<'_, str> {
+pub fn fit_middle(text: &str, width: usize) -> Cow<'_, str> {
     if width < 3 || text.width() <= width {
         return fit_head(text, width);
     }

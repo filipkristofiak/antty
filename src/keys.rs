@@ -10,6 +10,13 @@ use antty::cmdline::{self, CmdKind, CmdLine};
 use antty::timeline;
 use antty::tree::Row;
 
+#[cfg(test)]
+#[path = "git_actions/command_tests.rs"]
+mod git_actions_command_tests;
+#[cfg(test)]
+#[path = "git_actions/key_tests.rs"]
+mod git_actions_key_tests;
+
 /// Largest accepted Normal-mode count; further digits are ignored.
 const MAX_COUNT: usize = 9999;
 
@@ -59,6 +66,9 @@ impl App {
         let layout = &self.layout;
         if self.ui.mode == Mode::Help && layout.help_area.contains(point) {
             return Some((WheelPane::Help, delta));
+        }
+        if self.ui.mode == Mode::GitActions {
+            return self.ui.cmdline.is_none().then_some((WheelPane::OverlayArrows, delta.signum()));
         }
         if layout.context_area.is_some_and(|area| area.contains(point)) {
             return None;
@@ -180,6 +190,15 @@ impl App {
             self.ui.cmdline = Some(CmdLine::new(CmdKind::Command));
             return false;
         }
+        if key.code == KeyCode::Char(';')
+            && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+            && matches!(self.ui.mode, Mode::Normal | Mode::Detail | Mode::Diff)
+        {
+            self.ui.pending = None;
+            self.ui.count = None;
+            self.open_git_actions();
+            return false;
+        }
         match self.ui.mode {
             Mode::Normal => self.handle_key_normal(key),
             Mode::Detail => self.handle_key_detail(key),
@@ -194,6 +213,7 @@ impl App {
             Mode::CompareDetail => self.handle_key_pair(key),
             Mode::Moves => self.handle_key_moves(key),
             Mode::FileReview => self.handle_key_file_review(key),
+            Mode::GitActions => self.handle_key_git_actions(key),
         }
     }
 
@@ -225,6 +245,10 @@ impl App {
                 let line = self.ui.cmdline.take().unwrap();
                 match line.kind {
                     CmdKind::Command => {
+                        if self.ui.git_actions.as_ref().is_some_and(|draft| draft.prompt_checkout(&line.text).is_some())
+                        {
+                            return self.submit_git_actions_prompt(line.text);
+                        }
                         let cmd = line.text.trim();
                         if !cmd.is_empty() {
                             cmdline::record(&mut self.ui.command_history, &line.text);
@@ -255,6 +279,7 @@ impl App {
             }
             _ => {}
         }
+        self.action_prompt_changed(matches!(key.code, KeyCode::Up | KeyCode::Down));
         false
     }
 
@@ -411,6 +436,8 @@ impl App {
                 Some(match self.ui.help_tab {
                     HelpTab::Keys => HelpTab::Git,
                     HelpTab::Git => HelpTab::Keys,
+                    HelpTab::GitActions if key.code == KeyCode::BackTab || !plain => HelpTab::Git,
+                    HelpTab::GitActions => HelpTab::Keys,
                 })
             }
             KeyCode::Char('1') if plain => Some(HelpTab::Keys),
@@ -436,8 +463,7 @@ impl App {
             return false;
         };
         let rows = ui::context::rows(&self.model, picker, &self.spec.activity);
-        let last = rows.len().saturating_sub(1);
-        let selected = picker.selected.min(last);
+        let rows = &rows[..];
         let picker = self.ui.context_picker.as_mut().unwrap();
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => {
@@ -445,23 +471,11 @@ impl App {
                 self.ui.mode = self.ui.context_back;
             }
             KeyCode::Char('?') => self.open_help(),
-            KeyCode::Char('j') | KeyCode::Down => picker.selected = (selected + 1).min(last),
-            KeyCode::Char('k') | KeyCode::Up => picker.selected = selected.saturating_sub(1),
-            KeyCode::Char('g') | KeyCode::Home => picker.selected = 0,
-            KeyCode::Char('G') | KeyCode::End => picker.selected = last,
-            KeyCode::Char(' ') => {
-                if let Some(group) = rows.get(selected).and_then(|row| row.group.clone())
-                    && !picker.expanded.remove(&group)
-                {
-                    picker.expanded.insert(group);
+            _ => {
+                if let Some(entry) = picker.key(key.code, rows) {
+                    self.apply_context_choice(entry);
                 }
             }
-            KeyCode::Enter => {
-                if let Some(row) = rows.into_iter().nth(selected) {
-                    self.apply_context_choice(row.entry);
-                }
-            }
-            _ => {}
         }
         false
     }
@@ -678,7 +692,7 @@ mod tests {
         test_app_with_roots(vec![root.to_path_buf()], state_dir)
     }
 
-    fn test_app_with_roots(roots: Vec<std::path::PathBuf>, state_dir: &std::path::Path) -> App {
+    pub(super) fn test_app_with_roots(roots: Vec<std::path::PathBuf>, state_dir: &std::path::Path) -> App {
         let mut model = Model::new(roots.clone());
         let linked_worktrees = crate::linked_worktrees(&model);
         antty::disk::list_now(&mut model);
@@ -736,6 +750,60 @@ mod tests {
             git_next: 0,
             target: 0,
         }
+    }
+
+    #[test]
+    fn git_actions_overlay_preserves_the_origin_through_help_and_routes_rail_wheel() {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-git-actions-{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = test_app(&root, &base.join("state"));
+        let screen = Rect::new(0, 0, 150, 42);
+        app.ui.sidebar = ui::Sidebar::Context;
+        app.handle_key(key(KeyCode::Char(':')));
+        app.handle_key(key(KeyCode::Char(';')));
+        assert_eq!(app.ui.cmdline.as_ref().unwrap().text, ";");
+        assert!(app.ui.git_actions.is_none());
+        app.handle_key(key(KeyCode::Esc));
+
+        for origin in [Mode::Normal, Mode::Detail, Mode::Diff] {
+            app.ui.mode = origin;
+            app.update_layout(screen);
+            let rail = app.layout.context_area.unwrap();
+            let selected = app.ui.selected;
+            let cursor = app.view.cursor;
+            let scroll = app.ui.scroll;
+            app.ui.pending = Some('g');
+            app.ui.count = Some(2);
+            app.handle_key(key(KeyCode::Char(';')));
+            assert_eq!(app.ui.mode, Mode::GitActions);
+            assert_eq!(app.ui.view_mode(), origin);
+            assert_eq!((app.ui.pending, app.ui.count), (None, None));
+
+            let wheel = app.wheel_action(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: rail.x,
+                row: rail.y,
+                modifiers: KeyModifiers::NONE,
+            });
+            assert!(matches!(wheel, Some((WheelPane::OverlayArrows, 1))));
+            assert!(app.apply_wheel(wheel));
+
+            app.handle_key(key(KeyCode::Char('?')));
+            assert_eq!(app.ui.mode, Mode::Help);
+            assert_eq!(app.ui.help_tab, HelpTab::GitActions);
+            assert_eq!(app.ui.view_mode(), origin);
+            app.handle_key(key(KeyCode::Tab));
+            assert_eq!(app.ui.help_tab, HelpTab::Keys);
+            app.handle_key(key(KeyCode::Char('2')));
+            assert_eq!(app.ui.help_tab, HelpTab::Git);
+            app.handle_key(key(KeyCode::Esc));
+            assert_eq!(app.ui.mode, Mode::GitActions);
+            app.handle_key(key(KeyCode::Esc));
+            assert_eq!(app.ui.mode, origin);
+            assert_eq!((app.ui.selected, app.view.cursor, app.ui.scroll), (selected, cursor, scroll));
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -1658,7 +1726,7 @@ mod tests {
     };
     use antty::projection::{ActivityScope, TreeSource};
 
-    fn ts(secs: i64) -> antty::model::Ts {
+    pub(super) fn ts(secs: i64) -> antty::model::Ts {
         antty::model::Ts::from_timestamp(1_767_225_600 + secs, 0).unwrap()
     }
 
@@ -1668,7 +1736,7 @@ mod tests {
 
     /// One checkout recorded on main (0–10 s) then feature (20–30 s), with a write in each
     /// and one outside recorded coverage.
-    fn context_app(name: &str) -> (App, std::path::PathBuf) {
+    pub(super) fn context_app(name: &str) -> (App, std::path::PathBuf) {
         let base = std::env::temp_dir().join(format!("antty-keys-test-context-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("repo");
@@ -1678,18 +1746,7 @@ mod tests {
         }
         let root = root.canonicalize().unwrap();
         let mut app = test_app(&root, &base.join("state"));
-        let checkout = CheckoutId(root.clone());
-        let mut batch = ObservationBatch::new(checkout.clone(), 1);
-        for (sequence, name, first, last) in [(1, "main", 0, 10), (2, "feature", 20, 30)] {
-            batch.contexts.push(CheckoutContext {
-                id: ContextId { observer: uuid::Uuid::from_u128(7), sequence },
-                checkout: checkout.clone(),
-                head: HeadState::Symbolic { full_ref: format!("refs/heads/{name}"), commit: None },
-                first_observed: ts(first),
-                last_observed: ts(last),
-            });
-        }
-        app.model.install_observation(&batch);
+        install_fixture_head_contexts(&mut app);
         for (file, start) in [("main.rs", 1), ("feat.rs", 21), ("shared.rs", 50)] {
             app.model.push_event(FileEvent {
                 who: Model::YOU,
@@ -1714,7 +1771,7 @@ mod tests {
         (app, base)
     }
 
-    fn command(app: &mut App, text: &str) -> bool {
+    pub(super) fn command(app: &mut App, text: &str) -> bool {
         let press = |app: &mut App, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
         press(app, KeyCode::Char(':'));
         for c in text.chars() {
@@ -1727,15 +1784,15 @@ mod tests {
         screen_at(app, 80)
     }
 
-    fn screen_at(app: &App, width: u16) -> String {
+    pub(super) fn screen_at(app: &App, width: u16) -> String {
         screen_at_size(app, width, 24)
     }
 
-    fn screen_at_size(app: &App, width: u16, height: u16) -> String {
+    pub(super) fn screen_at_size(app: &App, width: u16, height: u16) -> String {
         buffer_text(&render_buffer(app, width, height))
     }
 
-    fn render_buffer(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    pub(super) fn render_buffer(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| ui::draw(f, &app.as_ref())).unwrap();
         terminal.backend().buffer().clone()
@@ -2643,6 +2700,218 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    #[test]
+    fn context_scope_pickers_draw_branches_in_their_lane_colours() {
+        let (mut app, base) = context_app("picker-branch-colours");
+        for (event, sequence) in [(0, 1), (1, 2)] {
+            app.model.events[event].context =
+                EventContext::Observed(ContextId { observer: uuid::Uuid::from_u128(7), sequence });
+        }
+        app.rebuild();
+        app.ui.sidebar = ui::Sidebar::Off;
+        let timeline = context_frame(&mut app);
+        let lanes = [(0, "main"), (1, "feature")].map(|(event, name)| (name, context_lane_fg(&app, &timeline, event)));
+        assert_ne!(lanes[0].1, lanes[1].1, "two lanes, two colours");
+        let full = Rect::new(0, 0, 150, 32);
+
+        command(&mut app, "scope");
+        let picker = context_frame(&mut app);
+        for (name, fg) in lanes {
+            check_context_branch(&picker, app.layout.picker_area, ("▸ ", name, ""), fg, false);
+        }
+        app.handle_key(key(KeyCode::Esc));
+
+        // The same picker inside Git actions: menu row 3 is "Filter recorded activity…".
+        for code in [KeyCode::Char(';'), KeyCode::Char('g'), KeyCode::Char('j'), KeyCode::Char('j'), KeyCode::Enter] {
+            app.handle_key(key(code));
+        }
+        let draft = context_frame(&mut app);
+        assert!(text(&draft, full).contains("Filter recorded activity"), "{}", text(&draft, full));
+        for (name, fg) in lanes {
+            check_context_branch(&draft, full, ("▸ ", name, " · "), fg, false);
+        }
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn restricted_view_bands_the_status_bar_and_accents_the_last_applied_pill() {
+        use antty::tui::{APPLIED_BG, BAND_BG, PILL_BG};
+        let (mut app, base) = context_app("strip-pills");
+        let size = Rect::new(0, 0, 150, 32);
+        let status_bg = |app: &mut App| {
+            app.update_layout(size);
+            let buffer = render_buffer(app, size.width, size.height);
+            buffer[(0, size.height - 1)].bg
+        };
+        assert_eq!(status_bg(&mut app), Color::Reset, "the default view has no band");
+
+        command(&mut app, "scope ref feature");
+        let buffer = context_frame(&mut app);
+        let strip = app.layout.strip_area.unwrap();
+        let (_, scope) = token(&buffer, strip, " scope repo feature ").unwrap();
+        assert!(scope.iter().all(|cell| cell.bg == APPLIED_BG && cell.modifier.contains(Modifier::BOLD)));
+        let (_, checkout) = token(&buffer, strip, " checkout repo ").unwrap();
+        assert!(checkout.iter().all(|cell| cell.bg == PILL_BG && !cell.modifier.contains(Modifier::BOLD)));
+        assert_eq!(status_bg(&mut app), BAND_BG);
+
+        command(&mut app, &format!("history at {}", ts(25).to_rfc3339()));
+        let buffer = context_frame(&mut app);
+        let strip = app.layout.strip_area.unwrap();
+        let (_, scope) = token(&buffer, strip, " scope repo feature ").unwrap();
+        assert!(scope.iter().all(|cell| cell.bg == PILL_BG), "the scope is no longer the latest change");
+        let (_, history) = token(&buffer, strip, " repo @ ").unwrap();
+        assert!(history.iter().all(|cell| cell.bg == APPLIED_BG), "history was applied last");
+
+        app.update_layout(Rect::new(0, 0, 80, 24));
+        let buffer = render_buffer(&app, 80, 24);
+        let strip = app.layout.strip_area.unwrap();
+        let first = Rect { height: 1, ..strip };
+        assert!(token(&buffer, first, " history repo @ ").is_some());
+        assert!(token(&buffer, first, " scope repo feature ").is_some());
+        assert!(token(&buffer, first, "read-only · unborn HEAD").is_some());
+
+        // Between two intervals across a recorded switch the compact pill still says it is uncertain.
+        install_fixture_head_transition(&mut app);
+        command(&mut app, &format!("history at {}", ts(15).to_rfc3339()));
+        app.update_layout(Rect::new(0, 0, 80, 24));
+        let buffer = render_buffer(&app, 80, 24);
+        let strip = app.layout.strip_area.unwrap();
+        let first = Rect { height: 1, ..strip };
+        assert!(token(&buffer, first, " · read-only · checkout changing ").is_some());
+        assert!(token(&buffer, first, " scope repo feature ").is_some());
+
+        command(&mut app, "history off");
+        command(&mut app, "scope all");
+        assert_eq!(status_bg(&mut app), Color::Reset, "back to the default view, no band");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    fn install_fixture_head_contexts(app: &mut App) {
+        let checkout = CheckoutId(app.model.roots[0].path.clone());
+        let mut batch = ObservationBatch::new(checkout.clone(), 1);
+        for (sequence, name, first, last) in [(1, "main", 0, 10), (2, "feature", 20, 30)] {
+            batch.contexts.push(CheckoutContext {
+                id: ContextId { observer: uuid::Uuid::from_u128(7), sequence },
+                checkout: checkout.clone(),
+                head: HeadState::Symbolic { full_ref: format!("refs/heads/{name}"), commit: None },
+                first_observed: ts(first),
+                last_observed: ts(last),
+            });
+        }
+        app.model.install_observation(&batch);
+    }
+
+    fn install_fixture_head_transition(app: &mut App) {
+        let checkout = CheckoutId(app.model.roots[0].path.clone());
+        let ctx = |sequence| ContextId { observer: uuid::Uuid::from_u128(7), sequence };
+        let mut batch = ObservationBatch::new(checkout.clone(), 2);
+        batch.transitions.push(antty::context::CheckoutTransition {
+            checkout,
+            from: Some(ctx(1)),
+            to: Some(ctx(2)),
+            earliest: ts(10),
+            latest: ts(20),
+            reason: antty::context::TransitionReason::HeadChanged,
+        });
+        app.model.install_observation(&batch);
+        app.rebuild();
+    }
+
+    #[test]
+    fn restricted_view_keeps_uncertain_history_and_scope_readable_with_two_checkouts() {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-two-checkout-strip-{}", std::process::id()));
+        let roots = ["repo", "side"]
+            .map(|name| {
+                let root = base.join(name);
+                std::fs::create_dir_all(&root).unwrap();
+                root.canonicalize().unwrap()
+            })
+            .to_vec();
+        let mut app = test_app_with_roots(roots, &base.join("state"));
+        install_fixture_head_contexts(&mut app);
+        install_fixture_head_transition(&mut app);
+        command(&mut app, "scope ref feature");
+        command(&mut app, &format!("history at {}", ts(15).to_rfc3339()));
+
+        app.update_layout(Rect::new(0, 0, 60, 24));
+        let buffer = render_buffer(&app, 60, 24);
+        let shown = text(&buffer, Rect { height: 1, ..app.layout.strip_area.unwrap() });
+        let time = ts(15).with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
+        assert!(shown.contains(&format!("history {time} · read-only · uncertain")), "{shown}");
+        assert!(shown.contains(" scope feature "), "{shown}");
+
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn restricted_view_keeps_all_pills_readable_at_60_columns() {
+        use antty::filter::{Action, ActionFilter};
+        let (mut app, base) = context_app("narrow-restriction-pills");
+        let size = Rect::new(0, 0, 60, 24);
+        let pills = |app: &mut App| {
+            app.update_layout(size);
+            let buffer = render_buffer(app, size.width, size.height);
+            text(&buffer, Rect { height: 1, ..app.layout.strip_area.unwrap() })
+        };
+
+        install_fixture_head_transition(&mut app);
+        command(&mut app, "scope ref feature");
+        command(&mut app, &format!("history at {}", ts(15).to_rfc3339()));
+        let shown = pills(&mut app);
+        assert!(shown.contains("read-only · uncertain") && shown.contains(" scope feature "), "{shown}");
+
+        command(&mut app, "history off");
+        let checkout = CheckoutId(app.model.roots[0].path.clone());
+        app.spec.activity = ActivityScope::ObservedRef {
+            checkout: checkout.clone(),
+            full_ref: format!("refs/heads/feat/{}-end", "very-long-".repeat(4)),
+        };
+        let oid = antty::context::Oid::parse(&"b".repeat(40)).unwrap();
+        app.spec.source = TreeSource::Pinned { checkout, commit: oid.clone(), tree: oid, label: "main".into() };
+        let mut filter = ActionFilter::default();
+        filter.actions.insert(Action::Write);
+        app.model.action_filter = Some(filter);
+        app.rebuild();
+        let shown = pills(&mut app);
+        assert!(
+            shown.contains(" checkout repo ") && shown.contains(" tree main ") && shown.contains(" filter write "),
+            "{shown}"
+        );
+        let scope = shown.split_once(" scope ").unwrap().1.split_once("  tree ").unwrap().0;
+        assert!(scope.contains('…') && scope.trim_end().ends_with("-end"), "{shown}");
+
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn long_target_checkout_keeps_its_suffix_in_the_status_and_prompt() {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-target-label-{}", uuid::Uuid::new_v4()));
+        let first = base.join("repo");
+        let second = base.join("checkout-with-a-very-long-label-review");
+        for root in [&first, &second] {
+            std::fs::create_dir_all(root).unwrap();
+        }
+        let roots = vec![first.canonicalize().unwrap(), second.canonicalize().unwrap()];
+        let mut app = test_app_with_roots(roots, &base.join("state"));
+        app.target = 1;
+        app.update_layout(Rect::new(0, 0, 60, 24));
+
+        let shown = screen_at(&app, 60);
+        let status = shown.lines().last().unwrap();
+        assert!(status.contains("target:") && status.contains("-review"), "{status}");
+        app.handle_key(key(KeyCode::Char(':')));
+        let shown = screen_at(&app, 60);
+        let prompt = shown.lines().last().unwrap();
+        assert!(prompt.starts_with("[target: ") && prompt.contains("-review] :"), "{prompt}");
+
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     fn select_file(app: &mut App, rel: &str) {
         let idx = app
             .tree
@@ -3444,7 +3713,7 @@ mod tests {
         app.rebuild();
         select_file(&mut app, "main.rs");
         let before = (app.ui.selected, app.view.cursor, app.view.origin, app.spec.clone(), app.target);
-        assert!(screen(&app).contains("Compare file (d) | Nav"), "the hint leads on a file row");
+        assert!(screen(&app).contains("Compare file (d) | ; Git actions"), "both launchers lead on a file row");
         app.handle_key(key(KeyCode::Char('d')));
         assert_eq!((app.ui.mode, review_page(&app)), (Mode::FileReview, "actions"), "one checkout: no choice to make");
         let shown = screen(&app);
@@ -3741,6 +4010,14 @@ mod tests {
         );
         let shown = screen_at(&app, 140);
         assert!(shown.contains("[1 Recorded › ") && shown.contains(" 2 Disk vs HEAD · same "), "{shown}");
+        let buffer = render_buffer(&app, 140, 24);
+        let full = Rect::new(0, 0, 140, 24);
+        let (_, inactive) = token(&buffer, full, " 2 Disk vs HEAD").unwrap();
+        let key_style = Modifier::BOLD | Modifier::UNDERLINED;
+        assert!(inactive[1].modifier.contains(key_style) && inactive[1].fg == Color::Reset, "a key, not a colour");
+        assert!(!inactive[3].modifier.contains(Modifier::UNDERLINED), "only the number is the key");
+        let (_, active) = token(&buffer, full, "[1 Recorded").unwrap();
+        assert!(active.iter().all(|cell| cell.bg == antty::tui::SELECTED_BG), "the active answer is selected");
         app.handle_key(key(KeyCode::Char('2')));
         assert!(screen(&app).contains("No difference from HEAD"), "{}", screen(&app));
         assert!(rx.try_recv().is_err(), "switching back never re-reads");

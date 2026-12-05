@@ -7,6 +7,7 @@ pub mod detail;
 pub mod diff_view;
 pub mod file_review;
 pub mod gantt_pane;
+pub mod git_actions;
 pub mod help;
 pub mod history;
 pub mod moves;
@@ -74,6 +75,7 @@ pub enum Mode {
     Moves,
     /// `d` on a FILES leaf: recorded edits, HEAD → work now and commits of one path.
     FileReview,
+    GitActions,
 }
 
 /// One entry in the Detail pane's event/span list, resolved from the selected row.
@@ -115,7 +117,7 @@ pub enum ActionRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitOp {
     /// Resolving `:tree ref <revision>` for the checkout targeted at submission.
-    Tree { revision: String, root: usize },
+    Tree { revision: String, root: usize, label: Option<String> },
     /// Loading pinned content for the read-only viewer, by display path.
     Content(String),
 }
@@ -221,6 +223,18 @@ pub struct UiState {
     pub git_moves: Vec<antty::moves::MoveLink>,
     pub moves: Option<moves::MovesView>,
     pub file_review: Option<file_review::FileReview>,
+    pub(crate) git_actions: Option<crate::git_actions::GitActions>,
+    /// The view restriction changed most recently; its strip pill is accented.
+    pub last_applied: Option<Immersion>,
+}
+
+/// A restriction of what the main view shows, applied by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Immersion {
+    Scope,
+    Tree,
+    History,
+    Filter,
 }
 
 impl UiState {
@@ -270,6 +284,8 @@ impl UiState {
             git_moves: Vec::new(),
             moves: None,
             file_review: None,
+            git_actions: None,
+            last_applied: None,
         }
     }
 
@@ -280,9 +296,18 @@ impl UiState {
         });
     }
 
-    /// The view drawn under any Help overlay; decides layout and which overlay renders below help.
+    pub(super) fn shows_git_actions(&self) -> bool {
+        self.mode == Mode::GitActions || (self.mode == Mode::Help && self.help_return == Mode::GitActions)
+    }
+
+    /// The underlying reading view, including when Git actions sits below Help.
     pub fn view_mode(&self) -> Mode {
-        if self.mode == Mode::Help { self.help_return } else { self.mode }
+        let mode = if self.mode == Mode::Help { self.help_return } else { self.mode };
+        if mode == Mode::GitActions {
+            self.git_actions.as_ref().map_or(Mode::Normal, |draft| draft.origin)
+        } else {
+            mode
+        }
     }
 }
 
@@ -498,6 +523,9 @@ pub fn draw(f: &mut Frame, app: &AppRef) {
     }
     if let Some(area) = layout.context_area {
         context_panel::render(f, area, app, mode, item, stacked_detail);
+    }
+    if app.ui.shows_git_actions() {
+        git_actions::render(f, root, app);
     }
     if app.ui.mode == Mode::Help {
         let tab = app.ui.help_tab;

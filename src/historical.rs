@@ -24,31 +24,43 @@ impl App {
             }
             return;
         }
-        let selection = match self.selected_row() {
-            Some(Row::Node(i)) => Some(self.tree.nodes[i].key.clone()),
-            _ => None,
-        };
-        let saved = Saved {
-            source: self.spec.source.clone(),
-            pinned: self.pinned.clone(),
-            collapse: self.view.collapse_gaps(),
-            selection,
-        };
-        if saved.collapse {
-            // Collapsed idle gaps depend on the cut-off activity; a linear axis keeps h/l steady.
-            self.view.toggle_collapse_gaps();
-        }
+        self.enter_history_at(self.target, at);
+    }
+
+    pub(super) fn enter_history_at(&mut self, root: usize, at: Option<Ts>) {
+        let checkout = CheckoutId(self.model.roots[root].path.clone());
         let at = at.unwrap_or(self.view.cursor);
-        self.history = Some(HistoryState {
-            shown: None,
-            base: Base::Pending,
-            pending: None,
-            trees: Vec::new(),
-            saved,
-            want: None,
-        });
-        self.spec.history =
-            Some(HistoricalSpec { checkout: CheckoutId(self.model.roots[self.target].path.clone()), at });
+        if let (Some(spec), Some(state)) = (&self.spec.history, &mut self.history) {
+            if spec.checkout != checkout {
+                state.shown = None;
+                state.pending = None;
+            }
+        } else {
+            let selection = match self.selected_row() {
+                Some(Row::Node(i)) => Some(self.tree.nodes[i].key.clone()),
+                _ => None,
+            };
+            let saved = Saved {
+                source: self.spec.source.clone(),
+                pinned: self.pinned.clone(),
+                collapse: self.view.collapse_gaps(),
+                selection,
+            };
+            if saved.collapse {
+                // Collapsed idle gaps depend on the cut-off activity; a linear axis keeps h/l steady.
+                self.view.toggle_collapse_gaps();
+            }
+            self.history = Some(HistoryState {
+                shown: None,
+                base: Base::Pending,
+                pending: None,
+                trees: Vec::new(),
+                saved,
+                want: None,
+            });
+        }
+        self.spec.history = Some(HistoricalSpec { checkout, at });
+        self.ui.last_applied = Some(crate::ui::Immersion::History);
         self.place_cursor(at);
         self.rebuild();
     }

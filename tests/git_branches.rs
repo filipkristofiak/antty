@@ -1883,7 +1883,7 @@ fn git_actions_ranges_and_catalogue_read_only() {
     assert_eq!(find("refs/remotes/origin/HEAD"), None);
 
     let page = q.range(&repo, &tip, Some(&base), 0).unwrap();
-    assert_eq!(page.common_bases, [common.clone()]);
+    assert_eq!(page.common_bases, std::slice::from_ref(&common));
     let index = |oid: &Oid| page.commits.iter().position(|c| &c.oid == oid).unwrap();
     let merge = &page.commits[index(&tip)];
     assert_eq!(merge.parents, [feature.clone(), input.clone()]);
@@ -1892,12 +1892,12 @@ fn git_actions_ranges_and_catalogue_read_only() {
     assert!(!merge.subject.contains('\u{1b}'));
     let main = &page.commits[index(&base)];
     assert_eq!(main.side, ActionSide::Base);
-    assert_eq!(main.parents, [common.clone()]);
+    assert_eq!(main.parents, std::slice::from_ref(&common));
     assert_eq!(main.committed.unwrap().format("%:z").to_string(), "-03:30");
     assert!(page.summaries.iter().any(|c| c.oid == common && c.subject == "A"));
     assert!(page.summaries.iter().all(|c| c.side == ActionSide::Ancestry));
     let equal = q.range(&repo, &tip, Some(&tip), 0).unwrap();
-    assert_eq!(equal.common_bases, [tip.clone()]);
+    assert_eq!(equal.common_bases, std::slice::from_ref(&tip));
     assert!(equal.commits.is_empty());
     assert_eq!(equal.summaries.len(), 1);
     assert_eq!(repo_state(&repo), before);
@@ -1968,7 +1968,7 @@ fn git_actions_range_pagination_and_shallow_boundaries() {
     let page = q.range(&shallow, &head, None, 0).unwrap();
     assert_eq!(page.commits.len(), 1);
     assert!(page.commits[0].shallow);
-    assert_eq!(page.commits[0].parents, [tip.clone()]);
+    assert_eq!(page.commits[0].parents, std::slice::from_ref(&tip));
     assert!(q.range(&shallow, &tip, None, 0).is_err());
 }
 

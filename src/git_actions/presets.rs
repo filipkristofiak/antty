@@ -45,7 +45,7 @@ pub(super) fn suggest_base(refs: &ActionRefs, subject: &Pin) -> Option<(Pin, Str
         .remote_defaults
         .iter()
         .find(|(source, _)| source == "refs/remotes/origin/HEAD")
-        .or_else(|| match refs.remote_defaults.as_slice() {
+        .or(match refs.remote_defaults.as_slice() {
             [sole] => Some(sole),
             _ => None,
         })

@@ -208,53 +208,46 @@ pub(super) struct Walk {
 
 impl App {
     pub(super) fn begin_revisions(&mut self, draft: &mut GitActions, flow: RevisionFlow) {
-        match flow {
-            RevisionFlow::Compare(None) => {
-                let eligible: Vec<_> = draft
-                    .source
-                    .observed
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, observed)| observed.facts.iter().any(|fact| fact.commit.is_some()))
-                    .collect();
-                if let [(i, observed)] = eligible.as_slice() {
-                    return self.open_revision_checkout(
-                        draft,
-                        observed.checkout.clone(),
-                        RevisionFlow::Compare(Some(*i)),
-                    );
-                }
-                if !eligible.is_empty() {
-                    let rows = eligible
-                        .into_iter()
-                        .map(|(i, observed)| {
-                            let branch = observed.branch.as_deref().map(branch_label).unwrap_or("detached HEAD");
-                            let time = observed.latest.with_timezone(&chrono::Local).format("%m-%d %H:%M:%S %:z");
-                            let intervals = observed.facts.len();
-                            let mut row = ChoiceRow::new(
-                                format!(
-                                    "{} · {} · {time} · {} event{} / {intervals} interval{}",
-                                    checkout_label(&self.model, &observed.checkout),
-                                    action_label(branch),
-                                    observed.events,
-                                    if observed.events == 1 { "" } else { "s" },
-                                    if intervals == 1 { "" } else { "s" },
-                                ),
-                                Choice::RevisionCheckout(observed.checkout.clone(), RevisionFlow::Compare(Some(i))),
-                            );
-                            row.branch = observed.branch.clone().map(|full_ref| (observed.checkout.clone(), full_ref));
-                            row
-                        })
-                        .collect();
-                    draft.push(Page::Choices(Choices::new(
-                        "Observed checkout / branch",
-                        "Choose the recorded subject",
-                        rows,
-                    )));
-                    return;
-                }
+        if let RevisionFlow::Compare(None) = flow {
+            let eligible: Vec<_> = draft
+                .source
+                .observed
+                .iter()
+                .enumerate()
+                .filter(|(_, observed)| observed.facts.iter().any(|fact| fact.commit.is_some()))
+                .collect();
+            if let [(i, observed)] = eligible.as_slice() {
+                return self.open_revision_checkout(draft, observed.checkout.clone(), RevisionFlow::Compare(Some(*i)));
             }
-            _ => {}
+            if !eligible.is_empty() {
+                let rows = eligible
+                    .into_iter()
+                    .map(|(i, observed)| {
+                        let branch = observed.branch.as_deref().map(branch_label).unwrap_or("detached HEAD");
+                        let time = observed.latest.with_timezone(&chrono::Local).format("%m-%d %H:%M:%S %:z");
+                        let intervals = observed.facts.len();
+                        let mut row = ChoiceRow::new(
+                            format!(
+                                "{} · {} · {time} · {} event{} / {intervals} interval{}",
+                                checkout_label(&self.model, &observed.checkout),
+                                action_label(branch),
+                                observed.events,
+                                if observed.events == 1 { "" } else { "s" },
+                                if intervals == 1 { "" } else { "s" },
+                            ),
+                            Choice::RevisionCheckout(observed.checkout.clone(), RevisionFlow::Compare(Some(i))),
+                        );
+                        row.branch = observed.branch.clone().map(|full_ref| (observed.checkout.clone(), full_ref));
+                        row
+                    })
+                    .collect();
+                draft.push(Page::Choices(Choices::new(
+                    "Observed checkout / branch",
+                    "Choose the recorded subject",
+                    rows,
+                )));
+                return;
+            }
         }
         if let Some(checkout) = draft.source.checkout.clone() {
             return self.open_revision_checkout(draft, checkout, flow);

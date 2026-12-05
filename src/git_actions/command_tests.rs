@@ -221,6 +221,34 @@ fn git_actions_long_refs_keep_their_ids_and_endings_at_80_columns() {
 }
 
 #[test]
+fn git_actions_highlighted_revision_distinguishes_long_refs_at_the_same_commit() {
+    let mut fx = Checkouts::new();
+    let names = ['X', 'Y'].map(|middle| format!("topic/{a}{middle}{a}-same", a = "a".repeat(30)));
+    let commit = Oid::parse(&"d".repeat(40)).unwrap();
+    let refs = names
+        .iter()
+        .map(|name| ActionRef { full_ref: format!("refs/heads/{name}"), display: name.clone(), commit: commit.clone() })
+        .collect();
+    fx.open_graph_with(&Pins::new(40), refs);
+    press(&mut fx.app, KeyCode::Char('b'));
+
+    let rows = fx.app.ui.git_actions.as_ref().unwrap().view(&fx.app.as_ref(), 78).len;
+    let expected = names.map(|name| format!("refs/heads/{name} @ ddddddd"));
+    let mut shown = [false; 2];
+    for _ in 0..rows {
+        let screen = screen_at(&fx.app, 80);
+        let flattened: String = screen.lines().map(|line| line.trim_matches('│').trim_end()).collect();
+        for (found, identity) in shown.iter_mut().zip(&expected) {
+            *found |= flattened.contains(identity);
+        }
+        press(&mut fx.app, KeyCode::Down);
+    }
+    for (found, identity) in shown.into_iter().zip(expected) {
+        assert!(found, "highlighting the revision never displayed {identity}");
+    }
+}
+
+#[test]
 fn git_actions_manual_endpoint_retitles_graph_and_m_marks_applied_question() {
     let mut fx = Checkouts::new();
     fx.open_graph(&Pins::new(40));

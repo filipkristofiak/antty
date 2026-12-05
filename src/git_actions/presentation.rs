@@ -2,6 +2,7 @@ use antty::git::{ActionCommit, ActionRef, ActionSide};
 use antty::tui;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::presets::{self, Endpoint};
@@ -64,6 +65,28 @@ fn fit_hint(options: &[&'static str], width: usize, prefix: &str) -> Line<'stati
     let remaining = width.saturating_sub(prefix.width());
     let hint = options.iter().copied().find(|hint| hint.width() <= remaining).unwrap_or(options[options.len() - 1]);
     if prefix.is_empty() { Line::from(hint) } else { Line::from(format!("{prefix}{hint}")) }
+}
+
+fn revision_identity(text: &str, width: usize, style: Style, footers: &mut Vec<Line<'static>>) {
+    let text = tui::fit_middle(text, width * 3);
+    let mut start = 0;
+    let mut used = 0;
+    let mut rows = 1;
+    for (i, grapheme) in text.grapheme_indices(true) {
+        let cells = grapheme.width();
+        if used + cells > width && i > start {
+            footers.push(Line::from(Span::styled(tui::fit_head(&text[start..i], width).into_owned(), style)));
+            start = i;
+            used = 0;
+            rows += 1;
+            if rows == 3 {
+                break;
+            }
+        }
+        used += cells;
+    }
+    // Wide graphemes can leave unused cells at a line break. Keep the OID if that costs space.
+    footers.push(Line::from(Span::styled(tui::fit_middle(&text[start..], width).into_owned(), style)));
 }
 
 impl GitActions {
@@ -200,14 +223,14 @@ impl GitActions {
                 };
                 view.footers[0] = fit_hint(hints, width, "");
                 if let Some(pin) = list.pin(selected) {
-                    let name = pin.full_ref.as_deref().map(action_label);
-                    let text = format!("{} @ {}", name.as_deref().unwrap_or(&pin.label), pin.oid.as_str());
+                    let name = action_label(pin.full_ref.as_deref().unwrap_or(&pin.label));
+                    let text = format!("{name} @ {}", &pin.oid.as_str()[..7]);
                     let style = pin
                         .full_ref
                         .as_deref()
                         .and_then(|r| self.hue(app, r))
                         .map_or_else(Style::default, |hue| Style::default().fg(hue));
-                    view.footers.push(Line::from(Span::styled(tui::fit_middle(&text, width).into_owned(), style)));
+                    revision_identity(&text, width, style, &mut view.footers);
                 }
             }
             Page::Walk(walk) => {

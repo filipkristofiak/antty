@@ -2783,6 +2783,23 @@ mod tests {
         assert!(token(&buffer, first, "read-only · unborn HEAD").is_some());
 
         // Between two intervals across a recorded switch the compact pill still says it is uncertain.
+        install_fixture_head_transition(&mut app);
+        command(&mut app, &format!("history at {}", ts(15).to_rfc3339()));
+        app.update_layout(Rect::new(0, 0, 80, 24));
+        let buffer = render_buffer(&app, 80, 24);
+        let strip = app.layout.strip_area.unwrap();
+        let first = Rect { height: 1, ..strip };
+        assert!(token(&buffer, first, " · read-only · checkout changing ").is_some());
+        assert!(token(&buffer, first, " scope repo feature ").is_some());
+
+        command(&mut app, "history off");
+        command(&mut app, "scope all");
+        assert_eq!(status_bg(&mut app), Color::Reset, "back to the default view, no band");
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    fn install_fixture_head_transition(app: &mut App) {
         let checkout = CheckoutId(app.model.roots[0].path.clone());
         let ctx = |sequence| ContextId { observer: uuid::Uuid::from_u128(7), sequence };
         let mut batch = ObservationBatch::new(checkout.clone(), 2);
@@ -2796,17 +2813,70 @@ mod tests {
         });
         app.model.install_observation(&batch);
         app.rebuild();
+    }
+
+    #[test]
+    fn restricted_view_keeps_all_pills_readable_at_60_columns() {
+        use antty::filter::{Action, ActionFilter};
+        let (mut app, base) = context_app("narrow-restriction-pills");
+        let size = Rect::new(0, 0, 60, 24);
+        let pills = |app: &mut App| {
+            app.update_layout(size);
+            let buffer = render_buffer(app, size.width, size.height);
+            text(&buffer, Rect { height: 1, ..app.layout.strip_area.unwrap() })
+        };
+
+        install_fixture_head_transition(&mut app);
+        command(&mut app, "scope ref feature");
         command(&mut app, &format!("history at {}", ts(15).to_rfc3339()));
-        app.update_layout(Rect::new(0, 0, 80, 24));
-        let buffer = render_buffer(&app, 80, 24);
-        let strip = app.layout.strip_area.unwrap();
-        let first = Rect { height: 1, ..strip };
-        assert!(token(&buffer, first, " · read-only · checkout changing ").is_some());
-        assert!(token(&buffer, first, " scope repo feature ").is_some());
+        let shown = pills(&mut app);
+        assert!(shown.contains("read-only · uncertain") && shown.contains(" scope feature "), "{shown}");
 
         command(&mut app, "history off");
-        command(&mut app, "scope all");
-        assert_eq!(status_bg(&mut app), Color::Reset, "back to the default view, no band");
+        let checkout = CheckoutId(app.model.roots[0].path.clone());
+        app.spec.activity = ActivityScope::ObservedRef {
+            checkout: checkout.clone(),
+            full_ref: format!("refs/heads/feat/{}-end", "very-long-".repeat(4)),
+        };
+        let oid = antty::context::Oid::parse(&"b".repeat(40)).unwrap();
+        app.spec.source = TreeSource::Pinned { checkout, commit: oid.clone(), tree: oid, label: "main".into() };
+        let mut filter = ActionFilter::default();
+        filter.actions.insert(Action::Write);
+        app.model.action_filter = Some(filter);
+        app.rebuild();
+        let shown = pills(&mut app);
+        assert!(
+            shown.contains(" checkout repo ") && shown.contains(" tree main ") && shown.contains(" filter write "),
+            "{shown}"
+        );
+        let scope = shown.split_once(" scope ").unwrap().1.split_once("  tree ").unwrap().0;
+        assert!(scope.contains('…') && scope.trim_end().ends_with("-end"), "{shown}");
+
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn long_target_checkout_keeps_its_suffix_in_the_status_and_prompt() {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-target-label-{}", uuid::Uuid::new_v4()));
+        let first = base.join("repo");
+        let second = base.join("checkout-with-a-very-long-label-review");
+        for root in [&first, &second] {
+            std::fs::create_dir_all(root).unwrap();
+        }
+        let roots = vec![first.canonicalize().unwrap(), second.canonicalize().unwrap()];
+        let mut app = test_app_with_roots(roots, &base.join("state"));
+        app.target = 1;
+        app.update_layout(Rect::new(0, 0, 60, 24));
+
+        let shown = screen_at(&app, 60);
+        let status = shown.lines().last().unwrap();
+        assert!(status.contains("target:") && status.contains("-review"), "{status}");
+        app.handle_key(key(KeyCode::Char(':')));
+        let shown = screen_at(&app, 60);
+        let prompt = shown.lines().last().unwrap();
+        assert!(prompt.starts_with("[target: ") && prompt.contains("-review] :"), "{prompt}");
+
         drop(app);
         std::fs::remove_dir_all(base).unwrap();
     }

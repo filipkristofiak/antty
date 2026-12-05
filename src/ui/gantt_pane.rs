@@ -336,6 +336,14 @@ pub(super) fn branch_span(app: &AppRef, root: usize, raw_name: &str) -> TextSpan
     TextSpan::styled(super::compare::safe(raw_name), Style::default().fg(hue))
 }
 
+/// The lane colour of a local branch, by full ref, so every view draws a branch in the colour
+/// its BRANCHES lane uses. Other refs (remote-tracking, tags) have no lane and no colour.
+pub(crate) fn ref_color(app: &AppRef, root: usize, full_ref: &str) -> Option<Color> {
+    let name = full_ref.strip_prefix("refs/heads/").filter(|name| !name.is_empty())?;
+    let root_key = (app.ui.files_view == FilesView::Separate).then_some(root);
+    Some(branch_color(app, name, root_key))
+}
+
 pub(super) fn lane_color(app: &AppRef, lane: usize) -> Option<Color> {
     match &app.tree.branches.lanes[lane].key {
         LaneKey::Named { name, root } => Some(branch_color(app, name, *root)),

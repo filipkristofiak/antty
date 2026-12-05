@@ -1,4 +1,6 @@
-use antty::git::{ActionCommit, ActionSide};
+use antty::git::{ActionCommit, ActionRef, ActionSide};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
 
 use super::presets::{self, Endpoint};
 use super::revisions::{GraphRow, Read};
@@ -6,34 +8,86 @@ use super::*;
 
 pub(crate) struct DraftView {
     pub title: &'static str,
-    pub headings: Vec<String>,
-    pub footers: Vec<String>,
+    pub headings: Vec<Line<'static>>,
+    pub footers: Vec<Line<'static>>,
     pub len: usize,
     pub selected: usize,
-    pub native_rows: Option<Vec<String>>,
+    pub native_rows: Option<Vec<Line<'static>>>,
     pub marked: [Option<Oid>; 2],
 }
 
 pub(crate) struct DisplayRow {
-    pub text: String,
+    pub text: Line<'static>,
     pub connector: Option<String>,
 }
 
 impl DisplayRow {
     fn simple(text: impl Into<String>) -> Self {
-        Self { text: text.into(), connector: None }
+        Self { text: Line::from(text.into()), connector: None }
     }
 }
 
+/// `refs/heads/x` → `x`; other refs stay whole.
+fn short_ref(full_ref: &str) -> &str {
+    full_ref.strip_prefix("refs/heads/").unwrap_or(full_ref)
+}
+
+/// `text` with the first whole-word occurrence of `name` drawn in `hue`.
+fn painted(text: String, name: &str, hue: Option<Color>) -> Vec<Span<'static>> {
+    let found = hue.filter(|_| !name.is_empty()).and_then(|hue| {
+        text.match_indices(name)
+            .find(|&(i, _)| {
+                text[..i].chars().next_back().is_none_or(|c| c == ' ')
+                    && text[i + name.len()..].chars().next().is_none_or(|c| c == ' ')
+            })
+            .map(|(i, _)| (i, hue))
+    });
+    match found {
+        Some((i, hue)) => vec![
+            Span::raw(text[..i].to_owned()),
+            Span::styled(text[i..i + name.len()].to_owned(), Style::default().fg(hue)),
+            Span::raw(text[i + name.len()..].to_owned()),
+        ],
+        None => vec![Span::raw(text)],
+    }
+}
+
+fn line(mut spans: Vec<Span<'static>>, prefix: &'static str) -> Line<'static> {
+    spans.insert(0, Span::raw(prefix));
+    Line::from(spans)
+}
+
 impl GitActions {
+    /// The lane colour of `full_ref` in the draft's checkout, when it is a local branch.
+    fn hue(&self, app: &ui::AppRef<'_>, full_ref: &str) -> Option<Color> {
+        let root = app.model.checkout_root(&self.revisions.as_ref()?.checkout)?;
+        ui::gantt_pane::ref_color(app, root, full_ref)
+    }
+
+    /// `label @ short-id`, the branch in the label in its lane colour.
+    fn pin_spans(&self, app: &ui::AppRef<'_>, pin: &presets::Pin) -> Vec<Span<'static>> {
+        match &pin.full_ref {
+            Some(full_ref) => painted(pin.display(), &action_label(short_ref(full_ref)), self.hue(app, full_ref)),
+            None => vec![Span::raw(pin.display())],
+        }
+    }
+
+    fn endpoint_spans(&self, app: &ui::AppRef<'_>, endpoint: &Option<Endpoint>) -> Vec<Span<'static>> {
+        match endpoint {
+            Some(Endpoint::Commit(pin)) => self.pin_spans(app, pin),
+            Some(endpoint) => vec![Span::raw(endpoint.display())],
+            None => vec![Span::raw("not selected")],
+        }
+    }
+
     pub(crate) fn view(&self, app: &ui::AppRef<'_>, wide: bool) -> DraftView {
         let model = app.model;
         let frame = self.frame();
         let selected = frame.selected.min(self.len().saturating_sub(1));
         let mut view = DraftView {
             title: "Git actions",
-            headings: vec![self.source.label.clone()],
-            footers: vec!["Enter choose · ↑↓ select · ? help · Esc back".into()],
+            headings: vec![Line::from(self.source.label.clone())],
+            footers: vec![Line::from("Enter choose · ↑↓ select · ? help · Esc back")],
             len: self.len().max(1),
             selected,
             native_rows: None,
@@ -41,33 +95,30 @@ impl GitActions {
         };
         let checkout = self.revisions.as_ref().map(|state| &state.checkout);
         let mut checkout_heading = |root| {
-            view.headings[0] = format!("Checkout: {} · {}", checkout_label(model, root), self.source.label);
+            view.headings[0] = Line::from(format!("Checkout: {} · {}", checkout_label(model, root), self.source.label));
         };
         match &frame.page {
             Page::Menu => {}
             Page::Choices(choices) => {
                 view.title = choices.title;
-                view.headings.push(choices.heading.clone());
+                view.headings.push(Line::from(choices.heading.clone()));
                 if choices.rows.iter().any(|row| matches!(row.choice, Choice::Command(_) | Choice::HistoryCursor)) {
-                    view.footers[0] = "Enter apply · ↑↓ select · : edit command · Esc back".into();
+                    view.footers[0] = Line::from("Enter apply · ↑↓ select · : edit command · Esc back");
                 }
             }
             Page::Context(picker) => {
                 let scope = picker.purpose == PickerPurpose::Scope;
                 view.title = if scope { "Filter recorded activity" } else { "Choose target checkout" };
-                view.headings.push(
-                    if scope {
-                        "Recorded activity across the admitted sessions (not commit reachability)"
-                    } else {
-                        "Apply the app target; the working checkout does not switch"
-                    }
-                    .into(),
-                );
+                view.headings.push(Line::from(if scope {
+                    "Recorded activity across the admitted sessions (not commit reachability)"
+                } else {
+                    "Apply the app target; the working checkout does not switch"
+                }));
                 let rows = ui::context::rows(model, picker, &app.spec.activity);
                 view.len = rows.len();
                 view.selected = picker.selected.min(view.len.saturating_sub(1));
                 view.native_rows = Some(
-                    rows.into_iter()
+                    rows.iter()
                         .map(|row| {
                             let applied = ui::context::is_applied(
                                 model,
@@ -76,60 +127,59 @@ impl GitActions {
                                 &app.spec.activity,
                                 app.target,
                             );
-                            let marker = if !applied {
-                                ""
-                            } else if scope {
-                                " · applied"
-                            } else {
-                                " · current target"
-                            };
-                            let count = row.count.map_or_else(String::new, |n| format!(" · {n} events"));
-                            format!("{}{}{marker}{count}", "  ".repeat(row.depth), action_label(&row.label))
+                            let mut spans = ui::context::label_spans(app, row);
+                            if applied {
+                                spans.push(Span::raw(if scope { " · applied" } else { " · current target" }));
+                            }
+                            if let Some(n) = row.count {
+                                spans.push(Span::raw(format!(" · {n} events")));
+                            }
+                            Line::from(spans)
                         })
                         .collect(),
                 );
-                view.footers[0] = if scope {
+                view.footers[0] = Line::from(if scope {
                     "Enter apply · ↑↓ select · Space expand · Esc back"
                 } else {
                     "Enter apply · ↑↓ select · Esc back"
-                }
-                .into();
+                });
             }
             Page::Loading => {
                 if let Some(Load { request: Read::Refs { checkout, .. }, .. }) = &frame.load {
                     checkout_heading(checkout);
                 }
                 view.title = "Local Git revisions";
-                view.footers[0] = "Enter retry · Esc back".into();
+                view.footers[0] = Line::from("Enter retry · Esc back");
             }
             Page::Revisions(list) => {
                 if let Some(root) = checkout {
                     checkout_heading(root);
                 }
                 view.title = list.usage.title();
-                view.headings.push(if list.filter.is_empty() && !list.typing {
+                view.headings.push(Line::from(if list.filter.is_empty() && !list.typing {
                     "Local refs and saved revisions".into()
                 } else {
                     format!("Filter: /{}{}", list.filter, if list.typing { "▏" } else { "" })
-                });
-                view.footers[0] = if list.typing {
+                }));
+                view.footers[0] = Line::from(if list.typing {
                     "Type filter · Enter finish · Esc stop editing"
                 } else {
                     "Enter choose · ↑↓ select · → earlier commits · / filter · Esc back"
-                }
-                .into();
+                });
             }
             Page::Walk(walk) => {
                 if let Some(root) = checkout {
                     checkout_heading(root);
                 }
                 view.title = "Browse earlier commits";
-                view.headings.push(walk.anchor.display());
+                view.headings.push(Line::from(self.pin_spans(app, &walk.anchor)));
                 let more = selected == walk.range.rows.len() && walk.range.next_skip.is_some();
-                view.footers[0] =
-                    format!("Enter {} · ↑↓ select · Esc back", if more { "load more" } else { "use revision" });
+                view.footers[0] = Line::from(format!(
+                    "Enter {} · ↑↓ select · Esc back",
+                    if more { "load more" } else { "use revision" }
+                ));
                 if let Some(commit) = walk.range.rows.get(selected).map(|row| &row.commit) {
-                    view.footers.push(self.commit_detail(commit));
+                    view.footers.push(self.commit_detail(app, commit));
                 }
             }
             Page::Graph => {
@@ -144,26 +194,27 @@ impl GitActions {
                     Some(Endpoint::Commit(pin)) => Some(pin.oid.clone()),
                     _ => None,
                 });
-                let endpoint = |endpoint: &Option<Endpoint>| {
-                    endpoint.as_ref().map_or_else(|| "not selected".into(), Endpoint::display)
-                };
                 if tree {
                     view.title = "Browse files at a revision";
-                    view.headings.push(format!("Use for FILES: {}", endpoint(&to)));
+                    view.headings.push(line(self.endpoint_spans(app, &to), "Use for FILES: "));
                     if self.source.historical {
-                        view.headings.push("Leaves recorded history".into());
+                        view.headings.push(Line::from("Leaves recorded history"));
                     }
                 } else {
                     view.title = "Review branch changes";
-                    view.headings.push(graph.question.label().into());
-                    let base = graph.base.as_ref().map_or_else(
-                        || "choose a base (b)".into(),
-                        |pin| format!("{} · {}", pin.display(), action_label(&graph.base_reason)),
-                    );
-                    view.headings.push(format!("Base: {base}"));
-                    view.headings.push(format!("FROM: {}", endpoint(&from)));
-                    view.headings.push(format!("TO: {}", endpoint(&to)));
-                    view.headings.push(format!("r subject: {}", graph.subject.display()));
+                    view.headings.push(Line::from(graph.question.label()));
+                    let base = match &graph.base {
+                        Some(pin) => {
+                            let mut spans = self.pin_spans(app, pin);
+                            spans.push(Span::raw(format!(" · {}", action_label(&graph.base_reason))));
+                            spans
+                        }
+                        None => vec![Span::raw("choose a base (b)")],
+                    };
+                    view.headings.push(line(base, "Base: "));
+                    view.headings.push(line(self.endpoint_spans(app, &from), "FROM: "));
+                    view.headings.push(line(self.endpoint_spans(app, &to), "TO: "));
+                    view.headings.push(line(self.pin_spans(app, &graph.subject), "r subject: "));
                 }
                 let run = match graph.row(selected) {
                     Some(GraphRow::More) => "Enter load more",
@@ -171,35 +222,35 @@ impl GitActions {
                     _ if tree => "Enter use for FILES",
                     _ => "Enter compare",
                 };
-                view.footers[0] = if tree {
+                view.footers[0] = Line::from(if tree {
                     format!("{run} · ↑↓ select · t pin · r revision · : edit · Esc back")
                 } else if wide {
                     format!("{run} · ↑↓ select · f/t endpoints · b base · m comparison · : edit command · Esc back")
                 } else {
                     format!("{run} · ↑↓ select · f/t pin · b base · m mode · : edit · Esc back")
-                };
+                });
                 if let Some(why) = (!tree)
                     .then(|| graph.disabled(graph.question, self.source.historical, state.head.as_ref()))
                     .flatten()
                 {
-                    view.footers.push(why.into());
+                    view.footers.push(Line::from(why));
                 }
                 if let Some(preview) = self.graph_command(true).map(|(command, _)| command) {
-                    view.footers.push(format!(":{preview}"));
+                    view.footers.push(Line::from(format!(":{preview}")));
                 }
                 if let Some(commit) = graph.commit(selected) {
-                    view.footers.push(self.commit_detail(commit));
+                    view.footers.push(self.commit_detail(app, commit));
                 }
                 if let Some(cut) = graph.range.cut() {
-                    view.footers.push(cut);
+                    view.footers.push(Line::from(cut));
                 }
             }
         }
         if let Some(error) = frame.load.as_ref().and_then(|load| load.error.as_ref()) {
-            view.footers.insert(0, format!("R Retry · Esc back · {error}"));
+            view.footers.insert(0, Line::from(format!("R Retry · Esc back · {error}")));
         }
         if let Some(notice) = &self.notice {
-            view.footers.insert(0, notice.clone());
+            view.footers.insert(0, Line::from(notice.clone()));
         }
         view
     }
@@ -218,12 +269,18 @@ impl GitActions {
 
     pub(crate) fn display_row(
         &self,
+        app: &ui::AppRef<'_>,
         row: usize,
         context_visible: bool,
         wide: bool,
         marked: &[Option<Oid>; 2],
     ) -> DisplayRow {
         let lanes = if wide { 8 } else { 4 };
+        let commit = |rail: String, c: &ActionCommit, from, to, shared| {
+            let mut spans = vec![Span::raw(rail)];
+            spans.extend(self.commit_line(app, c, from, to, shared, wide));
+            Line::from(spans)
+        };
         match &self.frame().page {
             Page::Menu => {
                 let action = self.menu[row];
@@ -238,11 +295,21 @@ impl GitActions {
             Page::Choices(choices) => choices.rows.get(row).map_or_else(
                 || DisplayRow::simple("No choices available"),
                 |item| {
-                    if let Some(why) = item.disabled {
-                        DisplayRow::simple(format!("{} · {why}", item.label))
-                    } else {
-                        DisplayRow::simple(item.label.as_str())
-                    }
+                    let label = match item.disabled {
+                        Some(why) => format!("{} · {why}", item.label),
+                        None => item.label.clone(),
+                    };
+                    let spans = match &item.branch {
+                        Some((checkout, full_ref)) => {
+                            let hue = app
+                                .model
+                                .checkout_root(checkout)
+                                .and_then(|root| ui::gantt_pane::ref_color(app, root, full_ref));
+                            painted(label, &action_label(short_ref(full_ref)), hue)
+                        }
+                        None => vec![Span::raw(label)],
+                    };
+                    DisplayRow { text: Line::from(spans), connector: None }
                 },
             ),
             Page::Loading => {
@@ -255,17 +322,19 @@ impl GitActions {
             Page::Revisions(list) => list.pin(row).map_or_else(
                 || DisplayRow::simple("No matching commit revisions"),
                 |pin| {
-                    let mut text = pin.display();
+                    let mut spans = self.pin_spans(app, pin);
                     if let Some(reference) = &pin.full_ref {
-                        text.push_str(" · ");
-                        text.push_str(&action_label(reference));
+                        spans.push(Span::raw(" · "));
+                        let style =
+                            self.hue(app, reference).map_or_else(Style::default, |hue| Style::default().fg(hue));
+                        spans.push(Span::styled(action_label(reference), style));
                     }
-                    DisplayRow::simple(text)
+                    DisplayRow { text: Line::from(spans), connector: None }
                 },
             ),
             Page::Walk(walk) => match walk.range.rows.get(row) {
                 Some(c) => DisplayRow {
-                    text: format!("{}  {}", c.rail(lanes), self.commit_line(&c.commit, false, false, false, wide)),
+                    text: commit(format!("{}  ", c.rail(lanes)), &c.commit, false, false, false),
                     connector: c.connector(lanes),
                 },
                 None if walk.range.next_skip.is_some() => DisplayRow::simple("More commits… · page boundary"),
@@ -279,20 +348,15 @@ impl GitActions {
                         let c = &graph.range.rows[i];
                         let [from, to] = marks(&c.commit);
                         DisplayRow {
-                            text: format!("{}  {}", c.rail(lanes), self.commit_line(&c.commit, from, to, false, wide)),
+                            text: commit(format!("{}  ", c.rail(lanes)), &c.commit, from, to, false),
                             connector: c.connector(lanes),
                         }
                     }
                     Some(GraphRow::Summary(i)) => {
                         let c = &graph.range.summaries[i];
                         let [from, to] = marks(c);
-                        DisplayRow::simple(self.commit_line(
-                            c,
-                            from,
-                            to,
-                            graph.range.common_bases.contains(&c.oid),
-                            wide,
-                        ))
+                        let shared = graph.range.common_bases.contains(&c.oid);
+                        DisplayRow { text: commit(String::new(), c, from, to, shared), connector: None }
                     }
                     Some(GraphRow::More) => DisplayRow::simple("More commits… · page boundary"),
                     Some(GraphRow::Other)
@@ -306,7 +370,15 @@ impl GitActions {
         }
     }
 
-    fn commit_line(&self, c: &ActionCommit, from: bool, to: bool, shared: bool, wide: bool) -> String {
+    fn commit_line(
+        &self,
+        app: &ui::AppRef<'_>,
+        c: &ActionCommit,
+        from: bool,
+        to: bool,
+        shared: bool,
+        wide: bool,
+    ) -> Vec<Span<'static>> {
         let marks = match (from, to) {
             (true, true) => "FROM TO ",
             (true, false) => "FROM ",
@@ -323,31 +395,35 @@ impl GitActions {
         if shared {
             row.push_str(" · shared boundary");
         }
+        let mut spans = vec![Span::raw(row)];
         if wide {
-            self.decorate(&mut row, &c.oid);
+            self.decorate(app, &mut spans, &c.oid);
         }
-        row
+        spans
     }
 
-    fn decorate(&self, text: &mut String, oid: &Oid) {
-        if let Some(state) = &self.revisions {
-            let mut labels = state.decorations(oid);
-            for label in labels.by_ref().take(3) {
-                text.push_str(" · ");
-                text.push_str(label);
-            }
-            if labels.next().is_some() {
-                text.push_str(" · …");
-            }
+    /// ` · main · side`: the refs pointing at `oid`, local branches in their lane colours.
+    fn decorate(&self, app: &ui::AppRef<'_>, spans: &mut Vec<Span<'static>>, oid: &Oid) {
+        let Some(state) = &self.revisions else { return };
+        let mut refs = state.decorations(oid);
+        for reference in refs.by_ref().take(3) {
+            let ActionRef { full_ref, display, .. } = reference;
+            spans.push(Span::raw(" · "));
+            let style = self.hue(app, full_ref).map_or_else(Style::default, |hue| Style::default().fg(hue));
+            spans.push(Span::styled(display.clone(), style));
+        }
+        if refs.next().is_some() {
+            spans.push(Span::raw(" · …"));
         }
     }
 
-    fn commit_detail(&self, c: &ActionCommit) -> String {
-        let mut text = c
+    fn commit_detail(&self, app: &ui::AppRef<'_>, c: &ActionCommit) -> Line<'static> {
+        let date = c
             .committed
             .map_or_else(|| "Committer date unavailable".into(), |at| at.format("%Y-%m-%d %H:%M:%S %:z").to_string());
-        self.decorate(&mut text, &c.oid);
-        text
+        let mut spans = vec![Span::raw(date)];
+        self.decorate(app, &mut spans, &c.oid);
+        Line::from(spans)
     }
 
     pub(super) fn graph_command(&self, short: bool) -> Option<(String, Vec<String>)> {

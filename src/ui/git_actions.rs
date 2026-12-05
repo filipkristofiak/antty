@@ -3,6 +3,7 @@ use antty::tui::{HIGHLIGHT_FG, SELECTED_BG};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::AppRef;
@@ -39,16 +40,22 @@ pub(super) fn render(f: &mut Frame, root: Rect, app: &AppRef) {
     let nhead = view.headings.len().min(room.saturating_sub(2) / 2);
     let nfoot = view.footers.len().min(room.saturating_sub(nhead + 1).min((room / 3).max(1)));
     let height = room - nhead - nfoot;
-    let mut line = |y, text: &str, current| {
-        let style = if current {
-            Style::default().fg(HIGHLIGHT_FG).bg(SELECTED_BG).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-        };
-        f.render_widget(Paragraph::new(text).style(style), Rect::new(inner.x, inner.y + y as u16, inner.width, 1));
+    // The highlighted row takes the selection style over its whole width, as native lists do.
+    let mut line = |y, text: Line<'static>, current| {
+        let area = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
+        f.render_widget(Paragraph::new(text), area);
+        if current {
+            f.buffer_mut()
+                .set_style(area, Style::default().fg(HIGHLIGHT_FG).bg(SELECTED_BG).add_modifier(Modifier::BOLD));
+        }
+    };
+    let marked = |current: bool, text: Line<'static>| {
+        let mut spans = vec![Span::raw(if current { "▸ " } else { "  " })];
+        spans.extend(text.spans);
+        Line::from(spans)
     };
     for (i, header) in view.headings.iter().take(nhead).enumerate() {
-        line(i, header, false);
+        line(i, header.clone(), false);
     }
     let selected = view.selected;
     let mut first = selected.saturating_sub(height / 2).min(view.len.saturating_sub(height));
@@ -67,23 +74,21 @@ pub(super) fn render(f: &mut Frame, root: Rect, app: &AppRef) {
             break;
         }
         if let Some(rows) = &view.native_rows {
-            let marker = if i == selected { '▸' } else { ' ' };
-            line(y, &format!("{marker} {}", rows[i]), i == selected);
+            line(y, marked(i == selected, rows[i].clone()), i == selected);
             y += 1;
             continue;
         }
-        let row = draft.display_row(i, context, wide, &view.marked);
-        let marker = if i == selected { '▸' } else { ' ' };
-        line(y, &format!("{marker} {}", row.text), i == selected);
+        let row = draft.display_row(app, i, context, wide, &view.marked);
+        line(y, marked(i == selected, row.text), i == selected);
         y += 1;
         if let Some(connector) = row.connector
             && y < bottom
         {
-            line(y, &format!("  {connector}"), false);
+            line(y, Line::from(format!("  {connector}")), false);
             y += 1;
         }
     }
     for (i, footer) in view.footers.iter().take(nfoot).enumerate() {
-        line(bottom + i, footer, false);
+        line(bottom + i, footer.clone(), false);
     }
 }

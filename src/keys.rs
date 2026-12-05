@@ -2711,6 +2711,40 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    #[test]
+    fn context_scope_pickers_draw_branches_in_their_lane_colours() {
+        let (mut app, base) = context_app("picker-branch-colours");
+        for (event, sequence) in [(0, 1), (1, 2)] {
+            app.model.events[event].context =
+                EventContext::Observed(ContextId { observer: uuid::Uuid::from_u128(7), sequence });
+        }
+        app.rebuild();
+        app.ui.sidebar = ui::Sidebar::Off;
+        let timeline = context_frame(&mut app);
+        let lanes = [(0, "main"), (1, "feature")].map(|(event, name)| (name, context_lane_fg(&app, &timeline, event)));
+        assert_ne!(lanes[0].1, lanes[1].1, "two lanes, two colours");
+        let full = Rect::new(0, 0, 150, 32);
+
+        command(&mut app, "scope");
+        let picker = context_frame(&mut app);
+        for (name, fg) in lanes {
+            check_context_branch(&picker, app.layout.picker_area, ("▸ ", name, ""), fg, false);
+        }
+        app.handle_key(key(KeyCode::Esc));
+
+        // The same picker inside Git actions: menu row 3 is "Filter recorded activity…".
+        for code in [KeyCode::Char(';'), KeyCode::Char('g'), KeyCode::Char('j'), KeyCode::Char('j'), KeyCode::Enter] {
+            app.handle_key(key(code));
+        }
+        let draft = context_frame(&mut app);
+        assert!(text(&draft, full).contains("Filter recorded activity"), "{}", text(&draft, full));
+        for (name, fg) in lanes {
+            check_context_branch(&draft, full, ("▸ ", name, " · "), fg, false);
+        }
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     fn select_file(app: &mut App, rel: &str) {
         let idx = app
             .tree

@@ -158,11 +158,13 @@ struct ChoiceRow {
     label: String,
     choice: Choice,
     disabled: Option<&'static str>,
+    /// The checkout and full ref named in `label`, drawn in that branch's lane colour.
+    branch: Option<(CheckoutId, String)>,
 }
 
 impl ChoiceRow {
     fn new(label: String, choice: Choice) -> Self {
-        Self { label, choice, disabled: None }
+        Self { label, choice, disabled: None, branch: None }
     }
 }
 

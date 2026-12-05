@@ -178,8 +178,8 @@ impl Graph {
 }
 
 impl CheckoutGraph {
-    pub fn decorations(&self, oid: &Oid) -> impl Iterator<Item = &str> {
-        self.decorations.get(oid).into_iter().flatten().map(|&i| self.catalogue.refs[i].display.as_str())
+    pub fn decorations(&self, oid: &Oid) -> impl Iterator<Item = &antty::git::ActionRef> {
+        self.decorations.get(oid).into_iter().flatten().map(|&i| &self.catalogue.refs[i])
     }
 }
 
@@ -227,7 +227,7 @@ impl App {
                             let branch = observed.branch.as_deref().map(branch_label).unwrap_or("detached HEAD");
                             let time = observed.latest.with_timezone(&chrono::Local).format("%m-%d %H:%M:%S %:z");
                             let intervals = observed.facts.len();
-                            ChoiceRow::new(
+                            let mut row = ChoiceRow::new(
                                 format!(
                                     "{} · {} · {time} · {} event{} / {intervals} interval{}",
                                     checkout_label(&self.model, &observed.checkout),
@@ -237,7 +237,9 @@ impl App {
                                     if intervals == 1 { "" } else { "s" },
                                 ),
                                 Choice::RevisionCheckout(observed.checkout.clone(), RevisionFlow::Compare(Some(i))),
-                            )
+                            );
+                            row.branch = observed.branch.clone().map(|full_ref| (observed.checkout.clone(), full_ref));
+                            row
                         })
                         .collect();
                     draft.push(Page::Choices(Choices::new(

@@ -6,7 +6,7 @@ use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState};
 
 use antty::context::{ContextId, EventContext, HeadState};
@@ -304,6 +304,24 @@ fn footer(purpose: PickerPurpose, width: u16) -> &'static str {
     options.iter().copied().find(|hint| hint.chars().count() <= room).unwrap_or(options[options.len() - 1])
 }
 
+/// A row's indented label; a branch row draws its name in the branch's lane colour.
+pub(crate) fn label_spans(app: &AppRef, row: &PickerRow) -> Vec<Span<'static>> {
+    let indent = Span::raw("  ".repeat(row.depth));
+    let hue = match &row.entry {
+        ContextEntry::Ref { root, full_ref: Some(full_ref) } => super::gantt_pane::ref_color(app, *root, full_ref),
+        _ => None,
+    };
+    // Ref labels start with a two-column `▸ `/`▾ ` expander; the name follows it.
+    match hue.zip(row.label.char_indices().nth(2)) {
+        Some((hue, (split, _))) => vec![
+            indent,
+            Span::raw(row.label[..split].to_owned()),
+            Span::styled(row.label[split..].to_owned(), Style::default().fg(hue)),
+        ],
+        None => vec![indent, Span::raw(row.label.clone())],
+    }
+}
+
 pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     let Some(picker) = &app.ui.context_picker else { return };
     let rows = rows(app.model, picker, &app.spec.activity);
@@ -324,10 +342,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         .iter()
         .map(|row| {
             let applied = is_applied(app.model, picker.purpose, &row.entry, &app.spec.activity, app.target);
-            let label = format!("{}{}{}", "  ".repeat(row.depth), row.label, if applied { marker } else { "" });
+            let mut spans = label_spans(app, row);
+            if applied {
+                spans.push(Span::raw(marker));
+            }
+            let used: usize = spans.iter().map(|span| span.content.chars().count()).sum();
             let count = row.count.map_or(String::new(), |n| format!("{n} {}", if n == 1 { "event" } else { "events" }));
-            let pad = width.saturating_sub(label.chars().count() + count.chars().count()).max(1);
-            let line = Line::from(format!("{label}{}{count}", " ".repeat(pad)));
+            let pad = width.saturating_sub(used + count.chars().count()).max(1);
+            spans.push(Span::raw(format!("{}{count}", " ".repeat(pad))));
+            let line = Line::from(spans);
             ListItem::new(if applied { line.style(Style::default().add_modifier(Modifier::BOLD)) } else { line })
         })
         .collect();

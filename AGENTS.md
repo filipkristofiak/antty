@@ -38,6 +38,8 @@ Plain `cargo` works wherever it's already on `PATH`.
 - `src/model.rs` — core data model: participants, sessions, file events, spans; context resolution and context-scoped content baselines.
 - `src/context.rs` — checkout evidence types: checkout/context IDs, HEAD state, content facts, coverage gaps, transitions, path samples, observation batches.
 - `src/context_log.rs` — per-run checkout journals under `<state-dir>/contexts/`: writer, crash-tolerant reader, watch-record replay.
+- `src/branches.rs` — recorded checkout attribution: `BoundsEvidence` classification, `BranchIndex` (recorded evidence and reflog estimates per event), branch lanes and `Unassigned` reasons.
+- `src/reflog.rs` — display-only branch estimates parsed from a checkout's HEAD reflog; open estimates end at load time.
 - `src/git.rs` — background checkout observer (read-only Git probes, watching, reconciliation, journal writes) and the immutable query worker (trees, blobs).
 - `src/git/compare_queries.rs` — comparison queries: ref pinning, bounded working-tree capture, rename candidates, blob facts, pair content.
 - `src/git/file_queries.rs` — single-path queries: bounded capture of one path vs HEAD, commit vs actual parent, exact-path history pages, raw commit parents.
@@ -68,6 +70,7 @@ Plain `cargo` works wherever it's already on `PATH`.
 - `src/ui/gantt_pane.rs` — right pane: the Gantt timeline.
 - `src/ui/status.rs` — bottom status bar and command line.
 - `src/ui/detail.rs` — Detail overlay: event/span list and diff text.
+- `src/ui/context_panel.rs` — `:context` side panel: live checkout state, event bounds evidence and reflog estimate rows, historical-instant coverage.
 - `src/ui/diff_view.rs` — full-screen diff overlay.
 - `src/ui/picker.rs` — session picker overlay.
 - `src/ui/context.rs` — `:scope`/`:checkout` picker: checkouts → refs → recorded intervals with counts.

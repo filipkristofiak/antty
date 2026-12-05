@@ -17,6 +17,8 @@ pub struct Estimate {
 #[derive(Debug, Default)]
 pub struct Reflog {
     estimates: Vec<Estimate>,
+    /// When `load` began reading the log; operations ending after it are not estimated.
+    loaded_at: Option<Ts>,
 }
 
 impl Reflog {
@@ -74,7 +76,7 @@ impl Reflog {
                 };
                 close(label);
                 current = classify(to);
-            } else if message.starts_with("rebase") && message.contains("(start)") {
+            } else if message.split_once(" (start): checkout ").is_some_and(|(action, _)| !action.contains(": ")) {
                 close(match current {
                     State::Branch(branch) => Some(branch),
                     _ => None,
@@ -113,6 +115,7 @@ impl Reflog {
 
     pub fn load(root: &Path) -> Self {
         let Ok(Some(layout)) = crate::git::checkout_layout(root) else { return Self::default() };
+        let loaded_at = chrono::Utc::now();
         let Ok(log) = fs::read(layout.git_dir.join("logs/HEAD")) else { return Self::default() };
         let packed = fs::read(layout.common_dir.join("packed-refs")).unwrap_or_default();
         let packed = String::from_utf8_lossy(&packed);
@@ -126,16 +129,18 @@ impl Reflog {
             .collect();
         let tags = layout.common_dir.join("refs/tags");
         let remotes = layout.common_dir.join("refs/remotes");
-        Self::parse(&String::from_utf8_lossy(&log), |name| {
+        let parsed = Self::parse(&String::from_utf8_lossy(&log), |name| {
             other.contains(name) || tags.join(name).is_file() || remotes.join(name).is_file()
-        })
+        });
+        Self { loaded_at: Some(loaded_at), ..parsed }
     }
 
-    /// Index of the one estimate that covers the whole operation [start, end].
+    /// Index of the one estimate that covers the whole operation [start, end]; open estimates end when the log was loaded.
     pub fn covering(&self, start: Ts, end: Ts) -> Option<usize> {
         let i = self.estimates.partition_point(|e| e.start < start).checked_sub(1)?;
         let e = &self.estimates[i];
-        (start.signed_duration_since(e.start).num_seconds() >= 1 && e.end.is_none_or(|t| end < t)).then_some(i)
+        (start.signed_duration_since(e.start).num_seconds() >= 1 && e.end.or(self.loaded_at).is_none_or(|t| end < t))
+            .then_some(i)
     }
 
     pub fn get(&self, i: usize) -> Option<&Estimate> {
@@ -185,6 +190,16 @@ mod tests {
     }
 
     #[test]
+    fn open_estimates_stop_at_load_time() {
+        let mut log = parse(&[(100, "checkout: moving from feat to main")], |_| false);
+        log.loaded_at = Some(at(200));
+        assert_eq!(log.covering(at(150), at(160)), Some(0));
+        assert_eq!(log.covering(at(150), at(200)), None);
+        assert_eq!(log.covering(at(250), at(251)), None);
+        assert_eq!(segments(&log), [("main", 100, None)]);
+    }
+
+    #[test]
     fn tags_and_object_names_are_detached() {
         for message in ["checkout: moving from main to v1.0", "checkout: moving from main to abc1234"] {
             let log = parse(&[(100, "commit (initial)"), (200, message)], |name| name == "v1.0");
@@ -222,6 +237,28 @@ mod tests {
         assert_eq!(segments(&log), [("feat", 300, Some(400)), ("feat", 450, Some(500)), ("feat2", 500, None)]);
         assert_eq!(log.covering(at(401), at(449)), None);
         assert_eq!(log.covering(at(549), at(551)), Some(2));
+    }
+
+    #[test]
+    fn pull_rebase_start_detaches_like_rebase() {
+        for action in ["pull --rebase", "pull"] {
+            let log = parse(
+                &[
+                    (100, "checkout: moving from feat to main"),
+                    (300, &format!("{action} (start): checkout 0123abcd")),
+                    (301, &format!("{action} (pick): x")),
+                    (302, &format!("{action} (finish): returning to refs/heads/main")),
+                ],
+                |_| false,
+            );
+            assert_eq!(segments(&log), [("main", 100, Some(300)), ("main", 302, None)], "{action}");
+        }
+
+        let log =
+            parse(&[(100, "checkout: moving from feat to main"), (200, "commit: fix (start): checkout docs")], |_| {
+                false
+            });
+        assert_eq!(segments(&log), [("main", 100, None)]);
     }
 
     #[test]
@@ -274,6 +311,10 @@ mod tests {
             segments(&Reflog::load(&nested)),
             [("main", 100, Some(200)), ("feat", 200, Some(300)), ("main", 300, None)]
         );
+        let log = Reflog::load(&nested);
+        assert_eq!(log.covering(at(350), at(360)).and_then(|i| log.get(i)).map(|e| &*e.branch), Some("main"));
+        let now = chrono::Utc::now();
+        assert_eq!(log.covering(now + chrono::Duration::hours(1), now + chrono::Duration::hours(2)), None);
         let side = Reflog::load(&base.join("wt"));
         assert!(side.is_empty() || segments(&side) == [("side", 400, None)]);
     }

@@ -104,14 +104,32 @@ pub(super) fn interval(start: Ts, end: Ts) -> String {
     }
 }
 
+pub struct HistoryStrip {
+    pub first: String,
+    pub short: String,
+    pub second: String,
+}
+
 /// The two strip lines shown while history is active.
-pub fn strip_lines(app: &AppRef) -> Option<[String; 2]> {
+pub fn strip_lines(app: &AppRef) -> Option<HistoryStrip> {
     let (spec, state) = (app.spec.history.as_ref()?, app.history?);
     let label = app.model.checkout_root(&spec.checkout).map_or("checkout", |i| app.model.roots[i].label.as_str());
     let context = app.model.checkout_root(&spec.checkout).map_or(EventContext::Unknown, |root| {
         app.model.resolve_context(root, spec.at, spec.at, antty::context::TimeEvidence::Recorded)
     });
     let first = format!("{label} @ {} · read-only · {}", stamp(spec.at), head_text(app.model, context));
+    // The short form drops the stamp's date and the ref name, never read-only or uncertainty.
+    let short_head = match context {
+        EventContext::Observed(id) => match app.model.context_history.contexts.get(&id).map(|c| &c.head) {
+            Some(HeadState::Symbolic { commit, .. }) => head_suffix(commit.as_ref()),
+            Some(HeadState::Detached(c)) => head_suffix(Some(c)),
+            Some(HeadState::NonGit) => Cow::Borrowed(" · not a Git checkout"),
+            None => Cow::Borrowed(" · context unavailable"),
+        },
+        EventContext::Uncertain => Cow::Borrowed(" · checkout changing"),
+        EventContext::Unknown => Cow::Borrowed(" · no recorded context"),
+    };
+    let short = format!("history {label} @ {} · read-only{short_head}", hms(spec.at));
     let second = match (&state.base, &state.shown) {
         (Base::Pending, Some(shown)) if shown.at != spec.at => {
             format!(":history off · Loading tree at {}; showing {}", hms(spec.at), hms(shown.at))
@@ -135,7 +153,7 @@ pub fn strip_lines(app: &AppRef) -> Option<[String; 2]> {
         }
         (_, None) => ":history off · Committed tree unavailable | Uncommitted overlay unknown".into(),
     };
-    Some([first, second])
+    Some(HistoryStrip { first, short, second })
 }
 
 /// A recorded interval, transition or gap: when, a short list label, and its full description.

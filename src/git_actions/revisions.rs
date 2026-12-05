@@ -118,6 +118,10 @@ impl Graph {
         graph
     }
 
+    pub fn custom(&self) -> bool {
+        self.overrides.iter().any(Option::is_some)
+    }
+
     fn reset_range(&mut self) {
         self.overrides = [None, None];
         self.loaded = false;
@@ -528,17 +532,30 @@ impl App {
             KeyCode::Char('b') if !tree => draft.open_revision_list(RevisionUse::Base),
             KeyCode::Char('r') => draft.open_revision_list(if tree { RevisionUse::Tree } else { RevisionUse::Subject }),
             KeyCode::Char('m') if !tree => {
+                let custom = graph.custom();
                 let rows = Question::ALL
                     .iter()
                     .copied()
                     .map(|q| {
                         let disabled = graph.disabled(q, draft.source.historical, state.head.as_ref());
-                        let mut row = ChoiceRow::new(q.label().into(), Choice::Question(q));
+                        let label = if q == graph.question && !custom {
+                            format!("{} · applied", q.label())
+                        } else {
+                            q.label().into()
+                        };
+                        let mut row = ChoiceRow::new(label, Choice::Question(q));
                         row.disabled = disabled;
                         row
                     })
                     .collect();
-                draft.push(Page::Choices(Choices::new("Comparison question", "Choose what From and To mean", rows)));
+                let heading = if custom {
+                    "Custom endpoints apply; choosing a question resets them"
+                } else {
+                    "Choose what From and To mean"
+                };
+                let mut choices = Choices::new("Comparison question", heading, rows);
+                choices.selected = Question::ALL.iter().position(|q| *q == graph.question).unwrap_or(0);
+                draft.push(Page::Choices(choices));
             }
             KeyCode::Char(key @ ('f' | 't')) if !tree || key == 't' => {
                 let side = usize::from(key == 't');

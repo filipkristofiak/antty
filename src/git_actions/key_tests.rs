@@ -534,12 +534,12 @@ fn git_actions_ancestry_commit_pins_files_in_the_draft_checkout_then_restores_wo
     assert!(f.app.handle_git_result(refs, Ok(local_refs())));
     // Browse the real ref rather than selecting the saved observation or current HEAD.
     for _ in 0..4 {
-        if screen(&f.app).lines().any(|line| line.starts_with("│▸ ") && line.contains(FEATURE)) {
+        if screen(&f.app).lines().any(|line| line.starts_with("│▸ ccccccc  feat/auth ")) {
             break;
         }
         press(&mut f.app, KeyCode::Down);
     }
-    highlighted(&f.app, FEATURE);
+    highlighted(&f.app, "ccccccc  feat/auth");
     press(&mut f.app, KeyCode::Enter);
     let range = f.action_range_request(None);
     assert!(f.app.handle_git_result(range, Ok(graph_page(false))));

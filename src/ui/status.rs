@@ -6,10 +6,11 @@ use ratatui::widgets::Paragraph;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use antty::cmdline::CmdKind;
 use antty::filter::{Action, ActionKey, label};
 
 use super::{AppRef, Immersion};
-use antty::tui::{BAND_BG, HIGHLIGHT_FG, PILL_BG, SELECTED_BG, truncate};
+use antty::tui::{APPLIED_BG, BAND_BG, HIGHLIGHT_FG, PILL_BG, truncate};
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
     if let Some(line) = &app.ui.cmdline {
@@ -17,11 +18,13 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             return;
         }
         let binding = app.ui.git_actions.as_ref().and_then(|draft| draft.prompt_checkout(&line.text));
-        if let Some(binding) = binding {
-            let label = match binding {
-                Some(id) => format!("[{}]", checkout_label(app, id)),
-                None => format!("[current target: {}]", app.model.roots[app.target].label),
-            };
+        let label = match binding {
+            Some(Some(id)) => Some(format!("[{}]", checkout_label(app, id))),
+            Some(None) => Some(format!("[current target: {}]", app.model.roots[app.target].label)),
+            None if line.kind == CmdKind::Command => target_label(app).map(|label| format!("[target: {label}]")),
+            None => None,
+        };
+        if let Some(label) = label {
             let room = usize::from(area.width).saturating_sub(1);
             let label = antty::git::action_label(&label);
             let label = antty::tui::fit_head(&label, room / 3);
@@ -103,7 +106,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
             (false, true) => " · stats:narrow",
             (false, false) => "",
         };
-    let room = width.saturating_sub(stats.chars().count() + filtered.chars().count());
+    let target = target_label(app).map(|label| format!(" · target:{label}"));
+    let room = width.saturating_sub(stats.width() + filtered.width() + target.as_deref().map_or(0, str::width));
     // Notices (damaged journals, failed saves) outrank the static hints, so they keep their width.
     let joined;
     let notice = match (&app.ui.evidence_notice, &app.ui.status_extra) {
@@ -114,26 +118,33 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppRef) {
         (evidence, status) => evidence.as_deref().or(status.as_deref()),
     };
     let notice = match notice {
-        Some(err) if err.chars().count() + 3 < room => format!(" · {err}"),
-        Some(err) => truncate(err, room),
+        Some(err) if err.width() + 3 < room => format!(" · {err}"),
+        Some(err) => antty::tui::fit_head(err, room).into_owned(),
         None => String::new(),
     };
-    let width = room.saturating_sub(notice.chars().count());
-    let left = truncate(&hints, width);
-    let left_len = left.chars().count();
-    let right_len = right.chars().count();
+    let width = room.saturating_sub(notice.width());
+    let left = antty::tui::fit_head(&hints, width);
+    let left_len = left.width();
+    let right_len = right.width();
     let mut text = if width == 0 {
         String::new()
     } else if left_len + right_len + 2 <= width {
         let pad = width - left_len - right_len;
         format!("{left}{}{right}", " ".repeat(pad))
     } else {
-        truncate(&format!("{left}  {right}"), width)
+        antty::tui::fit_head(&format!("{left}  {right}"), width).into_owned()
     };
     text.push_str(&notice);
     text.push_str(&filtered);
+    if let Some(target) = target {
+        text.push_str(&target);
+    }
     text.push_str(stats);
     f.render_widget(Paragraph::new(text).style(paint(Style::default())), area);
+}
+
+fn target_label<'a>(app: &AppRef<'a>) -> Option<&'a str> {
+    (app.model.roots.len() > 1 && app.target != 0).then(|| app.model.roots[app.target].label.as_str())
 }
 
 /// A scope, pinned tree, history or action filter restricts what the main view shows.
@@ -223,20 +234,29 @@ fn source_label(app: &AppRef, oid: bool) -> String {
 }
 
 /// One strip segment: an active restriction and which kind of change applies it.
-#[derive(Clone)]
 struct Pill {
     text: String,
+    // None means the same label works at both widths.
+    short: Option<String>,
     part: Option<Immersion>,
+}
+
+impl Pill {
+    fn label(&self, short: bool) -> &str {
+        if short { self.short.as_deref().unwrap_or(&self.text) } else { &self.text }
+    }
 }
 
 /// Pills on one line, the last applied restriction accented (and bold, which survives
 /// NO_COLOR). A pill that does not fit is cut at the edge.
-fn pill_line(pills: &[Pill], last: Option<Immersion>, width: usize) -> Line<'static> {
+fn pill_line(pills: &[Option<Pill>], last: Option<Immersion>, width: usize) -> Line<'static> {
     let neutral = Style::default().fg(HIGHLIGHT_FG).bg(PILL_BG);
-    let accent = Style::default().fg(HIGHLIGHT_FG).bg(SELECTED_BG).add_modifier(Modifier::BOLD);
+    let accent = Style::default().fg(HIGHLIGHT_FG).bg(APPLIED_BG).add_modifier(Modifier::BOLD);
+    let short = pills_width(pills, false) > width;
+    let compact_filter = short && pills_width(pills, true) > width;
     let mut spans = Vec::with_capacity(pills.len() * 2);
     let mut room = width;
-    for pill in pills {
+    for pill in pills.iter().flatten() {
         if !spans.is_empty() {
             if room < 4 {
                 break;
@@ -247,7 +267,8 @@ fn pill_line(pills: &[Pill], last: Option<Immersion>, width: usize) -> Line<'sta
         if room < 3 {
             break;
         }
-        let text = antty::tui::fit_head(&pill.text, room - 2);
+        let label = if compact_filter && pill.part == Some(Immersion::Filter) { "filter" } else { pill.label(short) };
+        let text = antty::tui::fit_head(label, room - 2);
         room -= text.width() + 2;
         let style = if pill.part.is_some() && pill.part == last { accent } else { neutral };
         spans.push(Span::styled(format!(" {text} "), style));
@@ -255,8 +276,8 @@ fn pill_line(pills: &[Pill], last: Option<Immersion>, width: usize) -> Line<'sta
     Line::from(spans)
 }
 
-fn pills_width(pills: &[Pill]) -> usize {
-    pills.iter().map(|pill| pill.text.width() + 3).sum::<usize>().saturating_sub(1)
+fn pills_width(pills: &[Option<Pill>], short: bool) -> usize {
+    pills.iter().flatten().map(|pill| pill.label(short).width() + 3).sum::<usize>().saturating_sub(1)
 }
 
 /// Two lines while a non-default scope or source is active: the active restrictions as
@@ -270,28 +291,32 @@ pub fn render_strip(f: &mut Frame, area: Rect, app: &AppRef) {
     let lanes = if hidden_lanes == 0 { String::new() } else { format!(" · lanes {hidden_lanes}") };
     let scope = match &app.spec.activity {
         ActivityScope::All => None,
-        scope => Some(Pill { text: format!("scope {}", scope_label(app, scope)), part: Some(Immersion::Scope) }),
+        scope => {
+            Some(Pill { text: format!("scope {}", scope_label(app, scope)), short: None, part: Some(Immersion::Scope) })
+        }
     };
-    let filter =
-        filter_label(app).map(|actions| Pill { text: format!("filter {actions}"), part: Some(Immersion::Filter) });
-    if let Some([first, second]) = super::history::strip_lines(app) {
-        let history = Pill { text: first, part: Some(Immersion::History) };
-        let pills: Vec<Pill> = [Some(history), scope, filter].into_iter().flatten().collect();
-        let text = vec![pill_line(&pills, last, width), Line::from(truncate(&format!("{second}{lanes}"), width))];
+    let filter = filter_label(app).map(|actions| Pill {
+        text: format!("filter {actions}"),
+        short: None,
+        part: Some(Immersion::Filter),
+    });
+    if let Some(strip) = super::history::strip_lines(app) {
+        let history = Pill { text: strip.first, short: Some(strip.short), part: Some(Immersion::History) };
+        let pills = [Some(history), scope, filter];
+        let text =
+            vec![pill_line(&pills, last, width), Line::from(truncate(&format!("{}{lanes}", strip.second), width))];
         f.render_widget(Paragraph::new(text), area);
         return;
     }
     let target = &app.model.roots[app.target.min(app.model.roots.len() - 1)].label;
     let pinned = matches!(app.spec.source, TreeSource::Pinned { .. });
-    let pills_with = |oid: bool| -> Vec<Pill> {
-        let checkout = Pill { text: format!("checkout {target}"), part: None };
-        let tree =
-            pinned.then(|| Pill { text: format!("tree {}", source_label(app, oid)), part: Some(Immersion::Tree) });
-        [Some(checkout), scope.clone(), tree, filter.clone()].into_iter().flatten().collect()
-    };
-    // The commit OID is the first thing a narrow terminal gives up.
-    let full = pills_with(true);
-    let pills = if pills_width(&full) <= width { full } else { pills_with(false) };
+    let checkout = Pill { text: format!("checkout {target}"), short: None, part: None };
+    let tree = pinned.then(|| Pill {
+        text: format!("tree {}", source_label(app, true)),
+        short: Some(format!("tree {}", source_label(app, false))),
+        part: Some(Immersion::Tree),
+    });
+    let pills = [Some(checkout), scope, tree, filter];
     let p = app.projection;
     let empty = !p.is_unrestricted() && p.visible_events(app.model).next().is_none() && p.spans(app.model).is_empty();
     // Known activity the scope leaves out: the selection itself while viewing what is outside it.

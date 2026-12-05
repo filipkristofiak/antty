@@ -383,7 +383,8 @@ the FILES shape: paths with activity but absent from that tree are labelled `act
 (`· applied`, or `· current target` for `:checkout`) and opens on it. While either is narrowed,
 two lines above the status bar show the target checkout and each active restriction (scope,
 pinned tree, history, action filter) as a segment; the one you applied most recently is
-highlighted in the selection colour (bold under `NO_COLOR`). The second line shows how to reset (`:scope all`, `:tree work`), and how much activity is hidden:
+drawn on its own teal background (bold under `NO_COLOR`). The second line shows how to reset
+(`:scope all`, `:tree work`), and how much activity is hidden:
 known activity outside the scope (the selection itself under `:scope outside`), and activity
 with an unknown or uncertain context. With several checkouts the tree names the checkout it
 pins; in the separate view (`w`) the other checkout groups stay live and `e` opens their files

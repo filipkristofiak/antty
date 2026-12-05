@@ -20,20 +20,19 @@ fn bounds(root: Rect) -> Rect {
 pub(super) fn render(f: &mut Frame, root: Rect, app: &AppRef) {
     let Some(draft) = app.ui.git_actions.as_ref() else { return };
     let wide = root.width >= 84;
-    let view = draft.view(app, wide);
     let area = bounds(root);
     if area.is_empty() {
         return;
     }
     f.render_widget(Clear, area);
-    let inner = if area.width > 2 && area.height > 2 {
+    let bordered = area.width > 2 && area.height > 2;
+    let inner = if bordered { area.inner(ratatui::layout::Margin::new(1, 1)) } else { area };
+    let width = usize::from(inner.width);
+    let view = draft.view(app, width);
+    if bordered {
         let block = Block::default().borders(Borders::ALL).title(format!(" {} ", view.title));
-        let inner = block.inner(area);
         f.render_widget(block, area);
-        inner
-    } else {
-        area
-    };
+    }
     let room = usize::from(inner.height);
     // Keep a selected row first, then the main keys. On cramped terminals avoid starving
     // the list of space just to show a heading or a second line of help.
@@ -78,7 +77,7 @@ pub(super) fn render(f: &mut Frame, root: Rect, app: &AppRef) {
             y += 1;
             continue;
         }
-        let row = draft.display_row(app, i, context, wide, &view.marked);
+        let row = draft.display_row(app, i, context, wide, width, &view.marked);
         line(y, marked(i == selected, row.text), i == selected);
         y += 1;
         if let Some(connector) = row.connector

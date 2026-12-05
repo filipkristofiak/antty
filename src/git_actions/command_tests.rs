@@ -1,4 +1,4 @@
-use super::tests::{command, screen_at, test_app_with_roots, ts};
+use super::tests::{command, screen_at, screen_at_size, test_app_with_roots, ts};
 use super::*;
 use antty::compare::{COMPARE_USAGE, EndpointSpec};
 use antty::context::{CheckoutId, EventContext, HeadState, Oid, TimeEvidence};
@@ -91,6 +91,10 @@ impl Checkouts {
     }
 
     fn open_graph(&mut self, pins: &Pins) {
+        self.open_graph_with(pins, Vec::new());
+    }
+
+    fn open_graph_with(&mut self, pins: &Pins, extra: Vec<ActionRef>) {
         self.app.ui.selected = self.app.rows.iter().position(|row| *row == Row::Section("files")).unwrap();
         press(&mut self.app, KeyCode::Char(';'));
         press(&mut self.app, KeyCode::Enter);
@@ -101,18 +105,16 @@ impl Checkouts {
             panic!("expected ref discovery");
         };
         assert_eq!(checkout, self.checkout(1));
+        let mut refs = vec![
+            ActionRef { full_ref: "refs/heads/main".into(), display: "main".into(), commit: pins.base.clone() },
+            ActionRef { full_ref: "refs/heads/topic".into(), display: "topic".into(), commit: pins.tip.clone() },
+        ];
+        refs.extend(extra);
         assert!(self.app.handle_git_result(
             request_id,
             Ok(GitAnswer::ActionRefs(Arc::new(ActionRefs {
                 head: HeadState::Symbolic { full_ref: "refs/heads/topic".into(), commit: Some(pins.tip.clone()) },
-                refs: vec![
-                    ActionRef { full_ref: "refs/heads/main".into(), display: "main".into(), commit: pins.base.clone() },
-                    ActionRef {
-                        full_ref: "refs/heads/topic".into(),
-                        display: "topic".into(),
-                        commit: pins.tip.clone()
-                    },
-                ],
+                refs,
                 remote_defaults: Vec::new(),
             })))
         ));
@@ -153,6 +155,103 @@ impl Drop for Checkouts {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+#[test]
+fn git_actions_footers_keep_esc_back_and_graph_keys_at_60_columns() {
+    let mut fx = Checkouts::new();
+    fx.open_graph(&Pins::new(40));
+    fx.app.update_layout(Rect::new(0, 0, 60, 20));
+    for keys in [&[][..], &[KeyCode::Char('b')], &[KeyCode::Esc, KeyCode::Char('m')]] {
+        for &key in keys {
+            press(&mut fx.app, key);
+        }
+        let shown = screen_at_size(&fx.app, 60, 20);
+        assert!(shown.contains("Esc back"), "{shown}");
+        if keys.is_empty() {
+            assert!(shown.contains("m mode · : edit · Esc back"), "{shown}");
+        }
+    }
+}
+
+#[test]
+fn git_actions_target_checkout_cue_in_status_and_prompt() {
+    let mut fx = Checkouts::new();
+    fx.app.target = 1;
+    let shown = screen_at(&fx.app, 80);
+    assert!(shown.lines().last().unwrap().contains("target:beta"), "{shown}");
+    press(&mut fx.app, KeyCode::Char(':'));
+    assert_prompt(&fx.app, "[target: beta] :");
+    press(&mut fx.app, KeyCode::Esc);
+
+    fx.app.target = 0;
+    let shown = screen_at(&fx.app, 80);
+    assert!(!shown.lines().last().unwrap().contains("target:"), "{shown}");
+    press(&mut fx.app, KeyCode::Char(':'));
+    assert_prompt(&fx.app, ":");
+}
+
+#[test]
+fn git_actions_long_refs_keep_their_ids_and_endings_at_80_columns() {
+    let mut fx = Checkouts::new();
+    let refs = [('d', "earlier"), ('e', "later")]
+        .map(|(hex, suffix)| {
+            let display = format!("topic/{}-{suffix}", "a".repeat(50));
+            ActionRef {
+                full_ref: format!("refs/heads/{display}"),
+                display,
+                commit: Oid::parse(&hex.to_string().repeat(40)).unwrap(),
+            }
+        })
+        .to_vec();
+    fx.open_graph_with(&Pins::new(40), refs);
+    press(&mut fx.app, KeyCode::Char('b'));
+    for width in [80, 60] {
+        fx.app.update_layout(Rect::new(0, 0, width, 24));
+        let shown = screen_at(&fx.app, width);
+        for (oid, suffix) in [("ddddddd", "-earlier"), ("eeeeeee", "-later")] {
+            let prefix = format!("{oid}  topic/");
+            let row = shown
+                .lines()
+                .find(|row| row.trim_start_matches(['│', '▸', ' ']).starts_with(&prefix))
+                .unwrap_or_else(|| panic!("missing {prefix}:\n{shown}"));
+            assert!(row.contains(suffix) && (width == 80 || row.contains('…')), "{row}");
+        }
+    }
+}
+
+#[test]
+fn git_actions_manual_endpoint_retitles_graph_and_m_marks_applied_question() {
+    let mut fx = Checkouts::new();
+    fx.open_graph(&Pins::new(40));
+    let shown = screen_at(&fx.app, 80);
+    assert!(shown.contains("Since the branches diverged"), "{shown}");
+
+    press(&mut fx.app, KeyCode::Char('m'));
+    let shown = screen_at(&fx.app, 80);
+    assert!(shown.contains("▸ Since the branches diverged · applied"), "{shown}");
+    press(&mut fx.app, KeyCode::Esc);
+
+    press(&mut fx.app, KeyCode::Down);
+    press(&mut fx.app, KeyCode::Char('t'));
+    let shown = screen_at(&fx.app, 80);
+    assert!(shown.contains("Custom endpoints · m resets to a question"), "{shown}");
+    assert!(!shown.contains("Since the branches diverged"), "{shown}");
+
+    press(&mut fx.app, KeyCode::Char('m'));
+    let shown = screen_at(&fx.app, 80);
+    assert!(shown.contains("Custom endpoints apply; choosing a question resets them"), "{shown}");
+    press(&mut fx.app, KeyCode::Enter);
+    let shown = screen_at(&fx.app, 80);
+    assert!(shown.contains("Since the branches diverged"), "{shown}");
+    assert!(shown.lines().any(|row| row.contains("Topic changes") && row.contains("TO")), "{shown}");
+
+    press(&mut fx.app, KeyCode::Char('m'));
+    press(&mut fx.app, KeyCode::Down);
+    press(&mut fx.app, KeyCode::Enter);
+    press(&mut fx.app, KeyCode::Char('m'));
+    let shown = screen_at(&fx.app, 80);
+    assert!(shown.contains("▸ Compare the two tips now · applied"), "{shown}");
 }
 
 struct Pins {

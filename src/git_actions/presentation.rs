@@ -1,6 +1,8 @@
 use antty::git::{ActionCommit, ActionRef, ActionSide};
+use antty::tui;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
 
 use super::presets::{self, Endpoint};
 use super::revisions::{GraphRow, Read};
@@ -57,6 +59,13 @@ fn line(mut spans: Vec<Span<'static>>, prefix: &'static str) -> Line<'static> {
     Line::from(spans)
 }
 
+/// The first hint that fits; all variants retain the key for leaving the current page or editor.
+fn fit_hint(options: &[&'static str], width: usize, prefix: &str) -> Line<'static> {
+    let remaining = width.saturating_sub(prefix.width());
+    let hint = options.iter().copied().find(|hint| hint.width() <= remaining).unwrap_or(options[options.len() - 1]);
+    if prefix.is_empty() { Line::from(hint) } else { Line::from(format!("{prefix}{hint}")) }
+}
+
 impl GitActions {
     /// The lane colour of `full_ref` in the draft's checkout, when it is a local branch.
     fn hue(&self, app: &ui::AppRef<'_>, full_ref: &str) -> Option<Color> {
@@ -65,29 +74,35 @@ impl GitActions {
     }
 
     /// `label @ short-id`, the branch in the label in its lane colour.
-    fn pin_spans(&self, app: &ui::AppRef<'_>, pin: &presets::Pin) -> Vec<Span<'static>> {
+    fn pin_spans_fit(&self, app: &ui::AppRef<'_>, pin: &presets::Pin, room: usize) -> Vec<Span<'static>> {
+        let label = tui::fit_middle(&pin.label, room.saturating_sub(10)); // " @ " and seven hex digits
+        let text = format!("{label} @ {}", &pin.oid.as_str()[..7]);
         match &pin.full_ref {
-            Some(full_ref) => painted(pin.display(), &action_label(short_ref(full_ref)), self.hue(app, full_ref)),
-            None => vec![Span::raw(pin.display())],
+            Some(full_ref) => painted(text, &action_label(short_ref(full_ref)), self.hue(app, full_ref)),
+            None => vec![Span::raw(text)],
         }
     }
 
-    fn endpoint_spans(&self, app: &ui::AppRef<'_>, endpoint: &Option<Endpoint>) -> Vec<Span<'static>> {
+    fn endpoint_spans(&self, app: &ui::AppRef<'_>, endpoint: &Option<Endpoint>, room: usize) -> Vec<Span<'static>> {
         match endpoint {
-            Some(Endpoint::Commit(pin)) => self.pin_spans(app, pin),
+            Some(Endpoint::Commit(pin)) => self.pin_spans_fit(app, pin, room),
             Some(endpoint) => vec![Span::raw(endpoint.display())],
             None => vec![Span::raw("not selected")],
         }
     }
 
-    pub(crate) fn view(&self, app: &ui::AppRef<'_>, wide: bool) -> DraftView {
+    pub(crate) fn view(&self, app: &ui::AppRef<'_>, width: usize) -> DraftView {
         let model = app.model;
         let frame = self.frame();
         let selected = frame.selected.min(self.len().saturating_sub(1));
         let mut view = DraftView {
             title: "Git actions",
             headings: vec![Line::from(self.source.label.clone())],
-            footers: vec![Line::from("Enter choose · ↑↓ select · ? help · Esc back")],
+            footers: vec![fit_hint(
+                &["Enter choose · ↑↓ select · ? help · Esc back", "Enter choose · Esc back"],
+                width,
+                "",
+            )],
             len: self.len().max(1),
             selected,
             native_rows: None,
@@ -103,7 +118,15 @@ impl GitActions {
                 view.title = choices.title;
                 view.headings.push(Line::from(choices.heading.clone()));
                 if choices.rows.iter().any(|row| matches!(row.choice, Choice::Command(_) | Choice::HistoryCursor)) {
-                    view.footers[0] = Line::from("Enter apply · ↑↓ select · : edit command · Esc back");
+                    view.footers[0] = fit_hint(
+                        &[
+                            "Enter apply · ↑↓ select · : edit command · Esc back",
+                            "Enter apply · : edit · Esc back",
+                            "Enter apply · Esc back",
+                        ],
+                        width,
+                        "",
+                    );
                 }
             }
             Page::Context(picker) => {
@@ -138,18 +161,23 @@ impl GitActions {
                         })
                         .collect(),
                 );
-                view.footers[0] = Line::from(if scope {
-                    "Enter apply · ↑↓ select · Space expand · Esc back"
+                let hints: &[_] = if scope {
+                    &[
+                        "Enter apply · ↑↓ select · Space expand · Esc back",
+                        "Enter apply · Space expand · Esc back",
+                        "Enter apply · Esc back",
+                    ]
                 } else {
-                    "Enter apply · ↑↓ select · Esc back"
-                });
+                    &["Enter apply · ↑↓ select · Esc back", "Enter apply · Esc back"]
+                };
+                view.footers[0] = fit_hint(hints, width, "");
             }
             Page::Loading => {
                 if let Some(Load { request: Read::Refs { checkout, .. }, .. }) = &frame.load {
                     checkout_heading(checkout);
                 }
                 view.title = "Local Git revisions";
-                view.footers[0] = Line::from("Enter retry · Esc back");
+                view.footers[0] = fit_hint(&["Enter retry · Esc back"], width, "");
             }
             Page::Revisions(list) => {
                 if let Some(root) = checkout {
@@ -161,23 +189,39 @@ impl GitActions {
                 } else {
                     format!("Filter: /{}{}", list.filter, if list.typing { "▏" } else { "" })
                 }));
-                view.footers[0] = Line::from(if list.typing {
-                    "Type filter · Enter finish · Esc stop editing"
+                let hints: &[_] = if list.typing {
+                    &["Type filter · Enter finish · Esc stop editing", "Enter finish · Esc stop"]
                 } else {
-                    "Enter choose · ↑↓ select · → earlier commits · / filter · Esc back"
-                });
+                    &[
+                        "Enter choose · ↑↓ select · → earlier commits · / filter · Esc back",
+                        "Enter choose · → earlier · / filter · Esc back",
+                        "Enter choose · Esc back",
+                    ]
+                };
+                view.footers[0] = fit_hint(hints, width, "");
+                if let Some(pin) = list.pin(selected) {
+                    let name = pin.full_ref.as_deref().map(action_label);
+                    let text = format!("{} @ {}", name.as_deref().unwrap_or(&pin.label), pin.oid.as_str());
+                    let style = pin
+                        .full_ref
+                        .as_deref()
+                        .and_then(|r| self.hue(app, r))
+                        .map_or_else(Style::default, |hue| Style::default().fg(hue));
+                    view.footers.push(Line::from(Span::styled(tui::fit_middle(&text, width).into_owned(), style)));
+                }
             }
             Page::Walk(walk) => {
                 if let Some(root) = checkout {
                     checkout_heading(root);
                 }
                 view.title = "Browse earlier commits";
-                view.headings.push(Line::from(self.pin_spans(app, &walk.anchor)));
+                view.headings.push(Line::from(self.pin_spans_fit(app, &walk.anchor, width)));
                 let more = selected == walk.range.rows.len() && walk.range.next_skip.is_some();
-                view.footers[0] = Line::from(format!(
-                    "Enter {} · ↑↓ select · Esc back",
-                    if more { "load more" } else { "use revision" }
-                ));
+                view.footers[0] = fit_hint(
+                    &[" · ↑↓ select · Esc back", " · Esc back"],
+                    width,
+                    if more { "Enter load more" } else { "Enter use revision" },
+                );
                 if let Some(commit) = walk.range.rows.get(selected).map(|row| &row.commit) {
                     view.footers.push(self.commit_detail(app, commit));
                 }
@@ -196,25 +240,50 @@ impl GitActions {
                 });
                 if tree {
                     view.title = "Browse files at a revision";
-                    view.headings.push(line(self.endpoint_spans(app, &to), "Use for FILES: "));
+                    let prefix = "Use for FILES: ";
+                    view.headings.push(line(self.endpoint_spans(app, &to, width.saturating_sub(prefix.len())), prefix));
                     if self.source.historical {
                         view.headings.push(Line::from("Leaves recorded history"));
                     }
                 } else {
                     view.title = "Review branch changes";
-                    view.headings.push(Line::from(graph.question.label()));
+                    let custom = graph.custom();
+                    let subject_is_to =
+                        !custom && matches!(&to, Some(Endpoint::Commit(pin)) if pin.oid == graph.subject.oid);
+                    let (from_prefix, to_prefix, subject_cue) = ("FROM: ", "TO: ", " · r subject");
+                    view.headings.push(line(
+                        self.endpoint_spans(app, &from, width.saturating_sub(from_prefix.len())),
+                        from_prefix,
+                    ));
+                    let to_room =
+                        width.saturating_sub(to_prefix.len() + if subject_is_to { subject_cue.width() } else { 0 });
+                    let mut to_spans = self.endpoint_spans(app, &to, to_room);
+                    if subject_is_to {
+                        to_spans.push(Span::raw(subject_cue));
+                    }
+                    view.headings.push(line(to_spans, to_prefix));
+                    view.headings.push(Line::from(if custom {
+                        "Custom endpoints · m resets to a question"
+                    } else {
+                        graph.question.label()
+                    }));
+                    let base_prefix = "Base: ";
                     let base = match &graph.base {
                         Some(pin) => {
-                            let mut spans = self.pin_spans(app, pin);
+                            let mut spans = self.pin_spans_fit(app, pin, width.saturating_sub(base_prefix.len()));
                             spans.push(Span::raw(format!(" · {}", action_label(&graph.base_reason))));
                             spans
                         }
                         None => vec![Span::raw("choose a base (b)")],
                     };
-                    view.headings.push(line(base, "Base: "));
-                    view.headings.push(line(self.endpoint_spans(app, &from), "FROM: "));
-                    view.headings.push(line(self.endpoint_spans(app, &to), "TO: "));
-                    view.headings.push(line(self.pin_spans(app, &graph.subject), "r subject: "));
+                    view.headings.push(line(base, base_prefix));
+                    if !subject_is_to {
+                        let prefix = "r subject: ";
+                        view.headings.push(line(
+                            self.pin_spans_fit(app, &graph.subject, width.saturating_sub(prefix.len())),
+                            prefix,
+                        ));
+                    }
                 }
                 let run = match graph.row(selected) {
                     Some(GraphRow::More) => "Enter load more",
@@ -222,13 +291,25 @@ impl GitActions {
                     _ if tree => "Enter use for FILES",
                     _ => "Enter compare",
                 };
-                view.footers[0] = Line::from(if tree {
-                    format!("{run} · ↑↓ select · t pin · r revision · : edit · Esc back")
-                } else if wide {
-                    format!("{run} · ↑↓ select · f/t endpoints · b base · m comparison · : edit command · Esc back")
+                let hints: &[_] = if tree {
+                    &[
+                        " · ↑↓ select · t pin · r revision · : edit · Esc back",
+                        " · t pin · r revision · : edit · Esc back",
+                        " · t pin · r rev · : edit · Esc back",
+                        " · t · r · : · Esc back",
+                        " · Esc back",
+                    ]
                 } else {
-                    format!("{run} · ↑↓ select · f/t pin · b base · m mode · : edit · Esc back")
-                });
+                    &[
+                        " · ↑↓ select · f/t endpoints · b base · m comparison · : edit command · Esc back",
+                        " · ↑↓ select · f/t pin · b base · m mode · : edit · Esc back",
+                        " · f/t pin · b base · m mode · : edit · Esc back",
+                        " · f/t · b base · m mode · : edit · Esc back",
+                        " · f/t · b · m · : · Esc back",
+                        " · Esc back",
+                    ]
+                };
+                view.footers[0] = fit_hint(hints, width, run);
                 if let Some(why) = (!tree)
                     .then(|| graph.disabled(graph.question, self.source.historical, state.head.as_ref()))
                     .flatten()
@@ -273,6 +354,7 @@ impl GitActions {
         row: usize,
         context_visible: bool,
         wide: bool,
+        width: usize,
         marked: &[Option<Oid>; 2],
     ) -> DisplayRow {
         let lanes = if wide { 8 } else { 4 };
@@ -322,13 +404,17 @@ impl GitActions {
             Page::Revisions(list) => list.pin(row).map_or_else(
                 || DisplayRow::simple("No matching commit revisions"),
                 |pin| {
-                    let mut spans = self.pin_spans(app, pin);
-                    if let Some(reference) = &pin.full_ref {
-                        spans.push(Span::raw(" · "));
-                        let style =
-                            self.hue(app, reference).map_or_else(Style::default, |hue| Style::default().fg(hue));
-                        spans.push(Span::styled(action_label(reference), style));
-                    }
+                    let label = tui::fit_middle(&pin.label, width.saturating_sub(2 + 7 + 2));
+                    let style = pin
+                        .full_ref
+                        .as_deref()
+                        .filter(|reference| label == short_ref(reference))
+                        .and_then(|reference| self.hue(app, reference))
+                        .map_or_else(Style::default, |hue| Style::default().fg(hue));
+                    let spans = vec![
+                        Span::raw(format!("{}  ", &pin.oid.as_str()[..7])),
+                        Span::styled(label.into_owned(), style),
+                    ];
                     DisplayRow { text: Line::from(spans), connector: None }
                 },
             ),

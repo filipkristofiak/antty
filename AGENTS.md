@@ -112,8 +112,9 @@ Plain `cargo` works wherever it's already on `PATH`.
   (lanes, strips, Detail, pickers, file review, Git actions) uses its lane
   colour via `ui::gantt_pane::branch_color`/`ref_color`; never pick a branch
   colour locally. The `ui::PALETTE` hues belong to branches and participants,
-  so don't reuse one as a UI accent: mark the active item with the selection
-  style (`SELECTED_BG`/`HIGHLIGHT_FG`) and keys with bold/underline.
+  so don't reuse one as a UI accent: mark the cursor/active item with the
+  selection style (`SELECTED_BG`/`HIGHLIGHT_FG`), the last-applied restriction
+  with `APPLIED_BG`, and keys with bold/underline.
 - Smoke-test TUI changes with a tmux capture:
   ```
   tmux new-session -d -s antty-smoke -x 200 -y 50 "target/debug/antty --no-watch --state-dir /tmp/antty-smoke-state"

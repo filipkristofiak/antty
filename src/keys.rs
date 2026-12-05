@@ -1799,7 +1799,7 @@ mod tests {
         screen_at_size(app, width, 24)
     }
 
-    fn screen_at_size(app: &App, width: u16, height: u16) -> String {
+    pub(super) fn screen_at_size(app: &App, width: u16, height: u16) -> String {
         buffer_text(&render_buffer(app, width, height))
     }
 
@@ -2747,7 +2747,7 @@ mod tests {
 
     #[test]
     fn restricted_view_bands_the_status_bar_and_accents_the_last_applied_pill() {
-        use antty::tui::{BAND_BG, PILL_BG, SELECTED_BG};
+        use antty::tui::{APPLIED_BG, BAND_BG, PILL_BG};
         let (mut app, base) = context_app("strip-pills");
         let size = Rect::new(0, 0, 150, 32);
         let status_bg = |app: &mut App| {
@@ -2761,7 +2761,7 @@ mod tests {
         let buffer = context_frame(&mut app);
         let strip = app.layout.strip_area.unwrap();
         let (_, scope) = token(&buffer, strip, " scope repo feature ").unwrap();
-        assert!(scope.iter().all(|cell| cell.bg == SELECTED_BG && cell.modifier.contains(Modifier::BOLD)));
+        assert!(scope.iter().all(|cell| cell.bg == APPLIED_BG && cell.modifier.contains(Modifier::BOLD)));
         let (_, checkout) = token(&buffer, strip, " checkout repo ").unwrap();
         assert!(checkout.iter().all(|cell| cell.bg == PILL_BG && !cell.modifier.contains(Modifier::BOLD)));
         assert_eq!(status_bg(&mut app), BAND_BG);
@@ -2772,7 +2772,37 @@ mod tests {
         let (_, scope) = token(&buffer, strip, " scope repo feature ").unwrap();
         assert!(scope.iter().all(|cell| cell.bg == PILL_BG), "the scope is no longer the latest change");
         let (_, history) = token(&buffer, strip, " repo @ ").unwrap();
-        assert!(history.iter().all(|cell| cell.bg == SELECTED_BG), "history was applied last");
+        assert!(history.iter().all(|cell| cell.bg == APPLIED_BG), "history was applied last");
+
+        app.update_layout(Rect::new(0, 0, 80, 24));
+        let buffer = render_buffer(&app, 80, 24);
+        let strip = app.layout.strip_area.unwrap();
+        let first = Rect { height: 1, ..strip };
+        assert!(token(&buffer, first, " history repo @ ").is_some());
+        assert!(token(&buffer, first, " scope repo feature ").is_some());
+        assert!(token(&buffer, first, "read-only · unborn HEAD").is_some());
+
+        // Between two intervals across a recorded switch the compact pill still says it is uncertain.
+        let checkout = CheckoutId(app.model.roots[0].path.clone());
+        let ctx = |sequence| ContextId { observer: uuid::Uuid::from_u128(7), sequence };
+        let mut batch = ObservationBatch::new(checkout.clone(), 2);
+        batch.transitions.push(antty::context::CheckoutTransition {
+            checkout,
+            from: Some(ctx(1)),
+            to: Some(ctx(2)),
+            earliest: ts(10),
+            latest: ts(20),
+            reason: antty::context::TransitionReason::HeadChanged,
+        });
+        app.model.install_observation(&batch);
+        app.rebuild();
+        command(&mut app, &format!("history at {}", ts(15).to_rfc3339()));
+        app.update_layout(Rect::new(0, 0, 80, 24));
+        let buffer = render_buffer(&app, 80, 24);
+        let strip = app.layout.strip_area.unwrap();
+        let first = Rect { height: 1, ..strip };
+        assert!(token(&buffer, first, " · read-only · checkout changing ").is_some());
+        assert!(token(&buffer, first, " scope repo feature ").is_some());
 
         command(&mut app, "history off");
         command(&mut app, "scope all");

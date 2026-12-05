@@ -267,13 +267,43 @@ service would record checkout state for every project with agent sessions, so hi
 already there when antty opens. It discovers projects the way formi does, hence the name.
 
 - [ ] A headless binary that writes the same `<state-dir>/contexts/` journals antty reads;
-  no UI, started at login (launchd on macOS, a systemd user unit on Linux).
-- [ ] Watch a project only while it has a live session (formi's live poll already sees
-  them), and stop after it goes idle, to bound watchers and disk use.
+  no UI, opt-in, started at login (launchd on macOS, a systemd user unit on Linux).
+- [ ] Watch only projects with live sessions, with an idle grace period: stopping saves
+  ongoing writes, but restarting a content recorder costs a fresh checkout baseline.
 - [ ] One writer per checkout journal: antty defers to a running formid instead of
   recording the same checkout twice.
 - [ ] Install/uninstall and status commands; formi and antty show when formid is not
   running, so missing coverage has a visible reason.
+
+### Storage budget (antty and formid)
+
+In one footprint sample, session indexes and the formi display cache together were
+about one fifth the size of the source session logs. Including checkout history and
+its replay cache brought total tracking state to about 1.5× the log size. This is
+not a per-session multiplier: the watcher records changes the logs never saw.
+
+Nearly half the journal bytes were baseline batches at startup or after a checkout
+transition. Size a recorder by **ongoing bytes per watched checkout-hour plus bytes
+per baseline**, not by multiplying a short run's average by daemon uptime. Compare
+idle, editing and build workloads; measure bytes written, space retained and replay
+time separately. Rewriting a cache costs I/O even when its size stays flat.
+
+Options for the shared recorder and reader, not just the daemon:
+
+- [ ] Offer recording levels. `--no-watch` already lets antty show sessions without
+  recording new checkout history. Default formid to metadata (HEAD, paths and times);
+  opt a project into file contents only when it needs historical uncommitted diffs.
+- [ ] Store identical text once per checkout; let samples and before/after records
+  reference it. Nearly 9 in 10 captured text bytes were repeats. Keep each observation
+  and its time even when its contents match an earlier one.
+- [ ] Test compression on journal segments. Sampled journal prefixes compressed to
+  about one third of their size. Compressing closed segments saves space; avoiding
+  duplicate writes in the first place also reduces write traffic.
+- [ ] Checkpoint unchanged coverage periodically instead of recording every confirmation.
+  After a crash, claim coverage only through the last durable checkpoint.
+- [ ] Budget disposable replay caches separately: they added about 70% of the journal
+  size but no new evidence. Evict caches before history; if a retention limit expires
+  actual evidence, show the resulting coverage gap.
 
 ## 8. Repeated scripts across sessions (parked)
 

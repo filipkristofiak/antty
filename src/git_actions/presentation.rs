@@ -19,6 +19,16 @@ pub(crate) struct DraftView {
     pub marked: [Option<Oid>; 2],
 }
 
+impl DraftView {
+    pub(crate) fn heading_count(&self, room: usize) -> usize {
+        self.headings.len().min(room.saturating_sub(2) / 2)
+    }
+
+    pub(crate) fn footer_cap(&self, room: usize) -> usize {
+        room.saturating_sub(self.heading_count(room) + 1).min((room / 3).max(1))
+    }
+}
+
 pub(crate) struct DisplayRow {
     pub text: Line<'static>,
     pub connector: Option<String>,
@@ -67,8 +77,8 @@ fn fit_hint(options: &[&'static str], width: usize, prefix: &str) -> Line<'stati
     if prefix.is_empty() { Line::from(hint) } else { Line::from(format!("{prefix}{hint}")) }
 }
 
-fn revision_identity(text: &str, width: usize, style: Style, footers: &mut Vec<Line<'static>>) {
-    let text = tui::fit_middle(text, width * 3);
+fn revision_identity(text: &str, width: usize, style: Style, footers: &mut Vec<Line<'static>>, max_rows: usize) {
+    let text = tui::fit_middle(text, width * max_rows);
     let mut start = 0;
     let mut used = 0;
     let mut rows = 1;
@@ -79,7 +89,7 @@ fn revision_identity(text: &str, width: usize, style: Style, footers: &mut Vec<L
             start = i;
             used = 0;
             rows += 1;
-            if rows == 3 {
+            if rows == max_rows {
                 break;
             }
         }
@@ -114,9 +124,11 @@ impl GitActions {
         }
     }
 
-    pub(crate) fn view(&self, app: &ui::AppRef<'_>, width: usize) -> DraftView {
+    pub(crate) fn view(&self, app: &ui::AppRef<'_>, width: usize, room: usize) -> DraftView {
         let model = app.model;
         let frame = self.frame();
+        let error = frame.load.as_ref().and_then(|load| load.error.as_ref());
+        let extra_footers = usize::from(error.is_some()) + usize::from(self.notice.is_some());
         let selected = frame.selected.min(self.len().saturating_sub(1));
         let mut view = DraftView {
             title: "Git actions",
@@ -222,7 +234,10 @@ impl GitActions {
                     ]
                 };
                 view.footers[0] = fit_hint(hints, width, "");
-                if let Some(pin) = list.pin(selected) {
+                let identity_rows = view.footer_cap(room).saturating_sub(view.footers.len() + extra_footers).min(3);
+                if identity_rows > 0
+                    && let Some(pin) = list.pin(selected)
+                {
                     let name = action_label(pin.full_ref.as_deref().unwrap_or(&pin.label));
                     let text = format!("{name} @ {}", &pin.oid.as_str()[..7]);
                     let style = pin
@@ -230,7 +245,7 @@ impl GitActions {
                         .as_deref()
                         .and_then(|r| self.hue(app, r))
                         .map_or_else(Style::default, |hue| Style::default().fg(hue));
-                    revision_identity(&text, width, style, &mut view.footers);
+                    revision_identity(&text, width, style, &mut view.footers, identity_rows);
                 }
             }
             Page::Walk(walk) => {
@@ -350,7 +365,7 @@ impl GitActions {
                 }
             }
         }
-        if let Some(error) = frame.load.as_ref().and_then(|load| load.error.as_ref()) {
+        if let Some(error) = error {
             view.footers.insert(0, Line::from(format!("R Retry · Esc back · {error}")));
         }
         if let Some(notice) = &self.notice {

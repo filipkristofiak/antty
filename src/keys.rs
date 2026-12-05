@@ -1746,18 +1746,7 @@ mod tests {
         }
         let root = root.canonicalize().unwrap();
         let mut app = test_app(&root, &base.join("state"));
-        let checkout = CheckoutId(root.clone());
-        let mut batch = ObservationBatch::new(checkout.clone(), 1);
-        for (sequence, name, first, last) in [(1, "main", 0, 10), (2, "feature", 20, 30)] {
-            batch.contexts.push(CheckoutContext {
-                id: ContextId { observer: uuid::Uuid::from_u128(7), sequence },
-                checkout: checkout.clone(),
-                head: HeadState::Symbolic { full_ref: format!("refs/heads/{name}"), commit: None },
-                first_observed: ts(first),
-                last_observed: ts(last),
-            });
-        }
-        app.model.install_observation(&batch);
+        install_fixture_head_contexts(&mut app);
         for (file, start) in [("main.rs", 1), ("feat.rs", 21), ("shared.rs", 50)] {
             app.model.push_event(FileEvent {
                 who: Model::YOU,
@@ -2799,6 +2788,21 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    fn install_fixture_head_contexts(app: &mut App) {
+        let checkout = CheckoutId(app.model.roots[0].path.clone());
+        let mut batch = ObservationBatch::new(checkout.clone(), 1);
+        for (sequence, name, first, last) in [(1, "main", 0, 10), (2, "feature", 20, 30)] {
+            batch.contexts.push(CheckoutContext {
+                id: ContextId { observer: uuid::Uuid::from_u128(7), sequence },
+                checkout: checkout.clone(),
+                head: HeadState::Symbolic { full_ref: format!("refs/heads/{name}"), commit: None },
+                first_observed: ts(first),
+                last_observed: ts(last),
+            });
+        }
+        app.model.install_observation(&batch);
+    }
+
     fn install_fixture_head_transition(app: &mut App) {
         let checkout = CheckoutId(app.model.roots[0].path.clone());
         let ctx = |sequence| ContextId { observer: uuid::Uuid::from_u128(7), sequence };
@@ -2813,6 +2817,33 @@ mod tests {
         });
         app.model.install_observation(&batch);
         app.rebuild();
+    }
+
+    #[test]
+    fn restricted_view_keeps_uncertain_history_and_scope_readable_with_two_checkouts() {
+        let base = std::env::temp_dir().join(format!("antty-keys-test-two-checkout-strip-{}", std::process::id()));
+        let roots = ["repo", "side"]
+            .map(|name| {
+                let root = base.join(name);
+                std::fs::create_dir_all(&root).unwrap();
+                root.canonicalize().unwrap()
+            })
+            .to_vec();
+        let mut app = test_app_with_roots(roots, &base.join("state"));
+        install_fixture_head_contexts(&mut app);
+        install_fixture_head_transition(&mut app);
+        command(&mut app, "scope ref feature");
+        command(&mut app, &format!("history at {}", ts(15).to_rfc3339()));
+
+        app.update_layout(Rect::new(0, 0, 60, 24));
+        let buffer = render_buffer(&app, 60, 24);
+        let shown = text(&buffer, Rect { height: 1, ..app.layout.strip_area.unwrap() });
+        let time = ts(15).with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
+        assert!(shown.contains(&format!("history {time} · read-only · uncertain")), "{shown}");
+        assert!(shown.contains(" scope feature "), "{shown}");
+
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

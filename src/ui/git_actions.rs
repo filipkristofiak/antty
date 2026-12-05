@@ -28,16 +28,16 @@ pub(super) fn render(f: &mut Frame, root: Rect, app: &AppRef) {
     let bordered = area.width > 2 && area.height > 2;
     let inner = if bordered { area.inner(ratatui::layout::Margin::new(1, 1)) } else { area };
     let width = usize::from(inner.width);
-    let view = draft.view(app, width);
+    let room = usize::from(inner.height);
+    let view = draft.view(app, width, room);
     if bordered {
         let block = Block::default().borders(Borders::ALL).title(format!(" {} ", view.title));
         f.render_widget(block, area);
     }
-    let room = usize::from(inner.height);
     // Keep a selected row first, then the main keys. On cramped terminals avoid starving
     // the list of space just to show a heading or a second line of help.
-    let nhead = view.headings.len().min(room.saturating_sub(2) / 2);
-    let nfoot = view.footers.len().min(room.saturating_sub(nhead + 1).min((room / 3).max(1)));
+    let nhead = view.heading_count(room);
+    let nfoot = view.footers.len().min(view.footer_cap(room));
     let height = room - nhead - nfoot;
     // The highlighted row takes the selection style over its whole width, as native lists do.
     let mut line = |y, text: Line<'static>, current| {

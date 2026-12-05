@@ -232,7 +232,7 @@ fn git_actions_highlighted_revision_distinguishes_long_refs_at_the_same_commit()
     fx.open_graph_with(&Pins::new(40), refs);
     press(&mut fx.app, KeyCode::Char('b'));
 
-    let rows = fx.app.ui.git_actions.as_ref().unwrap().view(&fx.app.as_ref(), 78).len;
+    let rows = fx.app.ui.git_actions.as_ref().unwrap().view(&fx.app.as_ref(), 78, 21).len;
     let expected = names.map(|name| format!("refs/heads/{name} @ ddddddd"));
     let mut shown = [false; 2];
     for _ in 0..rows {
@@ -245,6 +245,21 @@ fn git_actions_highlighted_revision_distinguishes_long_refs_at_the_same_commit()
     }
     for (found, identity) in shown.into_iter().zip(expected) {
         assert!(found, "highlighting the revision never displayed {identity}");
+    }
+
+    for height in [12, 9] {
+        fx.app.update_layout(Rect::new(0, 0, 80, height));
+        press(&mut fx.app, KeyCode::Home);
+        let mut checked = 0;
+        for _ in 0..rows {
+            let screen = screen_at_size(&fx.app, 80, height);
+            if screen.contains("▸ ddddddd  topic/") {
+                assert!(screen.contains("-same @ ddddddd"), "{screen}");
+                checked += 1;
+            }
+            press(&mut fx.app, KeyCode::Down);
+        }
+        assert_eq!(checked, 2, "both refs must be highlighted on the short screen");
     }
 }
 

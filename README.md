@@ -29,6 +29,8 @@ cargo install --locked --git https://github.com/filipkristofiak/antty --tag v0.4
 
 Then run `antty` from inside a project directory, or `formi` anywhere for an overview of every project.
 
+Checkout and Git features need Git 2.43 or newer on `PATH`; with older Git they stay unavailable and the rest of antty works.
+
 ## Harness support
 
 Reads oh-my-pi (omp), Claude Code and Codex CLI session logs, shown together.

@@ -426,9 +426,11 @@ fn git_command(root: &Path, args: &[&str]) -> Command {
     command
         .current_dir(root)
         .stdin(Stdio::null())
-        .args(["--no-lazy-fetch", "--no-replace-objects", "--no-optional-locks", "-c", "core.fsmonitor=false"])
+        .args(["--no-replace-objects", "--no-optional-locks", "-c", "core.fsmonitor=false"])
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // Same as --no-lazy-fetch (Git 2.45+), but older Git ignores it instead of failing.
+        .env("GIT_NO_LAZY_FETCH", "1");
     for name in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -1657,5 +1659,67 @@ fn run(
                 let _ = wake_rx.recv_timeout(COMMAND_POLL);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_never_lazily_fetch_missing_partial_clone_objects() {
+        struct Temp<'a>(&'a Path);
+        impl Drop for Temp<'_> {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(self.0);
+            }
+        }
+        let base = std::env::temp_dir().join(format!("antty-git-test-lazy-fetch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let _temp = Temp(&base);
+        let git = |dir: &Path, args: &[&str]| -> Output {
+            let out = Command::new("git")
+                .current_dir(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            out
+        };
+        let version = git(&base, &["version"]);
+        let mut parts = std::str::from_utf8(&version.stdout).unwrap().split_whitespace().nth(2).unwrap().split('.');
+        let major = parts.next().unwrap().parse::<u32>().unwrap();
+        let minor = parts.next().unwrap().parse::<u32>().unwrap();
+        // GIT_NO_LAZY_FETCH exists since Git 2.45; older Git lazily fetches regardless.
+        if (major, minor) < (2, 45) {
+            return;
+        }
+
+        let src = base.join("src");
+        git(&base, &["init", "-q", "-b", "main", "src"]);
+        fs::write(src.join("f"), "hi\n").unwrap();
+        git(&src, &["add", "f"]);
+        git(&src, &["commit", "-qm", "a"]);
+        git(&src, &["config", "uploadpack.allowFilter", "true"]);
+        let blob = git(&src, &["rev-parse", "HEAD:f"]);
+        let oid = std::str::from_utf8(&blob.stdout).unwrap().trim();
+
+        let url = format!("file://{}", src.display());
+        git(&base, &["clone", "-q", "--no-checkout", "--filter=blob:none", &url, "clone"]);
+        let clone = base.join("clone");
+        let out = read_git(&clone, &["cat-file", "-e", oid]).unwrap();
+        assert!(!out.status.success(), "antty's Git call fetched a missing object");
+
+        let status = Command::new("git")
+            .current_dir(&clone)
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args(["cat-file", "-e", oid])
+            .status()
+            .unwrap();
+        assert!(!status.success(), "the blob is no longer missing");
     }
 }
